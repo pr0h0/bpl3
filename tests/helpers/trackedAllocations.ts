@@ -56,8 +56,9 @@ void tracked_free(void *value) {
           "--object",
           trackerObject,
         ],
-        { encoding: "utf8", timeout: 30000 },
+        { encoding: "utf8", timeout: 60_000 },
       );
+      expect(generated.error).toBeUndefined();
       expect(generated.stderr).toBe("");
       expect(generated.status).toBe(0);
       // Instrument BPL allocations without relying on platform-specific linker

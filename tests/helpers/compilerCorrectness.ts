@@ -134,7 +134,7 @@ function runCommand(
 
   return {
     stdout: String(result.stdout ?? ""),
-    stderr: String(result.stderr ?? ""),
+    stderr: [result.stderr, result.error?.message].filter(Boolean).join("\n"),
     exitCode: result.status ?? -1,
   };
 }
@@ -728,6 +728,7 @@ export function expectValidLlvmAtOptimizations(source: string): void {
           irPath,
         ],
         dir,
+        60_000,
       );
       if (build.exitCode !== 0) {
         failWithResult(

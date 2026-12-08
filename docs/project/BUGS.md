@@ -79,6 +79,22 @@ longer outer deadline, the optimized LLVM emission subprocess also exceeded
 its own limit. The fixture now imports `std/deque.bpl` directly and keeps the
 same runtime assertions, optimization levels, LLVM checks, and time limits.
 
+### BUG-835: Parallel LLVM fixtures exceed their compile and test limits
+
+**Status**: Fixed in the test harness
+
+During a parallel repository run, the iterator consumer fixture produced its
+optimized LLVM file but the child command exited without a status. The
+correctness helper used a 30-second total limit for the command, which emits
+LLVM and then runs the native compiler, and omitted the subprocess error
+from its diagnostic. The iterator allocation fixture also received a null
+exit status from its LLVM build. Both helpers now report subprocess errors
+and allow 60 seconds for this build step. The JSON array alias fixture
+also exceeded its 60-second outer limit during LLVM verification. It now
+allows 120 seconds for the full sequence while preserving the individual
+verifier limits. The LLVM and runtime assertions retain their original
+coverage.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of
