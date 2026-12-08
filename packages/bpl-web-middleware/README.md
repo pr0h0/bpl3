@@ -28,6 +28,9 @@ cross-origin cookie credentials. CORS is a browser policy, not authentication
 or authorization. Same-origin applications usually need no CORS middleware.
 
 `Form.parse(body, byteCount)` decodes application/x-www-form-urlencoded text.
+`Form.tryParse(body, byteCount)` returns `Option<Form>` for the same input.
+`hasMediaType(req, "application/x-www-form-urlencoded")` checks the request
+media type case-insensitively and accepts content-type parameters.
 It rejects embedded NULs, malformed escapes, decoded NUL, and bodies over 1 MiB.
 Use `form.get(key)` (Option<string>); repeated keys keep the last value and a
 bare key has an empty value. The form owns its strings; `destroy()` releases

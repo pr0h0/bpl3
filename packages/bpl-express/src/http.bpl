@@ -63,6 +63,7 @@ frame writeAll(fd: int, data: string, size: long) ret bool {
 
 struct Request {
     method: HttpMethod,
+    original_method: Option<HttpMethod>,
     peer_ip: char[16],
     started_at: long,
     path: string,
@@ -76,6 +77,7 @@ struct Request {
     frame new() ret Request {
         local req: Request;
         req.method = HttpMethod.UNKNOWN;
+        req.original_method = Option<HttpMethod>.None;
         req.peer_ip[0] = 0;
         req.started_at = 0;
         req.path = nullptr;
@@ -88,6 +90,15 @@ struct Request {
         req.state = Map<string, string>.new();
         return req;
     }
+    frame realMethod(this: *Request) ret HttpMethod {
+        return this.original_method.unwrapOr(this.method);
+    }
+
+    frame setMethod(this: *Request, method: HttpMethod) {
+        this.original_method = Option<HttpMethod>.Some(this.realMethod());
+        this.method = method;
+    }
+
     # Socket peer, never derived from forwarding headers. Empty in synthetic requests.
     frame peerAddress(this: *Request) ret string {
         return cast<string>(&this.peer_ip[0]);

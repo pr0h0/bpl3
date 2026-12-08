@@ -123,7 +123,22 @@ content type, enforces the byte limit, parses `Input`, and calls
 `rules(input, validator)`. The controller runs only with valid input. Failed
 authorization returns 403, unsupported media returns 415, oversized input
 returns 413, malformed JSON returns 400, and validation failures return 422
-with field errors. Parsed input is released when the handler exits.
+with field errors. Parsed JSON input is released when the handler exits.
+
+Call `formRequest.acceptForm(decode)` to also accept
+`application/x-www-form-urlencoded`. The decoder takes a borrowed `*Form`
+and returns a typed input value. Field strings remain valid through
+validation and the action. The same authorization, byte limit, and rules
+apply to both content types. Form validation currently returns JSON field
+errors.
+
+`Application` resolves POST method overrides before matching a route. It
+reads `X-HTTP-Method-Override` first, then the URL-encoded `_method` field,
+then the query parameter. For example, a form can submit
+`_method=PATCH&title=Edited` to a PATCH action. Overrides are
+case-insensitive. GET, HEAD, CONNECT, and TRACE override targets are ignored.
+`req.method` gives the effective verb, and `req.realMethod()` gives the
+original verb.
 
 Store each adapter in application services, then register its bound
 `handle` method with the route group. The Notes provider wires these

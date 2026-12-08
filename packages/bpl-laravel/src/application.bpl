@@ -1,4 +1,5 @@
 import [App], [RouteHandler] from "bpl-express";
+import overridePostMethod from "./method_override.bpl";
 import [Routes], [RouteGroup] from "./routes.bpl";
 
 import [Array] from "std/array.bpl";
@@ -16,6 +17,7 @@ struct Application {
         local app: Application;
         app.http = App.new();
         app.http.router.useMethodFallback();
+        app.http.beforeRequest(overridePostMethod);
         app.routes = Routes.new();
         app.boot_started = false;
         return app;

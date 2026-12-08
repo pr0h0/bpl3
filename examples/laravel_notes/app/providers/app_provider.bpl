@@ -2,7 +2,7 @@ import [Application], [Provider], [ModelBinding], [FormRequest], allowAnyone fro
 import [SQLite] from "bpl-sqlite";
 import [Notes], [Note], releaseNote from "../models/note.bpl";
 import [NotesController], showNote, missingNote from "../http/controllers/notes.bpl";
-import [StoreNote], validateStoreNote from "../http/requests/store_note.bpl";
+import [StoreNote], validateStoreNote, decodeStoreNote from "../http/requests/store_note.bpl";
 import registerWeb from "../../routes/web.bpl";
 import registerApi from "../../routes/api.bpl";
 import securityHeaders from "bpl-web-middleware";
@@ -31,6 +31,8 @@ frame startApplication(services: *Services, app: *Application) {
     services.show_note.missing = missingNote;
     services.store_note = FormRequest<StoreNote>.new(4096, allowAnyone, validateStoreNote, services.notes.store);
     services.update_note = FormRequest<StoreNote>.new(4096, allowAnyone, validateStoreNote, services.notes.update);
+    services.store_note.acceptForm(decodeStoreNote);
+    services.update_note.acceptForm(decodeStoreNote);
     registerApi(app, &services.notes, services.show_note.handle, services.store_note.handle, services.update_note.handle);
 }
 

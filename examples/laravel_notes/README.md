@@ -38,6 +38,10 @@ and accepts values from 1 to 100. Replace a title with `PUT /api/notes/{id}` or 
 JSON body containing `title`. Delete a note with `DELETE /api/notes/{id}`, which
 returns 204. Update and delete return 404 for missing notes.
 
+The create and update actions also accept browser forms. A form can send a
+POST to an existing note with `_method=PATCH&title=Edited` to update it, or
+`_method=DELETE` to delete it.
+
 The create route returns a 201 response and a `Location` header generated
 from the `notes.show` route. A title is required and must fit in 120 bytes.
 The migration records its fingerprint so running it again is safe.

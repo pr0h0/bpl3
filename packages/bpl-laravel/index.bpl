@@ -28,3 +28,6 @@ import [FormRequest], allowAnyone from "./src/form_request.bpl";
 export [ModelBinding];
 export [FormRequest];
 export allowAnyone;
+
+import [Form] from "bpl-web-middleware";
+export [Form];

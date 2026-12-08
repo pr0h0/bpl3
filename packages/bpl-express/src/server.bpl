@@ -902,6 +902,7 @@ struct App {
         req.peer_ip[0] = 0;
         req.started_at = 0;
         req.method = HttpMethod.UNKNOWN;
+        req.original_method = Option<HttpMethod>.None;
         if (strcmp(parsed.method, "GET") == 0) {
             req.method = HttpMethod.GET;
         } else if (strcmp(parsed.method, "POST") == 0) {

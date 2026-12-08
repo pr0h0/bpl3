@@ -1,6 +1,7 @@
 import [Request], [Response] from "bpl-express";
 import [Validator] from "bpl-validation";
-import requireJson from "bpl-web-middleware";
+import [Form], hasMediaType, requireJson from "bpl-web-middleware";
+import [Option] from "std/option.bpl";
 import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
 import strlen from "std/c.bpl";
@@ -19,12 +20,19 @@ struct FormRequest<T> {
     authorize: Lambda<bool>(*Request),
     rules: Lambda<void>(*T, *Validator),
     action: Lambda<void>(*T, *Request, *Response),
+    form_decoder: Option<Lambda<T>(*Form)>,
 
     frame new(maxBytes: long, authorize: Lambda<bool>(*Request), rules: Lambda<void>(*T, *Validator), action: Lambda<void>(*T, *Request, *Response)) ret FormRequest<T> {
         if (maxBytes < 1) {
             throw "Form request body limit must be positive";
         }
-        return FormRequest<T> { max_bytes: maxBytes, authorize: authorize, rules: rules, action: action };
+        return FormRequest<T> { max_bytes: maxBytes, authorize: authorize, rules: rules, action: action, form_decoder: Option<Lambda<T>(*Form)>.None };
+    }
+
+    # The decoder may borrow field strings from the form. The form remains
+    # alive until rules and the action have returned.
+    frame acceptForm(this: *FormRequest<T>, decoder: Lambda<T>(*Form)) {
+        this.form_decoder = Option<Lambda<T>(*Form)>.Some(decoder);
     }
 
     frame handle(this: *FormRequest<T>, req: *Request, res: *Response) {
@@ -32,12 +40,19 @@ struct FormRequest<T> {
             res.status(403).json("{\"error\":\"Forbidden\"}");
             return;
         }
-        requireJson(req, res);
-        if (res.body_sent) {
-            return;
+        local useForm: bool = this.form_decoder.isSome() && hasMediaType(req, "application/x-www-form-urlencoded");
+        if (!useForm) {
+            requireJson(req, res);
+            if (res.body_sent) {
+                return;
+            }
         }
         if (req.body_length > this.max_bytes) {
             res.status(413).json("{\"error\":\"Request body too large\"}");
+            return;
+        }
+        if (useForm) {
+            this.handleForm(req, res);
             return;
         }
         if ((req.body == nullptr) || (strlen(req.body) != req.body_length)) {
@@ -50,7 +65,24 @@ struct FormRequest<T> {
             return;
         }
         defer JSON.free<T>(input);
+        this.validate(input, req, res);
+    }
 
+    frame handleForm(this: *FormRequest<T>, req: *Request, res: *Response) {
+        local decoded: Option<Form> = Form.tryParse(req.body, req.body_length);
+        if (!decoded.isSome()) {
+            res.status(400).json("{\"error\":\"Invalid form encoding\"}");
+            return;
+        }
+        local form: Form = decoded.unwrap();
+        local owner: *Form = &form;
+        defer owner.destroy();
+        local decode: Lambda<T>(*Form) = this.form_decoder.unwrap();
+        local input: T = decode(&form);
+        this.validate(&input, req, res);
+    }
+
+    frame validate(this: *FormRequest<T>, input: *T, req: *Request, res: *Response) {
         local validator: Validator = Validator.new();
         local owner: *Validator = &validator;
         defer owner.destroy();

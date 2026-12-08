@@ -128,7 +128,7 @@ all related enhancements or platform support are complete.
 - [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
       providers, named routes and URL generation, nested route groups with
       composable middleware, API and browser resource routing, explicit
-      model binding, typed JSON form requests, a command registry, SQLite model
+      model binding, typed JSON and URL-encoded form requests, a command registry, SQLite model
       reads with bound filters and simple pagination, and a Notes CRUD starter.
       See [the package guide](../../packages/bpl-laravel/README.md).
       Model relationships, schema builders, implicit binding, sessions, queues,
@@ -169,6 +169,7 @@ describes shipped APIs.
       implemented.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
+      POST method overrides and typed URL-encoded requests are implemented.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,

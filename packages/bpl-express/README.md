@@ -69,6 +69,10 @@ parameter does not match the route.
 request destroys them after handling. Client headers/query parameters cannot
 set these values.
 
+`req.method` is the effective method. Middleware can call
+`req.setMethod(method)` while preserving the original verb through
+`req.realMethod()`.
+
 Query parameters decode percent escapes and `+`; header access is case-insensitive.
 `req.header("content-type")` returns an option. `body_length` counts bytes,
 including embedded NULs; `body` is also NUL-terminated for text APIs.

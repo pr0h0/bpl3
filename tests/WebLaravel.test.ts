@@ -472,7 +472,7 @@ test.skipIf(process.platform !== "linux")(
   "Laravel dispatch reports alternate verbs across mounts without invoking route handlers",
   () => {
     native(String.raw`
-import [Application], [RouteGroup], [Request], [Response] from "bpl-laravel";
+import [Application], [RouteGroup], [HttpMethod], [Request], [Response] from "bpl-laravel";
 import [Router] from "bpl-express";
 import strcmp from "std/c.bpl";
 
@@ -527,6 +527,13 @@ frame main() ret int {
     defer appOwner.destroy();
     app.http.router.useRouter("/api", &child);
     app.http.router.useNotFound(fallback);
+    local overridden: Request = app.http.parseRequest("POST /api/items/7 HTTP/1.1\r\nHost: x\r\n\r\n");
+    local requestOwner: *Request = &overridden;
+    defer requestOwner.destroy();
+    if (overridden.realMethod() != HttpMethod.POST) { return 13; }
+    overridden.setMethod(HttpMethod.PUT);
+    overridden.setMethod(HttpMethod.PATCH);
+    if (overridden.method != HttpMethod.PATCH || overridden.realMethod() != HttpMethod.POST) { return 14; }
     local api: RouteGroup = app.group("/api");
     api.get("/items/{item}", "items.show", handler);
     api.query("/items/{item}", "items.query", query);
@@ -860,6 +867,67 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(await removed.text()).toBe("");
       expect((await remove()).status).toBe(404);
       expect((await request(`${origin}/api/notes/1`)).status).toBe(404);
+
+      const form = (path: string, body: string, override?: string) =>
+        request(origin + path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "Application/X-Www-Form-Urlencoded; charset=UTF-8",
+            ...(override ? { "X-HTTP-Method-Override": override } : {}),
+          },
+          body,
+        });
+
+      const badForm = await form("/api/notes", "title=%ZZ");
+      expect(badForm.status).toBe(400);
+      await badForm.text();
+      const invalidOverride = await form("/api/notes/2", "_method=PUT!");
+      expect(invalidOverride.status).toBe(400);
+      await invalidOverride.text();
+      const invalidForm = await form("/api/notes/2", "_method=PUT");
+      expect(invalidForm.status).toBe(422);
+      expect(await invalidForm.json()).toEqual({
+        errors: { title: "required" },
+      });
+
+      const createdFromForm = await form(
+        "/api/notes",
+        "_method=GET&title=Browser+form",
+      );
+      expect(createdFromForm.status).toBe(201);
+      const browserNote = { id: 3, title: "Browser form" };
+      expect(await createdFromForm.json()).toEqual(browserNote);
+
+      const patchedFromForm = await form(
+        "/api/notes/3?_method=DELETE",
+        "_method=patch&title=Edited+%26+saved",
+      );
+      expect(patchedFromForm.status).toBe(200);
+      expect(await patchedFromForm.json()).toEqual({
+        id: 3,
+        title: "Edited & saved",
+      });
+
+      const headerWins = await form(
+        "/api/notes/3",
+        "_method=DELETE&title=Header",
+        "PUT",
+      );
+      expect(headerWins.status).toBe(200);
+      expect(await headerWins.json()).toEqual({ id: 3, title: "Header" });
+
+      const ignoredOnGet = await request(
+        `${origin}/api/notes/3?_method=DELETE`,
+        {
+          headers: { "X-HTTP-Method-Override": "DELETE" },
+        },
+      );
+      expect(ignoredOnGet.status).toBe(200);
+      await ignoredOnGet.text();
+
+      const removedFromForm = await form("/api/notes/3?_method=DELETE", "");
+      expect(removedFromForm.status).toBe(204);
+      expect((await request(`${origin}/api/notes/3`)).status).toBe(404);
     } finally {
       if (server) {
         server.kill("SIGKILL");
