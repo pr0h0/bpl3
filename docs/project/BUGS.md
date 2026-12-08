@@ -88,7 +88,9 @@ optimized LLVM file but the child command exited without a status. The
 correctness helper used a 30-second total limit for the command, which emits
 LLVM and then runs the native compiler, and omitted the subprocess error
 from its diagnostic. The iterator allocation fixture also received a null
-exit status from its LLVM build. Both helpers now report subprocess errors
+exit status from its LLVM build. The language specification's literal-forms
+fixture produced optimized LLVM before the same compile failure appeared
+in the older suite run. Both helpers now report subprocess errors
 and allow 60 seconds for this build step. The JSON array alias fixture
 also exceeded its 60-second outer limit during LLVM verification. It now
 allows 120 seconds for the full sequence while preserving the individual
