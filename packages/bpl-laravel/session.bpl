@@ -1,7 +1,9 @@
-import [Request], [Response], [Cookies], [CookieJar], [CookieOptions] from "bpl-express";
+import [Request], [Response], [HttpMethod], [Cookies], [CookieJar], [CookieOptions] from "bpl-express";
 import [MiddlewareNext] from "./index.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
+import [Form], [Negotiation], hasMediaType from "bpl-web-middleware";
 import [Entropy] from "std/entropy.bpl";
+import [Hmac] from "std/hmac.bpl";
 import [Sha256] from "std/sha256.bpl";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
@@ -14,6 +16,10 @@ extern time(out: *long) ret long;
 export [Session];
 export [SessionStore];
 export session;
+export csrfToken;
+export verifyCsrf;
+export [ValidationRedirect];
+export oldInput;
 
 struct SessionValue {
     key: String,
@@ -170,6 +176,117 @@ frame session(req: *Request) ret *Session {
         throw "Session middleware is required";
     }
     return current;
+}
+
+# Returns an owned copy of the current session's form token.
+frame csrfToken(req: *Request) ret String {
+    local current: *Session = session(req);
+    local existing: Option<String> = current.get("_token");
+    if (existing.isSome()) {
+        return existing.unwrap();
+    }
+    local token: string = Entropy.hexToken(32);
+    defer free(token);
+    local row: Statement = current.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) VALUES(?,'_token',?,0) ON CONFLICT(session_id,key) DO NOTHING");
+    local owner: *Statement = &row;
+    defer owner.close();
+    row.bindText(1, current.token_hash).bindText(2, token);
+    row.step();
+    return current.get("_token").unwrap();
+}
+
+frame matchesCsrf(req: *Request, token: string) ret bool {
+    local proposed: string = token;
+    if ((proposed == nullptr) || (proposed[0] == 0)) {
+        proposed = req.header("x-csrf-token").unwrapOr(nullptr);
+    }
+    if ((proposed == nullptr) || (strlen(proposed) != 64)) {
+        return false;
+    }
+    local current: *Session = session(req);
+    local stored: Option<String> = current.get("_token");
+    if (!stored.isSome()) {
+        return false;
+    }
+    local expected: String = stored.unwrap();
+    local owner: *String = &expected;
+    defer owner.destroy();
+    return (expected.length == 64) && Hmac.equal(cast<*u8>(expected.data), cast<*u8>(proposed), 64);
+}
+
+frame requestMatchesCsrf(req: *Request) ret bool {
+    if (hasMediaType(req, "application/x-www-form-urlencoded")) {
+        local parsed: Option<Form> = Form.tryParse(req.body, req.body_length);
+        if (parsed.isSome()) {
+            local form: Form = parsed.unwrap();
+            local owner: *Form = &form;
+            defer owner.destroy();
+            return matchesCsrf(req, form.get("_token").unwrapOr(nullptr));
+        }
+    }
+    return matchesCsrf(req, nullptr);
+}
+
+frame verifyCsrf(req: *Request, res: *Response, next: MiddlewareNext) {
+    if ((req.method == HttpMethod.GET) || (req.method == HttpMethod.HEAD) || (req.method == HttpMethod.OPTIONS) || requestMatchesCsrf(req)) {
+        next();
+        return;
+    }
+    res.status(419).json("{\"error\":\"CSRF token mismatch\"}");
+}
+
+frame oldInputKey(key: *StringBuilder, field: string) {
+    key.append("_old_input.");
+    key.append(field);
+}
+
+# Returns an owned copy of a selected input field from the previous request.
+frame oldInput(req: *Request, field: string) ret Option<String> {
+    local key: StringBuilder = StringBuilder.new(32);
+    local owner: *StringBuilder = &key;
+    defer owner.destroy();
+    oldInputKey(&key, field);
+    return session(req).get(key.toString());
+}
+
+struct ValidationRedirect {
+    location: string,
+    fields: *Array<string>,
+
+    # The location and field list are borrowed by the adapter.
+    frame new(location: string, fields: *Array<string>) ret ValidationRedirect {
+        if ((location == nullptr) || (location[0] != '/') || (location[1] == '/') || (location[1] == '\\')) {
+            throw "Validation redirect requires a local path";
+        }
+        loop (local i: long = 0; location[i] != 0; i = i + 1) {
+            if ((cast<uchar>(location[i]) <= 32) || (location[i] == '\\')) {
+                throw "Validation redirect requires a local path";
+            }
+        }
+        return ValidationRedirect { location: location, fields: fields };
+    }
+
+    frame handle(this: *ValidationRedirect, form: *Form, errors: string, req: *Request, res: *Response) {
+        local accept: string = req.header("accept").unwrapOr("*/*");
+        if (Negotiation.quality(accept, "application/json", true) > Negotiation.quality(accept, "text/html", true)) {
+            res.status(422).json(errors);
+            return;
+        }
+        local current: *Session = session(req);
+        current.flash("errors", errors);
+        loop (local i: int = 0; (this.fields != nullptr) && (i < this.fields.len()); i = i + 1) {
+            local field: string = this.fields.get(i);
+            local value: Option<string> = form.get(field);
+            if (value.isSome()) {
+                local key: StringBuilder = StringBuilder.new(32);
+                local owner: *StringBuilder = &key;
+                defer owner.destroy();
+                oldInputKey(&key, field);
+                current.flash(key.toString(), value.unwrap());
+            }
+        }
+        res.redirect(this.location);
+    }
 }
 
 frame validSessionToken(value: string) ret bool {

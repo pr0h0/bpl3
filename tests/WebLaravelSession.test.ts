@@ -10,7 +10,7 @@ const sqlitePath = spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
 }).stdout?.trim();
 
 test.skipIf(process.platform !== "linux" || !sqlitePath?.includes("/"))(
-  "Laravel sessions persist across restart and age flash values for redirects",
+  "Laravel browser sessions persist across restart, protect writes, and flash form errors",
   async () => {
     const out = mkdtempSync(join(tmpdir(), "bpl-laravel-session-"));
     let server: ReturnType<typeof Bun.spawn> | undefined;
@@ -27,9 +27,11 @@ test.skipIf(process.platform !== "linux" || !sqlitePath?.includes("/"))(
       writeFileSync(
         main,
         String.raw`
-import [Application], [RouteGroup], [Request], [Response] from "bpl-laravel";
-import [Session], [SessionStore], session from "bpl-laravel/session";
+import [Application], [RouteGroup], [Request], [Response], [Form], [FormRequest], allowAnyone from "bpl-laravel";
+import [Session], [SessionStore], session, csrfToken, verifyCsrf, [ValidationRedirect], oldInput from "bpl-laravel/session";
 import [SQLite], [Statement] from "bpl-sqlite";
+import [Validator] from "bpl-validation";
+import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import atoi, strcmp from "std/c.bpl";
 
@@ -98,6 +100,46 @@ frame checkEmpty(req: *Request, res: *Response) {
     res.status(204).end();
 }
 
+struct Input {
+    title: string,
+    summary: string,
+}
+
+frame decode(form: *Form) ret Input {
+    return Input { title: form.get("title").unwrapOr(""), summary: form.get("summary").unwrapOr("") };
+}
+
+frame rules(input: *Input, validator: *Validator) {
+    validator.required("title", input.title);
+}
+
+frame save(input: *Input, _req: *Request, res: *Response) {
+    res.text(input.title);
+}
+
+frame showForm(req: *Request, res: *Response) {
+    local token: String = csrfToken(req);
+    local tokenOwner: *String = &token;
+    defer tokenOwner.destroy();
+    res.setHeader("X-Test-CSRF", token.data);
+    local errors: String = session(req).get("errors").unwrapOr(String.new(nullptr));
+    local errorsOwner: *String = &errors;
+    defer errorsOwner.destroy();
+    local summary: String = oldInput(req, "summary").unwrapOr(String.new(nullptr));
+    local summaryOwner: *String = &summary;
+    defer summaryOwner.destroy();
+    local password: String = oldInput(req, "password").unwrapOr(String.new(nullptr));
+    local passwordOwner: *String = &password;
+    defer passwordOwner.destroy();
+    if (password.data != nullptr) { throw "Unexpected flashed password"; }
+    if (errors.data != nullptr) {
+        res.setHeader("X-Test-Summary", summary.data).json(errors.data);
+    } else {
+        if (summary.data != nullptr) { throw "Old input outlived the validation errors"; }
+        res.status(204).end();
+    }
+}
+
 frame main(argc: int, argv: *string) ret int {
     if (argc != 4) { return 1; }
     local db: SQLite = SQLite.open(argv[1]);
@@ -125,6 +167,17 @@ frame main(argc: int, argv: *string) ret int {
     routes.get("/kept", "kept", readKept);
     routes.post("/forget", "forget", forgetValues);
     routes.get("/empty", "empty", checkEmpty);
+    routes.appendMiddleware(verifyCsrf);
+    local fields: Array<string> = Array<string>.new(1);
+    local fieldsOwner: *Array<string> = &fields;
+    defer fieldsOwner.destroy();
+    fields.push("summary");
+    local redirect: ValidationRedirect = ValidationRedirect.new("/form", &fields);
+    local form: FormRequest<Input> = FormRequest<Input>.new(2048, allowAnyone, rules, save);
+    form.acceptForm(decode);
+    form.onInvalidForm(redirect.handle);
+    routes.get("/form", "form", showForm);
+    routes.patch("/form", "form.update", form.handle);
     app.listen("127.0.0.1", atoi(argv[2]));
     return 0;
 }
@@ -160,6 +213,19 @@ frame main(argc: int, argv: *string) ret int {
           keepalive: false,
           redirect: "manual",
           headers: cookie ? { Cookie: cookie } : undefined,
+          signal: AbortSignal.timeout(3000),
+        });
+      const submit = (
+        cookie: string | undefined,
+        fields: Record<string, string>,
+        headers: Record<string, string> = {},
+      ) =>
+        fetch(origin + "/form", {
+          method: "POST",
+          keepalive: false,
+          redirect: "manual",
+          headers: { ...(cookie ? { Cookie: cookie } : {}), ...headers },
+          body: new URLSearchParams({ _method: "PATCH", ...fields }),
           signal: AbortSignal.timeout(3000),
         });
       const start = async () => {
@@ -216,6 +282,53 @@ frame main(argc: int, argv: *string) ret int {
       const flushed = await request("/forget", cookie, "POST");
       expect(flushed.status).toBe(204);
       expect((await request("/empty", cookie)).status).toBe(204);
+
+      const form = await request("/form", cookie);
+      expect(form.status).toBe(204);
+      const token = form.headers.get("x-test-csrf") ?? "";
+      expect(token).toMatch(/^[a-f0-9]{64}$/);
+      expect((await request("/form", cookie, "HEAD")).status).toBe(204);
+      const otherForm = await request("/form", otherCookie);
+      const otherToken = otherForm.headers.get("x-test-csrf") ?? "";
+      expect(otherToken).toMatch(/^[a-f0-9]{64}$/);
+      expect(otherToken).not.toBe(token);
+      for (const [sessionCookie, body] of [
+        [cookie, { title: "missing token" }],
+        [cookie, { title: "wrong session", _token: otherToken }],
+        [undefined, { title: "no session", _token: token }],
+      ] as const) {
+        const denied = await submit(sessionCookie, body);
+        expect(denied.status).toBe(419);
+        await denied.text();
+      }
+      const saved = await submit(cookie, { title: "saved", _token: token });
+      expect(saved.status).toBe(200);
+      expect(await saved.text()).toBe("saved");
+      const json = await submit(
+        cookie,
+        {},
+        { Accept: "application/json", "X-CSRF-TOKEN": token },
+      );
+      expect(json.status).toBe(422);
+      expect(await json.json()).toEqual({ errors: { title: "required" } });
+      expect((await request("/form", cookie)).status).toBe(204);
+      const invalid = await submit(cookie, {
+        _token: token,
+        summary: "remember this",
+        password: "secret",
+      });
+      expect(invalid.status).toBe(302);
+      expect(invalid.headers.get("location")).toBe("/form");
+      await invalid.text();
+      await stop();
+      await start();
+      expect((await request("/form", otherCookie)).status).toBe(204);
+      const errors = await request("/form", cookie);
+      expect(errors.status).toBe(200);
+      expect(errors.headers.get("x-test-csrf")).toBe(token);
+      expect(errors.headers.get("x-test-summary")).toBe("remember this");
+      expect(await errors.json()).toEqual({ errors: { title: "required" } });
+      expect((await request("/form", cookie)).status).toBe(204);
 
       const writeBeforeExpiry = await request("/write", cookie, "POST");
       expect(writeBeforeExpiry.status).toBe(303);

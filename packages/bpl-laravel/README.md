@@ -129,8 +129,9 @@ Call `formRequest.acceptForm(decode)` to also accept
 `application/x-www-form-urlencoded`. The decoder takes a borrowed `*Form`
 and returns a typed input value. Field strings remain valid through
 validation and the action. The same authorization, byte limit, and rules
-apply to both content types. Form validation currently returns JSON field
-errors.
+apply to both content types. A form request returns JSON field errors by
+default. Use `onInvalidForm(handler)` to customize validation failures for
+URL-encoded submissions.
 
 `Application` resolves POST method overrides before matching a route. It
 reads `X-HTTP-Method-Override` first, then the URL-encoded `_method` field,
@@ -168,6 +169,29 @@ request. `keep(key)` extends a selected flash value by one request, and
 `reflash()` extends all current flash values. The middleware consumes
 incoming flash values atomically as it opens the session. Use these APIs
 before returning a redirect to carry status messages to the destination.
+
+## Browser form protection and validation redirects
+
+Register `group.appendMiddleware(verifyCsrf)` after
+`group.appendMiddleware(store.handle)` and before declaring the protected
+routes. Import `verifyCsrf` and `csrfToken` from `bpl-laravel/session`.
+Call `csrfToken(req)` in the form page handler, release the returned
+`String` after rendering, and submit its value as the hidden `_token`
+field in a URL-encoded form. JavaScript can send the same token in the
+`X-CSRF-TOKEN` header. GET, HEAD, and OPTIONS pass through. Writes with a
+missing or mismatched token receive HTTP 419, including POST submissions
+that override the method.
+
+For browser validation, keep a `ValidationRedirect.new("/form", fields)`
+adapter beside the form request and register
+`formRequest.onInvalidForm(adapter.handle)`. Pass a local destination
+and a pointer to an `Array<string>` of field names to save as old input.
+Pass `nullptr` to flash errors alone. Keep the adapter and any borrowed
+field names alive while serving routes. The adapter returns HTTP 302
+and flashes the JSON field errors as `session(req).get("errors")`.
+Read selected fields with `oldInput(req, "field")`. Both lookups return
+owned optional strings. Requests that prefer JSON over HTML receive
+HTTP 422 without flashing validation data.
 
 ## SQLite models and pagination
 

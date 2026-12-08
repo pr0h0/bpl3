@@ -169,9 +169,11 @@ describes shipped APIs.
       implemented.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
-      POST method overrides, typed URL-encoded requests, and SQLite sessions
-      with flash data and idle expiry are implemented. Session rotation and
-      redirect-back validation remain open.
+      POST method overrides, typed URL-encoded requests, SQLite sessions with
+      flash data and idle expiry, CSRF form and header tokens, and validation
+      redirects to configured local paths with errors and selected old input
+      are implemented. Session rotation, origin verification, encrypted
+      XSRF cookies, and automatic previous-location redirects remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,

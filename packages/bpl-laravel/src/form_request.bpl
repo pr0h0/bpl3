@@ -21,18 +21,24 @@ struct FormRequest<T> {
     rules: Lambda<void>(*T, *Validator),
     action: Lambda<void>(*T, *Request, *Response),
     form_decoder: Option<Lambda<T>(*Form)>,
+    invalid_form: Option<Lambda<void>(*Form, string, *Request, *Response)>,
 
     frame new(maxBytes: long, authorize: Lambda<bool>(*Request), rules: Lambda<void>(*T, *Validator), action: Lambda<void>(*T, *Request, *Response)) ret FormRequest<T> {
         if (maxBytes < 1) {
             throw "Form request body limit must be positive";
         }
-        return FormRequest<T> { max_bytes: maxBytes, authorize: authorize, rules: rules, action: action, form_decoder: Option<Lambda<T>(*Form)>.None };
+        return FormRequest<T> { max_bytes: maxBytes, authorize: authorize, rules: rules, action: action, form_decoder: Option<Lambda<T>(*Form)>.None, invalid_form: Option<Lambda<void>(*Form, string, *Request, *Response)>.None };
     }
 
     # The decoder may borrow field strings from the form. The form remains
     # alive until rules and the action have returned.
     frame acceptForm(this: *FormRequest<T>, decoder: Lambda<T>(*Form)) {
         this.form_decoder = Option<Lambda<T>(*Form)>.Some(decoder);
+    }
+
+    # The form and serialized errors are borrowed for the callback.
+    frame onInvalidForm(this: *FormRequest<T>, handler: Lambda<void>(*Form, string, *Request, *Response)) {
+        this.invalid_form = Option<Lambda<void>(*Form, string, *Request, *Response)>.Some(handler);
     }
 
     frame handle(this: *FormRequest<T>, req: *Request, res: *Response) {
@@ -79,10 +85,14 @@ struct FormRequest<T> {
         defer owner.destroy();
         local decode: Lambda<T>(*Form) = this.form_decoder.unwrap();
         local input: T = decode(&form);
-        this.validate(&input, req, res);
+        this.validateInput(&input, &form, req, res);
     }
 
     frame validate(this: *FormRequest<T>, input: *T, req: *Request, res: *Response) {
+        this.validateInput(input, nullptr, req, res);
+    }
+
+    frame validateInput(this: *FormRequest<T>, input: *T, form: *Form, req: *Request, res: *Response) {
         local validator: Validator = Validator.new();
         local owner: *Validator = &validator;
         defer owner.destroy();
@@ -91,7 +101,12 @@ struct FormRequest<T> {
             local errors: String = validator.json();
             local errorsOwner: *String = &errors;
             defer errorsOwner.destroy();
-            res.status(422).json(errors.data);
+            if ((form != nullptr) && this.invalid_form.isSome()) {
+                local handler: Lambda<void>(*Form, string, *Request, *Response) = this.invalid_form.unwrap();
+                handler(form, errors.data, req, res);
+            } else {
+                res.status(422).json(errors.data);
+            }
             return;
         }
         this.action(input, req, res);
