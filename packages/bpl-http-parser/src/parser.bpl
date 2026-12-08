@@ -188,6 +188,7 @@ struct HttpParser {
             return p;
         }
         p.method = HttpParser.copy(raw, 0, m);
+        p.target = HttpParser.copy(raw, target, end - target);
         local q: long = target;
         loop ((q < end) && (raw[q] != '?')) {
             q = q + 1;

@@ -7,6 +7,9 @@ Check `valid` before using fields. When false, `error_code == 0` means more
 bytes are needed; nonzero values are HTTP rejection statuses. Header lookup is case-insensitive. Query keys and values decode percent escapes and `+`; repeated
 keys keep the last value, and a bare key has an empty value.
 
+The `target` field preserves the complete encoded path and query from the
+request line, including repeated keys.
+
 The parser requires an origin-form target and HTTP/1.0 or HTTP/1.1. HTTP/1.1
 requires one nonempty Host header. The request line must end with CRLF; a CR
 followed by any other byte is rejected. Headers are limited to 16 KiB and bodies

@@ -891,6 +891,7 @@ struct App {
     # Moves allocations from parsed into Request. Do not destroy parsed afterward.
     frame fromParsed(this: *App, parsed: *ParsedRequest) ret Request {
         local req: Request;
+        req.target = parsed.target;
         req.path = parsed.path;
         req.body = parsed.body;
         req.body_length = parsed.body_length;

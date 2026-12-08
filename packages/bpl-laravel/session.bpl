@@ -9,6 +9,7 @@ import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
+import [Url], [ParsedUrl] from "std/url.bpl";
 import strcmp, strlen, free from "std/c.bpl";
 
 extern time(out: *long) ret long;
@@ -20,6 +21,8 @@ export csrfToken;
 export verifyCsrf;
 export [ValidationRedirect];
 export oldInput;
+export previousUrl;
+export redirectBack;
 
 struct SessionValue {
     key: String,
@@ -278,21 +281,122 @@ frame oldInput(req: *Request, field: string) ret Option<String> {
     return session(req).get(key.toString());
 }
 
+frame localRedirectPath(location: string) ret bool {
+    if ((location == nullptr) || (location[0] != '/') || (location[1] == '/')) {
+        return false;
+    }
+    loop (local i: long = 0; location[i] != 0; i = i + 1) {
+        local byte: uchar = cast<uchar>(location[i]);
+        if ((byte <= 32) || (byte == 127) || (location[i] == '\\')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+frame localReferer(req: *Request, res: *Response) ret Option<String> {
+    local referer: string = req.header("referer").unwrapOr(nullptr);
+    if (localRedirectPath(referer)) {
+        return Option<String>.Some(String.new(referer));
+    }
+    local parsed: Option<ParsedUrl> = Url.parse(referer);
+    if (!parsed.isSome()) {
+        return Option<String>.None;
+    }
+    local url: ParsedUrl = parsed.unwrap();
+    local owner: *ParsedUrl = &url;
+    defer owner.destroy();
+    local scheme: string = "http";
+    if (res.tls != nullptr) {
+        scheme = "https";
+    }
+    if (!url.hasAuthority || (url.host.length == 0) || (url.userinfo.length != 0) || (strcmp(url.scheme.data, scheme) != 0)) {
+        return Option<String>.None;
+    }
+    local host: string = req.header("host").unwrapOr(nullptr);
+    if (host == nullptr) {
+        return Option<String>.None;
+    }
+    local base: StringBuilder = StringBuilder.new(64);
+    local baseOwner: *StringBuilder = &base;
+    defer baseOwner.destroy();
+    base.append(scheme);
+    base.append("://");
+    base.append(host);
+    local authority: Option<ParsedUrl> = Url.parse(base.toString());
+    if (!authority.isSome()) {
+        return Option<String>.None;
+    }
+    local origin: ParsedUrl = authority.unwrap();
+    local originOwner: *ParsedUrl = &origin;
+    defer originOwner.destroy();
+    if ((origin.userinfo.length != 0) || (origin.path.length != 0) || (origin.query.length != 0) || (origin.fragment.length != 0) || (strcmp(origin.host.data, url.host.data) != 0) || (origin.effectivePort() != url.effectivePort())) {
+        return Option<String>.None;
+    }
+    local path: string = url.path.data;
+    if (url.path.length == 0) {
+        path = "/";
+    }
+    local target: StringBuilder = StringBuilder.new(64);
+    local targetOwner: *StringBuilder = &target;
+    defer targetOwner.destroy();
+    target.append(path);
+    if (url.query.length > 0) {
+        target.append("?");
+        target.append(url.query.data);
+    }
+    if (!localRedirectPath(target.toString())) {
+        return Option<String>.None;
+    }
+    return Option<String>.Some(String.new(target.toString()));
+}
+
+# Returns an owned path suitable for a Location header.
+frame previousUrl(req: *Request, res: *Response, fallback: string) ret String {
+    if (!localRedirectPath(fallback)) {
+        throw "Previous URL fallback requires a local path";
+    }
+    local referer: Option<String> = localReferer(req, res);
+    if (referer.isSome()) {
+        return referer.unwrap();
+    }
+    if (req.session_context != nullptr) {
+        local stored: Option<String> = session(req).get("_previous.url");
+        if (stored.isSome()) {
+            local value: String = stored.unwrap();
+            if (localRedirectPath(value.data)) {
+                return value;
+            }
+            value.destroy();
+        }
+    }
+    return String.new(fallback);
+}
+
+frame redirectBack(req: *Request, res: *Response, fallback: string) {
+    local target: String = previousUrl(req, res, fallback);
+    local owner: *String = &target;
+    defer owner.destroy();
+    res.redirect(target.data);
+}
+
 struct ValidationRedirect {
     location: string,
     fields: *Array<string>,
+    use_previous: bool,
 
     # The location and field list are borrowed by the adapter.
     frame new(location: string, fields: *Array<string>) ret ValidationRedirect {
-        if ((location == nullptr) || (location[0] != '/') || (location[1] == '/') || (location[1] == '\\')) {
+        if (!localRedirectPath(location)) {
             throw "Validation redirect requires a local path";
         }
-        loop (local i: long = 0; location[i] != 0; i = i + 1) {
-            if ((cast<uchar>(location[i]) <= 32) || (location[i] == '\\')) {
-                throw "Validation redirect requires a local path";
-            }
-        }
-        return ValidationRedirect { location: location, fields: fields };
+        return ValidationRedirect { location: location, fields: fields, use_previous: false };
+    }
+
+    frame back(fallback: string, fields: *Array<string>) ret ValidationRedirect {
+        local adapter: ValidationRedirect = ValidationRedirect.new(fallback, fields);
+        adapter.use_previous = true;
+        return adapter;
     }
 
     frame handle(this: *ValidationRedirect, form: *Form, errors: string, req: *Request, res: *Response) {
@@ -314,7 +418,21 @@ struct ValidationRedirect {
                 current.flash(key.toString(), value.unwrap());
             }
         }
-        res.redirect(this.location);
+        if (this.use_previous) {
+            redirectBack(req, res, this.location);
+        } else {
+            res.redirect(this.location);
+        }
+    }
+}
+
+frame rememberPrevious(req: *Request, current: *Session) {
+    if ((req.method != HttpMethod.GET) || (strcmp(req.header("x-requested-with").unwrapOr(""), "XMLHttpRequest") == 0) || (strcmp(req.header("purpose").unwrapOr(""), "prefetch") == 0) || (strcmp(req.header("sec-purpose").unwrapOr(""), "prefetch") == 0) || (strcmp(req.header("x-moz").unwrapOr(""), "prefetch") == 0) || (strcmp(req.header("precognition").unwrapOr(""), "true") == 0)) {
+        return;
+    }
+    local target: string = req.requestTarget();
+    if (localRedirectPath(target)) {
+        current.put("_previous.url", target);
     }
 }
 
@@ -537,5 +655,6 @@ struct SessionStore {
             req.session_context = nullptr;
         }
         next();
+        rememberPrevious(req, &current);
     }
 }

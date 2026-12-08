@@ -68,6 +68,7 @@ struct Request {
     session_context: *void,
     peer_ip: char[16],
     started_at: long,
+    target: string,
     path: string,
     query: Map<string, string>,
     headers: HttpHeaders,
@@ -83,6 +84,7 @@ struct Request {
         req.session_context = nullptr;
         req.peer_ip[0] = 0;
         req.started_at = 0;
+        req.target = nullptr;
         req.path = nullptr;
         req.body = nullptr;
         req.body_length = 0;
@@ -109,6 +111,13 @@ struct Request {
     frame getParam(this: *Request, key: string) ret Option<string> {
         return this.params.get(key);
     }
+    # The original encoded path and query, including before mount rewrites.
+    frame requestTarget(this: *Request) ret string {
+        if (this.target != nullptr) {
+            return this.target;
+        }
+        return this.path;
+    }
     # Header keys are lowercase after parsing.
     frame header(this: *Request, key: string) ret Option<string> {
         return this.headers.get(key);
@@ -123,8 +132,10 @@ struct Request {
         this.trailers.destroy();
         releaseStrings(&this.params);
         releaseStrings(&this.state);
+        free(this.target);
         free(this.path);
         free(this.body);
+        this.target = nullptr;
         this.path = nullptr;
         this.body = nullptr;
     }

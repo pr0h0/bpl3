@@ -202,6 +202,15 @@ Read selected fields with `oldInput(req, "field")`. Both lookups return
 owned optional strings. Requests that prefer JSON over HTML receive
 HTTP 422 without flashing validation data.
 
+Use `ValidationRedirect.back("/form", fields)` to return to the previous
+page with `/form` as the fallback. A local Referer or an absolute Referer
+matching the connection's scheme, request host, and effective port takes
+precedence over the session's previous page. Returned locations are local
+paths. Session middleware records matched GET requests with their original
+encoded query strings. It skips AJAX, prefetch, and precognitive requests.
+Use `redirectBack(req, res, "/")` from any controller, or
+`previousUrl(req, res, "/")` for an owned copy of the destination.
+
 ## SQLite models and pagination
 
 Import `ModelQuery<T>`, `ModelPage<T>`, and `SqlValue` from

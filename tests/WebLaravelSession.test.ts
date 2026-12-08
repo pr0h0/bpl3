@@ -28,7 +28,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath?.includes("/"))(
         main,
         String.raw`
 import [Application], [RouteGroup], [Request], [Response], [Form], [FormRequest], allowAnyone from "bpl-laravel";
-import [Session], [SessionStore], session, csrfToken, verifyCsrf, [ValidationRedirect], oldInput from "bpl-laravel/session";
+import [Session], [SessionStore], session, csrfToken, verifyCsrf, [ValidationRedirect], oldInput, redirectBack from "bpl-laravel/session";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Validator] from "bpl-validation";
 import [Array] from "std/array.bpl";
@@ -174,6 +174,10 @@ frame refreshToken(req: *Request, res: *Response) {
     res.status(204).end();
 }
 
+frame previousPage(req: *Request, res: *Response) {
+    redirectBack(req, res, "/fallback");
+}
+
 frame invalidateSession(req: *Request, res: *Response) {
     local data: *Session = session(req);
     data.flash("logout", "discard this");
@@ -240,8 +244,15 @@ frame main(argc: int, argv: *string) ret int {
     local form: FormRequest<Input> = FormRequest<Input>.new(2048, allowAnyone, rules, save);
     form.acceptForm(decode);
     form.onInvalidForm(redirect.handle);
+    local back: ValidationRedirect = ValidationRedirect.back("/fallback", &fields);
+    local backForm: FormRequest<Input> = FormRequest<Input>.new(2048, allowAnyone, rules, save);
+    backForm.acceptForm(decode);
+    backForm.onInvalidForm(back.handle);
     routes.get("/form", "form", showForm);
     routes.patch("/form", "form.update", form.handle);
+    routes.get("/form/alternate", "form.alternate", showForm);
+    routes.patch("/form/back", "form.back", backForm.handle);
+    routes.get("/previous", "previous", previousPage);
     routes.get("/identity", "identity", identity);
     routes.post("/login", "login", regenerateSession);
     routes.post("/refresh-token", "token", refreshToken);
@@ -281,6 +292,7 @@ frame main(argc: int, argv: *string) ret int {
         cookie?: string,
         method = "GET",
         token?: string,
+        headers: Record<string, string> = {},
       ) =>
         fetch(origin + path, {
           method,
@@ -289,6 +301,7 @@ frame main(argc: int, argv: *string) ret int {
           headers: {
             ...(cookie ? { Cookie: cookie } : {}),
             ...(token ? { "X-CSRF-TOKEN": token } : {}),
+            ...headers,
           },
           signal: AbortSignal.timeout(3000),
         });
@@ -296,8 +309,9 @@ frame main(argc: int, argv: *string) ret int {
         cookie: string | undefined,
         fields: Record<string, string>,
         headers: Record<string, string> = {},
+        path = "/form",
       ) =>
-        fetch(origin + "/form", {
+        fetch(origin + path, {
           method: "POST",
           keepalive: false,
           redirect: "manual",
@@ -513,6 +527,87 @@ frame main(argc: int, argv: *string) ret int {
       const guestToken = guest.headers.get("x-test-csrf") ?? "";
       expect(guestToken).toMatch(/^[a-f0-9]{64}$/);
       expect(guestToken).not.toBe(refreshedToken);
+
+      const freshForm = await request("/form", undefined, "GET", undefined, {
+        "X-Requested-With": "XMLHttpRequest",
+      });
+      const backCookie = freshForm.headers.get("set-cookie")?.split(";")[0];
+      const backToken = freshForm.headers.get("x-test-csrf") ?? "";
+      expect(backCookie).toMatch(/^laravel_session=[0-9a-f]{64}$/);
+      expect(backToken).toMatch(/^[a-f0-9]{64}$/);
+      const invalidBack = (headers: Record<string, string> = {}) =>
+        submit(
+          backCookie,
+          { _token: backToken, summary: "remember this" },
+          headers,
+          "/form/back",
+        );
+      const fallback = await invalidBack();
+      expect(fallback.status).toBe(302);
+      expect(fallback.headers.get("location")).toBe("/fallback");
+      await fallback.text();
+      const previous = "/form?tag=one&tag=two&q=a%2Bb%20c";
+      const visited = await request(previous, backCookie);
+      expect(visited.status).toBe(200);
+      await visited.json();
+      const skippedHeaders: Record<string, string>[] = [
+        { "X-Requested-With": "XMLHttpRequest" },
+        { "Sec-Purpose": "prefetch" },
+        { Precognition: "true" },
+      ];
+      for (const headers of skippedHeaders) {
+        const skipped = await request(
+          "/form/alternate",
+          backCookie,
+          "GET",
+          undefined,
+          headers,
+        );
+        expect(skipped.status).toBe(204);
+      }
+      expect(
+        (await request("/form/alternate", backCookie, "HEAD")).status,
+      ).toBe(204);
+      await stop();
+      await start();
+      for (const referer of [
+        "http://elsewhere.example/form",
+        "http://127.0.0.1:1/form",
+        origin.replace("http:", "https:") + "/form",
+        "//elsewhere.example/form",
+        origin + "//elsewhere.example/form",
+      ]) {
+        const rejectedReferer = await invalidBack({ Referer: referer });
+        expect(rejectedReferer.status).toBe(302);
+        expect(rejectedReferer.headers.get("location")).toBe(previous);
+        await rejectedReferer.text();
+      }
+      const destination = await request(previous, backCookie);
+      expect(await destination.json()).toEqual({
+        errors: { title: "required" },
+      });
+      expect(destination.headers.get("x-test-summary")).toBe("remember this");
+
+      const preferred = "/form/alternate?tab=a%2Fb";
+      const fromReferer = await invalidBack({ Referer: origin + preferred });
+      expect(fromReferer.status).toBe(302);
+      expect(fromReferer.headers.get("location")).toBe(preferred);
+      await fromReferer.text();
+      await (await request(preferred, backCookie)).json();
+      const failedJson = await invalidBack({
+        Accept: "application/json",
+        Referer: origin + previous,
+      });
+      expect(failedJson.status).toBe(422);
+      expect(failedJson.headers.get("location")).toBeNull();
+      expect(await failedJson.json()).toEqual({
+        errors: { title: "required" },
+      });
+      expect((await request(preferred, backCookie)).status).toBe(204);
+      const backRedirect = await request("/previous", backCookie);
+      expect(backRedirect.status).toBe(302);
+      expect(backRedirect.headers.get("location")).toBe(preferred);
+      await backRedirect.text();
     } finally {
       if (server) {
         server.kill("SIGKILL");
