@@ -43,13 +43,27 @@ frame main() {
 }
 ```
 
-A group prefixes the paths of its registered routes. Use `""` for the web
-root and prefixes such as `"/api"` for other groups. The local route path
-`"/"` maps to the group prefix itself. `group.use(handler)` sets the
-middleware for routes registered subsequently through that group. Group
-middleware runs after a route matches and can send a response to stop the
-handler. `app.middleware(handler)` registers application-wide middleware in
-order. For other HTTP methods, use `group.on(method, path, name, handler)`.
+A group prefixes its registered route paths. Use `""` for the web root and a
+prefix such as `"/api"` for a group. Within a group, the local route path
+`"/"` maps to the group prefix itself. Call
+`group.group("/v1", configure)` to register routes in a nested scope with the
+combined prefix and inherited middleware. The callback borrows its child
+group for the duration of the call.
+
+Add composable route middleware with `group.appendMiddleware(handler)`.
+Each handler takes `*Request`, `*Response`, and a `MiddlewareNext` callback.
+A handler can call `next()` once, synchronously, or send its own response.
+Work before `next()` runs outermost first. Work after `next()` runs in
+reverse order. Headers must still be writable to change them after
+`next()`, since bpl-express sends terminal responses immediately.
+
+`group.use(handler)` replaces the group's optional two-argument hook for
+subsequent route registrations. Within each group it runs after that group's
+composable middleware and before the child group or controller. A response
+from that hook stops dispatch automatically. Each route records the
+middleware present when it was registered. `app.middleware(handler)`
+registers an application-wide hook. Use `group.on(method, path, name,
+handler)` to register other HTTP methods.
 
 Routes have unique names and use whole-segment parameters such as
 `"/notes/{note}"`. Literal segments use URL-unreserved characters. Omit

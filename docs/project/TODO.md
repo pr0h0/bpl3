@@ -126,7 +126,8 @@ all related enhancements or platform support are complete.
       streaming uploads, broader networking and portability remain open; see
       each package's limits before deployment.
 - [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
-      providers, named routes and URL generation, scoped middleware, explicit
+      providers, named routes and URL generation, nested route groups with
+      composable middleware, explicit
       model binding, typed JSON form requests, a command registry, SQLite model
       reads with bound filters and simple pagination, and a Notes CRUD starter.
       See [the package guide](../../packages/bpl-laravel/README.md).
@@ -150,6 +151,28 @@ all related enhancements or platform support are complete.
 
 Priority numbers are relative (lower is more urgent). Ongoing maintenance and
 regression work is prioritized in [PLAN.md](PLAN.md).
+
+### Laravel PHP 13.x parity
+
+The target is documented framework behavior and application workflows in native
+BPL. Track individual features and acceptance tests as each area is implemented.
+The [Laravel PHP 13.x documentation](https://laravel.com/php/docs/13.x/middleware)
+indexes the target areas. The [BPL Laravel guide](../../packages/bpl-laravel/README.md)
+describes shipped APIs.
+
+- [ ] Bootstrap and container resolution, service lifetimes, facades, contracts,
+      provider discovery, and configuration.
+- [ ] Full HTTP dispatch and testing, global and named middleware, resource
+      routing, model binding, request validation, responses, and exception
+      handling. Nested route middleware and named routes are implemented.
+- [ ] Browser workflows, views, Blade-style templates, asset integration,
+      sessions, CSRF, authentication, authorization, and account management.
+- [ ] Database drivers, query builder, schemas and reversible migrations,
+      Eloquent-style models, relationships, factories, seeding, and pagination.
+- [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
+      broadcasting, cache, storage, HTTP client, mail, notifications, and search.
+- [ ] Framework test helpers, application localization, package extension
+      points, and first-party package workflows.
 
 ### Near-term reliability
 

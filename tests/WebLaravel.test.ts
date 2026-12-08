@@ -301,6 +301,93 @@ frame main() ret int {
   90_000,
 );
 
+test.skipIf(process.platform !== "linux")(
+  "nested middleware wraps the matched action in order and can stop dispatch",
+  () => {
+    native(String.raw`
+import [Application], [RouteGroup], [MiddlewareNext], [Request], [Response] from "bpl-laravel";
+import [String] from "std/string.bpl";
+import strcmp from "std/c.bpl";
+
+global trace: int = 0;
+global calls: int = 0;
+
+frame outer(_req: *Request, _res: *Response, next: MiddlewareNext) {
+    trace = trace * 10 + 1;
+    next();
+    trace = trace * 10 + 6;
+}
+frame legacy(_req: *Request, _res: *Response) {
+    trace = trace * 10 + 2;
+}
+frame inner(_req: *Request, _res: *Response, next: MiddlewareNext) {
+    trace = trace * 10 + 3;
+    next();
+    trace = trace * 10 + 5;
+}
+frame action(_req: *Request, res: *Response) {
+    trace = trace * 10 + 4;
+    calls += 1;
+    res.status(204).end();
+}
+frame deny(_req: *Request, res: *Response, _next: MiddlewareNext) {
+    trace = trace * 10 + 7;
+    res.status(403).end();
+}
+frame twice(_req: *Request, _res: *Response, next: MiddlewareNext) {
+    next();
+    next();
+}
+frame registerChild(group: *RouteGroup) {
+    group.appendMiddleware(inner);
+    group.get("/", "child.index", action);
+    group.appendMiddleware(deny);
+    group.get("/private", "child.private", action);
+}
+frame dispatch(app: *Application, raw: string) ret int {
+    local req: Request = app.http.parseRequest(raw);
+    local reqOwner: *Request = &req;
+    defer reqOwner.destroy();
+    local res: Response = Response.new(-1);
+    local resOwner: *Response = &res;
+    defer resOwner.destroy();
+    app.http.router.handle(&req, &res);
+    return res.status_code;
+}
+frame main() ret int {
+    local app: Application = Application.new();
+    local owner: *Application = &app;
+    defer owner.destroy();
+    local api: RouteGroup = app.group("/api");
+    api.use(legacy);
+    api.appendMiddleware(outer);
+    api.group("/child", registerChild);
+    local direct: RouteGroup = app.group("");
+    direct.appendMiddleware(twice);
+    direct.get("/twice", "twice", action);
+
+    local url: String = app.routes.url("child.index", nullptr);
+    local urlOwner: *String = &url;
+    defer urlOwner.destroy();
+    if (strcmp(url.data, "/api/child") != 0) { return 1; }
+    if (dispatch(&app, "GET /api/child HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 123456 || calls != 1) { return 2; }
+    trace = 0;
+    if (dispatch(&app, "GET /api/child/private HTTP/1.1\r\nHost: x\r\n\r\n") != 403 || trace != 123756 || calls != 1) { return 3; }
+    trace = 0;
+    if (dispatch(&app, "GET /api/child/missing HTTP/1.1\r\nHost: x\r\n\r\n") != 404 || trace != 0) { return 4; }
+    try {
+        dispatch(&app, "GET /twice HTTP/1.1\r\nHost: x\r\n\r\n");
+        return 5;
+    } catch (message: string) {
+        if (calls != 2 || strcmp(message, "Middleware continuation already used") != 0) { return 6; }
+    }
+    return 0;
+}
+`);
+  },
+  90_000,
+);
+
 const sqlitePath =
   spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
     encoding: "utf8",

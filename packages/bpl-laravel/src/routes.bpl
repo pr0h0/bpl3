@@ -8,6 +8,8 @@ import malloc, free, strcmp from "std/c.bpl";
 export [Routes];
 export [RouteGroup];
 export [RouteInfo];
+export [Middleware];
+export [MiddlewareNext];
 
 struct RouteInfo {
     method: HttpMethod,
@@ -109,22 +111,71 @@ frame appendEncoded(builder: *StringBuilder, value: string) {
 frame noMiddleware(_req: *Request, _res: *Response) {
 }
 
+type MiddlewareNext = Lambda<void>();
+type Middleware = Lambda<void>(*Request, *Response, MiddlewareNext);
+
+enum MiddlewareStep {
+    Before(RouteHandler),
+    Around(Middleware),
+}
+
+struct MiddlewareLayer {
+    step: MiddlewareStep,
+    previous: *MiddlewareLayer,
+}
+
+# Each continuation borrows a separate one-shot cursor on the current stack.
+struct MiddlewareCall {
+    steps: *Array<MiddlewareStep>,
+    handler: RouteHandler,
+    before: RouteHandler,
+    request: *Request,
+    response: *Response,
+    index: int,
+    used: bool,
+
+    frame run(this: *MiddlewareCall) {
+        if (this.used) {
+            throw "Middleware continuation already used";
+        }
+        this.used = true;
+        if (this.response.body_sent) {
+            return;
+        }
+        if (this.index < 0) {
+            this.before(this.request, this.response);
+            if (!this.response.body_sent) {
+                this.handler(this.request, this.response);
+            }
+            return;
+        }
+        local next: MiddlewareCall = MiddlewareCall { steps: this.steps, handler: this.handler, before: this.before, request: this.request, response: this.response, index: this.index - 1, used: false };
+        match (this.steps.get(this.index)) {
+            MiddlewareStep.Before(handler) => {
+                handler(this.request, this.response);
+                next.run();
+            },
+            MiddlewareStep.Around(handler) => handler(this.request, this.response, next.run),
+        };
+    }
+}
+
 struct RouteEntry {
     info: RouteInfo,
     compiled: String,
     shape: String,
     handler: RouteHandler,
-    middleware: RouteHandler,
+    before: RouteHandler,
+    steps: Array<MiddlewareStep>,
 
     frame handle(this: *RouteEntry, req: *Request, res: *Response) {
         req.setState("route.name", this.info.name);
-        this.middleware(req, res);
-        if (!res.body_sent) {
-            this.handler(req, res);
-        }
+        local call: MiddlewareCall = MiddlewareCall { steps: &this.steps, handler: this.handler, before: this.before, request: req, response: res, index: this.steps.len() - 1, used: false };
+        call.run();
     }
 
     frame destroy(this: *RouteEntry) {
+        this.steps.destroy();
         this.compiled.destroy();
         this.shape.destroy();
         free(this.info.pattern);
@@ -137,10 +188,12 @@ struct RouteEntry {
 # by url() belongs to its caller. A RouteInfo borrows this registry's strings.
 struct Routes {
     entries: Array<*RouteEntry>,
+    layers: Array<*MiddlewareLayer>,
 
     frame new() ret Routes {
         local routes: Routes;
         routes.entries = Array<*RouteEntry>.new(0);
+        routes.layers = Array<*MiddlewareLayer>.new(0);
         return routes;
     }
 
@@ -150,6 +203,21 @@ struct Routes {
             route.destroy();
         }
         this.entries.destroy();
+        loop (local i: int = 0; i < this.layers.len(); i = i + 1) {
+            free(this.layers.get(i));
+        }
+        this.layers.destroy();
+    }
+
+    frame appendLayer(this: *Routes, previous: *MiddlewareLayer, step: MiddlewareStep) ret *MiddlewareLayer {
+        this.layers.reserve(this.layers.len() + 1);
+        local layer: *MiddlewareLayer = malloc(cast<ulong>(sizeof<MiddlewareLayer>()));
+        if (layer == nullptr) {
+            throw "Middleware allocation failed";
+        }
+        layer[0] = MiddlewareLayer { step: step, previous: previous };
+        this.layers.push(layer);
+        return layer;
     }
 
     frame count(this: *Routes) ret int {
@@ -175,6 +243,10 @@ struct Routes {
     }
 
     frame add(this: *Routes, router: *Router, method: HttpMethod, pattern: string, name: string, middleware: RouteHandler, handler: RouteHandler) {
+        this.addWithMiddleware(router, method, pattern, name, nullptr, middleware, handler);
+    }
+
+    frame addWithMiddleware(this: *Routes, router: *Router, method: HttpMethod, pattern: string, name: string, layers: *MiddlewareLayer, middleware: RouteHandler, handler: RouteHandler) {
         if ((name == nullptr) || (name[0] == 0) || (method == HttpMethod.UNKNOWN)) {
             throw "A route requires a name and an HTTP method";
         }
@@ -200,13 +272,16 @@ struct Routes {
             throw "Route allocation failed";
         }
         local info: RouteInfo = RouteInfo { method: method, pattern: nullptr, name: nullptr };
-        entry[0] = RouteEntry { info: info, compiled: String.new(nullptr), shape: String.new(nullptr), middleware: middleware, handler: handler };
+        entry[0] = RouteEntry { info: info, compiled: String.new(nullptr), shape: String.new(nullptr), steps: Array<MiddlewareStep>.new(0), handler: handler, before: middleware };
         local registered: bool = false;
         local completed: *bool = &registered;
         defer {
             if (!completed[0]) {
                 entry.destroy();
             }
+        }
+        loop (local layer: *MiddlewareLayer = layers; layer != nullptr; layer = layer.previous) {
+            entry.steps.push(layer.step);
         }
         entry.compiled.assign(compiled.toString());
         entry.shape.assign(shape.toString());
@@ -265,13 +340,34 @@ struct RouteGroup {
     router: *Router,
     prefix: string,
     middleware: RouteHandler,
+    layers: *MiddlewareLayer,
 
     frame new(routes: *Routes, router: *Router, prefix: string) ret RouteGroup {
-        return RouteGroup { routes: routes, router: router, prefix: prefix, middleware: noMiddleware };
+        return RouteGroup { routes: routes, router: router, prefix: prefix, middleware: noMiddleware, layers: nullptr };
     }
 
     frame use(this: *RouteGroup, middleware: RouteHandler) {
         this.middleware = middleware;
+    }
+
+    frame appendMiddleware(this: *RouteGroup, handler: Middleware) {
+        this.layers = this.routes.appendLayer(this.layers, MiddlewareStep.Around(handler));
+    }
+
+    frame group(this: *RouteGroup, prefix: string, configure: Lambda<void>(*RouteGroup)) {
+        local path: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &path;
+        defer owner.destroy();
+        path.append(this.prefix);
+        if ((prefix != nullptr) && (strcmp(prefix, "/") != 0)) {
+            if ((prefix[0] != 0) && (prefix[0] != '/')) {
+                throw "Group prefixes must begin with /";
+            }
+            path.append(prefix);
+        }
+        local child: RouteGroup = RouteGroup.new(this.routes, this.router, path.toString());
+        child.layers = this.routes.appendLayer(this.layers, MiddlewareStep.Before(this.middleware));
+        configure(&child);
     }
 
     frame on(this: *RouteGroup, method: HttpMethod, path: string, name: string, handler: RouteHandler) {
@@ -285,7 +381,7 @@ struct RouteGroup {
         if ((strcmp(path, "/") != 0) || (full.len() == 0)) {
             full.append(path);
         }
-        this.routes.add(this.router, method, full.toString(), name, this.middleware, handler);
+        this.routes.addWithMiddleware(this.router, method, full.toString(), name, this.layers, this.middleware, handler);
     }
 
     frame get(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {

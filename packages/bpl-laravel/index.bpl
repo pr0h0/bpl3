@@ -1,5 +1,5 @@
 import [Application], [Provider], boot from "./src/application.bpl";
-import [RouteGroup], [RouteInfo], [Routes] from "./src/routes.bpl";
+import [RouteGroup], [RouteInfo], [Routes], [Middleware], [MiddlewareNext] from "./src/routes.bpl";
 import [Request], [Response], [HttpMethod], [RouteHandler] from "bpl-express";
 
 export [Application];
@@ -7,6 +7,8 @@ export [Provider];
 export boot;
 export [RouteGroup];
 export [RouteInfo];
+export [Middleware];
+export [MiddlewareNext];
 export [Routes];
 export [Request];
 export [Response];
