@@ -2,7 +2,7 @@
 
 This starter uses BPL Laravel's application layout to expose a small, persistent
 notes API. The application starts on loopback, and anyone who can reach it can
-read or create notes.
+list, read, create, update, and delete notes.
 
 From this directory, with `bpl`, Clang and the Linux SQLite runtime available:
 
@@ -32,6 +32,12 @@ curl -i -H 'Content-Type: application/json' \
 curl -i http://127.0.0.1:8080/api/notes/1
 ```
 
+List notes newest first with `GET /api/notes?page=1&per_page=20`. The response
+contains `data`, `page`, `per_page`, and `has_more`. Page size defaults to 20
+and accepts values from 1 to 100. Replace a title with `PUT /api/notes/{id}` and a
+JSON body containing `title`. Delete a note with `DELETE /api/notes/{id}`, which
+returns 204. Update and delete return 404 for missing notes.
+
 The create route returns a 201 response and a `Location` header generated
 from the `notes.show` route. A title is required and must fit in 120 bytes.
 The migration records its fingerprint so running it again is safe.
@@ -42,5 +48,5 @@ The migration records its fingerprint so running it again is safe.
 - `routes/console.bpl` declares the commands shown by `./notes --help`.
 - `app/http/controllers/notes.bpl` receives a loaded note or validated JSON and writes the response.
 - `app/http/requests/store_note.bpl` defines the typed input and validation rules for note creation.
-- `app/models/note.bpl` queries SQLite with prepared statements.
+- `app/models/note.bpl` uses typed SQLite model queries for reads and prepared statements for writes.
 - `database/migrations/` owns schema changes.

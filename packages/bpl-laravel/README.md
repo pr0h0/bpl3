@@ -88,6 +88,26 @@ Store each adapter in application services, then register its bound
 adapters for `notes.show` and `notes.store`. Their lifetime follows the
 same borrowing rules as other bound controllers.
 
+## SQLite models and pagination
+
+Import `ModelQuery<T>`, `ModelPage<T>`, and `SqlValue` from
+`bpl-laravel/sqlite` and link SQLite when building. Construct a query with a
+connection, table name, comma-separated projection such as `"id,title"`, row
+decoder, and model release callback. Projection order matches the decoder's
+column indices. Query identifiers accept letters, digits, and underscores.
+The query borrows names and text values until execution.
+
+`where(column, value)` adds an equality filter with a bound SQLite parameter.
+Multiple filters are combined with AND. Pass `SqlValue.Null` to match SQL NULL.
+`first()` returns an owned model when one matches. The caller releases that
+model, or transfers it to a route binding.
+
+`orderBy(column, descending).simplePaginate(page, perPage)` returns a page
+that owns its decoded models. Use a unique order key such as the primary key
+for deterministic results. The page uses 1-based numbering and reads one
+extra row to determine `hasMore` in the same statement. Destroy both the
+query and any returned page. Use prepared SQLite statements for writes.
+
 ## Providers and ownership
 
 Define a typed services struct for the dependencies your application uses.
@@ -130,6 +150,6 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes ORM conventions, implicit model binding, browser form handling,
+includes model relationships, schema builders, implicit model binding, browser form handling,
 sessions and authentication integration, templates, queues, and broader
 Artisan command support.

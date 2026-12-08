@@ -41,6 +41,15 @@ rejected the unexpected tarball entry.
 The scaffolder now lives under `scripts/`. Its documented invocation and
 outside-checkout scaffold test use the new path.
 
+### BUG-831: The Laravel HTTP fixture intermittently resets a request socket
+
+**Status**: Fixed in the fixture
+
+The Notes integration test observed `ECONNRESET` on a POST following a 413
+response during a broader test run. The starter serves one request per
+connection. The fixture now disables the test client's connection pool on
+every request, including health checks and requests after a server restart.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

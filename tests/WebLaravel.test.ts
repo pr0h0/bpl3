@@ -308,6 +308,109 @@ const sqlitePath =
   }).stdout?.trim() ?? "";
 
 test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
+  "SQLite model queries bind typed predicates and clean up partially decoded pages",
+  () => {
+    native(
+      String.raw`
+import [SQLite], [Statement] from "bpl-sqlite";
+import [ModelQuery], [ModelPage], [SqlValue] from "bpl-laravel/sqlite";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import free, strcmp from "std/c.bpl";
+
+struct Item {
+    id: long,
+    title: string,
+}
+
+global released: int = 0;
+global failOn: long = 0;
+
+frame decode(stmt: *Statement) ret Item {
+    local id: long = stmt.integer(0);
+    if (id == failOn) {
+        throw "Cannot decode fixture";
+    }
+    local title: String = String.new(stmt.text(1));
+    return Item { id: id, title: title.data };
+}
+
+frame release(item: *Item) {
+    free(item.title);
+    released += 1;
+}
+
+frame main() ret int {
+    local db: SQLite = SQLite.open(":memory:");
+    local dbOwner: *SQLite = &db;
+    defer dbOwner.close();
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, \"select\" TEXT, weight REAL, tag TEXT)");
+    db.exec("INSERT INTO items VALUES (1, 'first', 1.25, NULL), (2, 'second', 1.25, 'x'), (3, 'third', 2.5, NULL)");
+
+    local filtered: ModelQuery<Item> = ModelQuery<Item>.new(&db, "items", "id,select", decode, release);
+    local filteredOwner: *ModelQuery<Item> = &filtered;
+    defer filteredOwner.destroy();
+    filtered.where("select", SqlValue.Text("first")).where("weight", SqlValue.Real(1.25)).where("tag", SqlValue.Null);
+    local found: Option<Item> = filtered.first();
+    if (!found.isSome()) { return 1; }
+    local item: Item = found.unwrap();
+    if (item.id != 1 || strcmp(item.title, "first") != 0) { return 2; }
+    release(&item);
+
+    local query: ModelQuery<Item> = ModelQuery<Item>.new(&db, "items", "id,select", decode, release);
+    local queryOwner: *ModelQuery<Item> = &query;
+    defer queryOwner.destroy();
+
+    try {
+        query.simplePaginate(1, 2);
+        return 3;
+    } catch (message: string) {
+        if (strcmp(message, "Pagination requires an order column") != 0) { return 4; }
+    }
+    query.orderBy("id", false);
+    local first: ModelPage<Item> = query.simplePaginate(1, 2);
+    local firstOwner: *ModelPage<Item> = &first;
+    defer firstOwner.destroy();
+    if (!first.hasMore || first.items.len() != 2 || first.items.get(1).id != 2) { return 5; }
+    local second: ModelPage<Item> = query.simplePaginate(2, 2);
+    local secondOwner: *ModelPage<Item> = &second;
+    defer secondOwner.destroy();
+    if (second.hasMore || second.items.len() != 1 || second.items.get(0).id != 3) { return 6; }
+
+    failOn = 2;
+    try {
+        query.simplePaginate(1, 3);
+        return 7;
+    } catch (message: string) {
+        if (strcmp(message, "Cannot decode fixture") != 0 || released != 2) { return 8; }
+    }
+    failOn = 0;
+    query.where("select", SqlValue.Text("value with ' characters")).where("id", SqlValue.Integer(1));
+    if (query.first().isSome()) { return 9; }
+
+    query.orderBy("unknown", false);
+    try {
+        query.first();
+        return 10;
+    } catch {
+    }
+    query.orderBy("id DESC", false);
+    try {
+        query.first();
+        return 11;
+    } catch (message: string) {
+        if (strcmp(message, "Invalid SQL identifier") != 0) { return 12; }
+    }
+    return 0;
+}
+`,
+      ["--clang-flag=-l:libsqlite3.so.0"],
+    );
+  },
+  90_000,
+);
+
+test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
   "Laravel starter installs outside the checkout and serves persisted notes",
   async () => {
     const dir = mkdtempSync(join(tmpdir(), "bpl-laravel-"));
@@ -369,6 +472,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       if (!address || typeof address === "string")
         throw new Error("No test port");
       const origin = `http://127.0.0.1:${address.port}`;
+      // The starter serves one request per connection.
+      const request = (url: string, init?: RequestInit) =>
+        fetch(url, { ...init, keepalive: false });
       const start = async () => {
         const child = Bun.spawn([exe, "serve"], {
           cwd: app,
@@ -378,7 +484,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         });
         server = child;
         for (let attempt = 0; attempt < 150; attempt++) {
-          const health = await fetch(`${origin}/health`, {
+          const health = await request(`${origin}/health`, {
             signal: AbortSignal.timeout(1_000),
           }).catch(() => undefined);
           if (health && (await health.text()) === "ok") return;
@@ -390,7 +496,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       await start();
 
       const post = (body: string, contentType = "application/json") =>
-        fetch(`${origin}/api/notes`, {
+        request(`${origin}/api/notes`, {
           method: "POST",
           headers: { "Content-Type": contentType },
           body,
@@ -419,17 +525,66 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       server = undefined;
 
       await start();
-      const found = await fetch(`${origin}/api/notes/1`);
+      const found = await request(`${origin}/api/notes/1`);
       expect(found.status).toBe(200);
       expect(found.headers.get("Cache-Control")).toBe("no-store");
       expect(found.headers.get("X-Content-Type-Options")).toBe("nosniff");
       expect(await found.json()).toEqual(note);
-      const missing = await fetch(`${origin}/api/notes/2`);
+      const missing = await request(`${origin}/api/notes/2`);
       expect(missing.status).toBe(404);
       expect(await missing.json()).toEqual({ error: "Note not found" });
-      const invalidKey = await fetch(`${origin}/api/notes/invalid`);
+      const invalidKey = await request(`${origin}/api/notes/invalid`);
       expect(invalidKey.status).toBe(404);
       expect(await invalidKey.json()).toEqual({ error: "Note not found" });
+      const createdSecond = await post(JSON.stringify({ title: "Second" }));
+      expect(createdSecond.status).toBe(201);
+      const secondNote = { id: 2, title: "Second" };
+      expect(await createdSecond.json()).toEqual(secondNote);
+
+      for (const [page, data, hasMore] of [
+        [1, [secondNote], true],
+        [2, [note], false],
+        [3, [], false],
+      ] as const) {
+        const listing = await request(
+          `${origin}/api/notes?page=${page}&per_page=1`,
+        );
+        expect(listing.status).toBe(200);
+        expect(await listing.json()).toEqual({
+          data,
+          page,
+          per_page: 1,
+          has_more: hasMore,
+        });
+      }
+      const invalidPage = await request(
+        `${origin}/api/notes?page=0&per_page=101`,
+      );
+      expect(invalidPage.status).toBe(422);
+      expect(await invalidPage.json()).toEqual({
+        errors: { page: "range", per_page: "range" },
+      });
+
+      const put = (id: number, body: object) =>
+        request(`${origin}/api/notes/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      expect((await put(1, {})).status).toBe(422);
+      expect((await put(99, { title: "Missing" })).status).toBe(404);
+      const updated = await put(1, { title: "Updated" });
+      expect(updated.status).toBe(200);
+      expect(await updated.json()).toEqual({ id: 1, title: "Updated" });
+      const reread = await request(`${origin}/api/notes/1`);
+      expect(await reread.json()).toEqual({ id: 1, title: "Updated" });
+      const remove = () =>
+        request(`${origin}/api/notes/1`, { method: "DELETE" });
+      const removed = await remove();
+      expect(removed.status).toBe(204);
+      expect(await removed.text()).toBe("");
+      expect((await remove()).status).toBe(404);
+      expect((await request(`${origin}/api/notes/1`)).status).toBe(404);
     } finally {
       if (server) {
         server.kill("SIGKILL");

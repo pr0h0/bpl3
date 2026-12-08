@@ -15,6 +15,7 @@ struct Services {
     notes: NotesController,
     show_note: ModelBinding<Note>,
     store_note: FormRequest<StoreNote>,
+    update_note: FormRequest<StoreNote>,
 }
 
 frame registerServices(services: *Services) {
@@ -29,7 +30,8 @@ frame startApplication(services: *Services, app: *Application) {
     services.show_note = ModelBinding<Note>.new("note", services.notes.repository.resolve, showNote, releaseNote);
     services.show_note.missing = missingNote;
     services.store_note = FormRequest<StoreNote>.new(4096, allowAnyone, validateStoreNote, services.notes.store);
-    registerApi(app, services.show_note.handle, services.store_note.handle);
+    services.update_note = FormRequest<StoreNote>.new(4096, allowAnyone, validateStoreNote, services.notes.update);
+    registerApi(app, &services.notes, services.show_note.handle, services.store_note.handle, services.update_note.handle);
 }
 
 frame provideApplication() ret Provider<Services> {

@@ -127,10 +127,11 @@ all related enhancements or platform support are complete.
       each package's limits before deployment.
 - [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
       providers, named routes and URL generation, scoped middleware, explicit
-      model binding, typed JSON form requests, a command registry, and a SQLite
-      Notes starter. See [the package guide](../../packages/bpl-laravel/README.md).
-      ORM, implicit model binding, sessions, queues, and broader command support
-      remain open.
+      model binding, typed JSON form requests, a command registry, SQLite model
+      reads with bound filters and simple pagination, and a Notes CRUD starter.
+      See [the package guide](../../packages/bpl-laravel/README.md).
+      Model relationships, schema builders, implicit binding, sessions, queues,
+      and broader command support remain open.
 - [x] Bundled general-purpose packages: dynamic JSON values (`bpl-json`), JSON
       Schema 2020-12 subset validation (`bpl-json-schema`), HS256/HS512 JWTs
       (`bpl-jwt`), an LRU/TTL cache (`bpl-cache`), Prometheus metrics

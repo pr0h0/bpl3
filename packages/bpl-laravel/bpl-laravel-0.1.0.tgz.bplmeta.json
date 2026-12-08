@@ -3,10 +3,10 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "e7760441d4db452afdc7532cf8343b758608bbb9ab5e3db5261ea32392a34766",
-  "packageHash": "edc38b3400e0e76aa0f0b1c0dc51494b6d914a3852bc79ba21d497a8aac9a551",
-  "sizeBytes": 7657,
-  "createdAt": "2026-12-08T10:00:28.382Z",
+  "archiveSha256": "1582f0c58d5d39ab7738881443d8636fe69e03d2b532a2865c843f4f3e7ecee5",
+  "packageHash": "0013fbf410541ccdc6679f2229aebb7ca923dad9943a38ef48b75bd61b9b08f4",
+  "sizeBytes": 9742,
+  "createdAt": "2026-12-08T11:04:24.071Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
@@ -15,7 +15,12 @@
     "dependencies": {
       "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz",
       "bpl-validation": "file:../bpl-validation/bpl-validation-0.1.0.tgz",
-      "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz"
-    }
+      "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz",
+      "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz"
+    },
+    "exports": [
+      "index.bpl",
+      "sqlite.bpl"
+    ]
   }
 }

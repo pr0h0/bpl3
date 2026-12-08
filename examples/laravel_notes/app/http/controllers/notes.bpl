@@ -1,5 +1,9 @@
 import [Request], [Response], [Routes] from "bpl-laravel";
-import [Notes], [Note] from "../../models/note.bpl";
+import [ModelPage] from "bpl-laravel/sqlite";
+import [Validator] from "bpl-validation";
+import [Option] from "std/option.bpl";
+import [Array] from "std/array.bpl";
+import [Notes], [Note], parseNoteId from "../../models/note.bpl";
 import [StoreNote] from "../requests/store_note.bpl";
 import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
@@ -25,9 +29,58 @@ frame missingNote(_req: *Request, res: *Response) {
     res.status(404).json("{\"error\":\"Note not found\"}");
 }
 
+struct NotesPage {
+    data: Array<Note>,
+    page: int,
+    per_page: int,
+    has_more: bool,
+}
+
 struct NotesController {
     repository: Notes,
     routes: *Routes,
+
+    frame index(this: *NotesController, req: *Request, res: *Response) {
+        local validator: Validator = Validator.new();
+        local validatorOwner: *Validator = &validator;
+        defer validatorOwner.destroy();
+        local page: Option<int> = validator.integer("page", req.query.get("page").unwrapOr("1"), 1, 2147483647);
+        local perPage: Option<int> = validator.integer("per_page", req.query.get("per_page").unwrapOr("20"), 1, 100);
+        if (!validator.ok()) {
+            local errors: String = validator.json();
+            local errorsOwner: *String = &errors;
+            defer errorsOwner.destroy();
+            res.status(422).json(errors.data);
+            return;
+        }
+        local results: ModelPage<Note> = this.repository.paginate(page.unwrap(), perPage.unwrap());
+        local owner: *ModelPage<Note> = &results;
+        defer owner.destroy();
+        local payload: NotesPage = NotesPage { data: results.items, page: results.page, per_page: results.perPage, has_more: results.hasMore };
+        local body: String = JSON.stringify<NotesPage>(&payload);
+        local bodyOwner: *String = &body;
+        defer bodyOwner.destroy();
+        res.json(body.data);
+    }
+
+    frame update(this: *NotesController, input: *StoreNote, req: *Request, res: *Response) {
+        local id: Option<int> = parseNoteId(req.getParam("note").unwrapOr(""));
+        if (!id.isSome() || !this.repository.update(id.unwrap(), input.title)) {
+            missingNote(req, res);
+            return;
+        }
+        local note: Note = Note { id: id.unwrap(), title: input.title };
+        sendNote(res, &note);
+    }
+
+    frame remove(this: *NotesController, req: *Request, res: *Response) {
+        local id: Option<int> = parseNoteId(req.getParam("note").unwrapOr(""));
+        if (!id.isSome() || !this.repository.remove(id.unwrap())) {
+            missingNote(req, res);
+            return;
+        }
+        res.status(204).end();
+    }
 
     frame store(this: *NotesController, input: *StoreNote, _req: *Request, res: *Response) {
         local id: long = this.repository.create(input.title);
