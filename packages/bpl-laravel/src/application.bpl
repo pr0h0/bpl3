@@ -15,6 +15,7 @@ struct Application {
     frame new() ret Application {
         local app: Application;
         app.http = App.new();
+        app.http.router.useMethodFallback();
         app.routes = Routes.new();
         app.boot_started = false;
         return app;

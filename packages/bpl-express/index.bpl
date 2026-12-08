@@ -1,6 +1,6 @@
 import [App] from "./src/server.bpl";
 import [Router], [RouteHandler] from "./src/router.bpl";
-import [Request], [Response], [HttpMethod], [SendTransform] from "./src/http.bpl";
+import [Request], [Response], [HttpMethod], [SendTransform], httpMethodName, knownHttpMethods from "./src/http.bpl";
 
 export [App];
 export [Router];
@@ -8,6 +8,8 @@ export [RouteHandler];
 export [Request];
 export [Response];
 export [HttpMethod];
+export httpMethodName;
+export knownHttpMethods;
 export [SendTransform];
 
 import sprintf, printf, atoi, strcpy, strcat, strlen, strcmp from "./src/libc.bpl";

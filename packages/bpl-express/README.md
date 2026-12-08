@@ -78,6 +78,13 @@ processing. `app.useRouter("/api", &router)` mounts a borrowed router: keep it
 alive through `listen`. Subrouters run before parent routes. Each router owns
 its arrays; `destroy()` does not destroy mounted routers or borrowed route paths.
 
+Enable `app.router.useMethodFallback()` to return 405 and an `Allow` header
+when a route path exists under another verb. Automatic OPTIONS returns 200
+with the same allowed verbs and an empty body. Explicit OPTIONS routes and
+terminal middleware take precedence. Mounted routers participate in method
+discovery, and GET also advertises HEAD. The router recognizes HTTP QUERY
+along with GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS.
+
 Responses:
 
 - `status(code)`, `setHeader(name, value)` and `appendHeader(name, value)` are chainable before headers start.

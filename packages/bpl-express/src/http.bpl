@@ -8,6 +8,8 @@ import send, strlen, sprintf, free, __errno_location from "./libc.bpl";
 export [Request];
 export [Response];
 export [HttpMethod];
+export httpMethodName;
+export knownHttpMethods;
 export writeAll;
 
 enum HttpMethod {
@@ -19,6 +21,25 @@ enum HttpMethod {
     OPTIONS,
     HEAD,
     UNKNOWN,
+    QUERY,
+}
+
+frame httpMethodName(method: HttpMethod) ret string {
+    return match (method) {
+        HttpMethod.GET => "GET",
+        HttpMethod.HEAD => "HEAD",
+        HttpMethod.POST => "POST",
+        HttpMethod.PUT => "PUT",
+        HttpMethod.PATCH => "PATCH",
+        HttpMethod.DELETE => "DELETE",
+        HttpMethod.OPTIONS => "OPTIONS",
+        HttpMethod.QUERY => "QUERY",
+        HttpMethod.UNKNOWN => "UNKNOWN",
+    };
+}
+
+frame knownHttpMethods() ret HttpMethod[8] {
+    return [HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE, HttpMethod.OPTIONS, HttpMethod.QUERY];
 }
 
 # Linux MSG_NOSIGNAL prevents a disconnected client from terminating the process.

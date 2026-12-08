@@ -164,8 +164,9 @@ describes shipped APIs.
       provider discovery, and configuration.
 - [ ] Full HTTP dispatch and testing, global and named middleware, resource
       routing options and nested binding, model binding, request validation, responses, and exception
-      handling. Nested route middleware, named routes, and core API and browser
-      resource registration are implemented.
+      handling. Nested route middleware, named routes, method discovery, QUERY,
+      automatic OPTIONS, and core API and browser resource registration are
+      implemented.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
 - [ ] Database drivers, query builder, schemas and reversible migrations,

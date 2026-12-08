@@ -21,14 +21,14 @@ test.skipIf(process.platform !== "linux")(
       writeFileSync(
         join(dir, "main.bpl"),
         `
-import [App],[Request],[Response] from "bpl-express";
+import [App],[Request],[Response],[HttpMethod] from "bpl-express";
 import requestId,accessLog from "bpl-web-middleware";
 extern strcmp(a:string,b:string)ret int;
 frame okay(req:*Request,res:*Response){res.text(req.peerAddress());}
 frame fail(_req:*Request,_res:*Response){throw "exception-secret";}
 frame gate(req:*Request,res:*Response){if(strcmp(req.path,"/blocked")==0){res.status(429).text("blocked");}}
 frame badObserver(_req:*Request,_res:*Response){throw "observer-secret";}
-frame main(){local app:App=App.new();app.beforeRequest(requestId);app.beforeRequest(gate);app.afterRequest(accessLog);app.afterRequest(badObserver);app.router.post("/users/:token",okay);app.router.get("/failure",fail);app.useStatic("/static",${JSON.stringify(dir)});app.listenOn(${port},"127.0.0.1");}
+frame main(){local app:App=App.new();app.beforeRequest(requestId);app.beforeRequest(gate);app.afterRequest(accessLog);app.afterRequest(badObserver);app.router.post("/users/:token",okay);app.router.get("/failure",fail);app.router.on(HttpMethod.QUERY,"/lookup",okay);app.useStatic("/static",${JSON.stringify(dir)});app.listenOn(${port},"127.0.0.1");}
 `,
       );
       const exe = join(dir, "app");
@@ -73,6 +73,12 @@ frame main(){local app:App=App.new();app.beforeRequest(requestId);app.beforeRequ
       const id = response.headers.get("x-request-id");
       expect(id).toMatch(/^\d+-\d+-\d+$/);
       expect(id).not.toBe("forged-request-id");
+      const query = await fetch(`http://127.0.0.1:${port}/lookup`, {
+        method: "QUERY",
+        keepalive: false,
+      });
+      expect(query.status).toBe(200);
+      expect(await query.text()).toBe("127.0.0.1");
       const failure = await fetch(`http://127.0.0.1:${port}/failure`);
       expect(failure.status).toBe(500);
       await failure.text();
@@ -105,6 +111,10 @@ frame main(){local app:App=App.new();app.beforeRequest(requestId);app.beforeRequ
         status: 200,
         io_failed: false,
         handler_failed: false,
+      });
+      expect(entries.find((row) => row.route === "/lookup")).toMatchObject({
+        method: "QUERY",
+        status: 200,
       });
       expect(entries.find((row) => row.route === "/failure")).toMatchObject({
         status: 500,

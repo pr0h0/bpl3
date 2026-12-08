@@ -62,8 +62,16 @@ subsequent route registrations. Within each group it runs after that group's
 composable middleware and before the child group or controller. A response
 from that hook stops dispatch automatically. Each route records the
 middleware present when it was registered. `app.middleware(handler)`
-registers an application-wide hook. Use `group.on(method, path, name,
-handler)` to register other HTTP methods.
+registers an application-wide hook. Use the group verb methods or
+`group.on(method, path, name, handler)` to register routes. `group.query(...)`
+registers an HTTP QUERY route, and `group.any(...)` registers every supported
+verb.
+
+An existing path requested with an unregistered method returns 405 with an
+`Allow` header. Automatic OPTIONS returns an empty 200 response listing the
+allowed verbs. An explicit OPTIONS handler takes precedence. GET also
+advertises HEAD. A path with no matching route keeps the application's
+configured not-found response.
 
 Routes have unique names and use whole-segment parameters such as
 `"/notes/{note}"`. Literal segments use URL-unreserved characters. Omit

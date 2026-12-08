@@ -1,5 +1,5 @@
 import [StringBuilder] from "std/string_builder.bpl";
-import [Application], [RouteInfo], [HttpMethod], [Console], [RouteMethods] from "bpl-laravel";
+import [Application], [RouteInfo], [HttpMethod], [Console], [RouteMethods], httpMethodName from "bpl-laravel";
 import [Services] from "../app/providers/app_provider.bpl";
 import configure from "../bootstrap/app.bpl";
 import [Config] from "../config/app.bpl";
@@ -22,19 +22,6 @@ frame runHttp(config: *Config, database: *SQLite) {
     app.listen(config.host, config.port);
 }
 
-frame methodName(method: HttpMethod) ret string {
-    return match (method) {
-        HttpMethod.GET => "GET",
-        HttpMethod.POST => "POST",
-        HttpMethod.PUT => "PUT",
-        HttpMethod.PATCH => "PATCH",
-        HttpMethod.DELETE => "DELETE",
-        HttpMethod.OPTIONS => "OPTIONS",
-        HttpMethod.HEAD => "HEAD",
-        HttpMethod.UNKNOWN => "UNKNOWN",
-    };
-}
-
 frame listRoutes() {
     local services: Services;
     services.database = nullptr;
@@ -47,13 +34,13 @@ frame listRoutes() {
         local methods: StringBuilder = StringBuilder.new(32);
         local label: *StringBuilder = &methods;
         defer label.destroy();
-        local known: HttpMethod[7] = RouteMethods.known();
-        loop (local j: int = 0; j < 7; j = j + 1) {
+        local known: HttpMethod[8] = RouteMethods.known();
+        loop (local j: int = 0; j < 8; j = j + 1) {
             if (route.methods.includes(known[j])) {
                 if (methods.len() > 0) {
                     methods.append("|");
                 }
-                methods.append(methodName(known[j]));
+                methods.append(httpMethodName(known[j]));
             }
         }
         printf("%-7s %-22s %s\n", methods.toString(), route.pattern, route.name);

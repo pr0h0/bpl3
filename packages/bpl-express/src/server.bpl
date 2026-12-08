@@ -723,7 +723,7 @@ struct App {
                     }
                 }
                 if (!res.body_sent) {
-                    if (req.method == HttpMethod.UNKNOWN) {
+                    if ((req.method == HttpMethod.UNKNOWN) && !this.router.methodFallback) {
                         res.status(405).text("Unsupported method");
                     } else if (!this.tryServeStatic(&req, &res)) {
                         this.router.handle(&req, &res);
@@ -916,6 +916,8 @@ struct App {
             req.method = HttpMethod.OPTIONS;
         } else if (strcmp(parsed.method, "HEAD") == 0) {
             req.method = HttpMethod.HEAD;
+        } else if (strcmp(parsed.method, "QUERY") == 0) {
+            req.method = HttpMethod.QUERY;
         }
         free(parsed.method);
         parsed.method = nullptr;

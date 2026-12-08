@@ -1,4 +1,4 @@
-import [Router], [RouteHandler], [Request], [Response], [HttpMethod] from "bpl-express";
+import [Router], [RouteHandler], [Request], [Response], [HttpMethod], knownHttpMethods from "bpl-express";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
 import [Map] from "std/map.bpl";
@@ -24,6 +24,7 @@ frame methodFlag(method: HttpMethod) ret uint {
         HttpMethod.DELETE => 16,
         HttpMethod.OPTIONS => 32,
         HttpMethod.HEAD => 64,
+        HttpMethod.QUERY => 128,
         HttpMethod.UNKNOWN => 0,
     };
 }
@@ -52,8 +53,12 @@ struct RouteMethods {
         return (this.mask & methodFlag(method)) != 0;
     }
 
-    frame known() ret HttpMethod[7] {
-        return [HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE, HttpMethod.OPTIONS, HttpMethod.HEAD];
+    frame all() ret RouteMethods {
+        return RouteMethods { primary: HttpMethod.GET, mask: 255 };
+    }
+
+    frame known() ret HttpMethod[8] {
+        return knownHttpMethods();
     }
 }
 
@@ -319,7 +324,7 @@ struct Routes {
     }
 
     frame addMethods(this: *Routes, router: *Router, methods: RouteMethods, pattern: string, name: string, layers: *MiddlewareLayer, middleware: RouteHandler, handler: RouteHandler) {
-        if ((name == nullptr) || (name[0] == 0) || !methods.includes(methods.primary) || (methods.mask > 127)) {
+        if ((name == nullptr) || (name[0] == 0) || !methods.includes(methods.primary) || (methods.mask > 255)) {
             throw "A route requires a name and known HTTP methods";
         }
         local compiled: StringBuilder = StringBuilder.new(64);
@@ -367,8 +372,8 @@ struct Routes {
                 router.routes.truncate(previous);
             }
         }
-        local known: HttpMethod[7] = RouteMethods.known();
-        loop (local i: int = 0; i < 7; i = i + 1) {
+        local known: HttpMethod[8] = RouteMethods.known();
+        loop (local i: int = 0; i < 8; i = i + 1) {
             if (methods.includes(known[i])) {
                 router.on(known[i], entry.compiled.data, entry.handle);
             }
@@ -544,5 +549,32 @@ struct RouteGroup {
 
     frame post(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
         this.on(HttpMethod.POST, path, name, handler);
+    }
+    frame put(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.on(HttpMethod.PUT, path, name, handler);
+    }
+
+    frame patch(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.on(HttpMethod.PATCH, path, name, handler);
+    }
+
+    frame delete(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.on(HttpMethod.DELETE, path, name, handler);
+    }
+
+    frame options(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.on(HttpMethod.OPTIONS, path, name, handler);
+    }
+
+    frame head(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.on(HttpMethod.HEAD, path, name, handler);
+    }
+
+    frame query(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.on(HttpMethod.QUERY, path, name, handler);
+    }
+
+    frame any(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
+        this.matchMethods(RouteMethods.all(), path, name, handler);
     }
 }

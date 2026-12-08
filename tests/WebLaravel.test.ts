@@ -452,7 +452,7 @@ frame main() ret int {
     }
     if (app.routes.count() != 6) { return 9; }
     if (dispatch(&app, "GET /api/conflicts HTTP/1.1\r\nHost: x\r\n\r\n") != 404) { return 10; }
-    if (dispatch(&app, "PUT /api/conflicts/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 404) { return 11; }
+    if (dispatch(&app, "PUT /api/conflicts/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 405) { return 11; }
     if (dispatch(&app, "PATCH /api/conflicts/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 204) { return 12; }
 
     local web: RouteGroup = app.group("");
@@ -461,6 +461,91 @@ frame main() ret int {
     if (dispatch(&app, "GET /widgets/create HTTP/1.1\r\nHost: x\r\n\r\n") != 200) { return 14; }
     if (dispatch(&app, "GET /widgets/7/edit HTTP/1.1\r\nHost: x\r\n\r\n") != 200) { return 15; }
     if (dispatch(&app, "GET /widgets/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 204) { return 16; }
+    return 0;
+}
+`);
+  },
+  90_000,
+);
+
+test.skipIf(process.platform !== "linux")(
+  "Laravel dispatch reports alternate verbs across mounts without invoking route handlers",
+  () => {
+    native(String.raw`
+import [Application], [RouteGroup], [Request], [Response] from "bpl-laravel";
+import [Router] from "bpl-express";
+import strcmp from "std/c.bpl";
+
+global calls: int = 0;
+
+frame handler(_req: *Request, res: *Response) {
+    calls += 1;
+    res.status(204).end();
+}
+frame query(req: *Request, res: *Response) {
+    if (strcmp(req.getParam("item").unwrap(), "7") != 0) {
+        throw "The query handler lost its path parameter";
+    }
+    calls += 1;
+    res.status(202).end();
+}
+frame fallback(req: *Request, res: *Response) {
+    res.setHeader("Original-Path", req.path);
+    res.status(410).end();
+}
+
+frame check(router: *Router, app: *Application, raw: string, status: int, allow: string) ret bool {
+    local req: Request = app.http.parseRequest(raw);
+    local originalPath: string = req.path;
+    local reqOwner: *Request = &req;
+    defer reqOwner.destroy();
+    local res: Response = Response.new(-1);
+    local resOwner: *Response = &res;
+    defer resOwner.destroy();
+    router.handle(&req, &res);
+    if ((res.status_code != status) || (strcmp(res.headers.get("allow").unwrapOr(""), allow) != 0)) {
+        return false;
+    }
+    if ((status == 405) || (allow[0] != 0)) {
+        return (req.params.size() == 0) && req.state.get("route.name").isNone();
+    }
+    if (status == 410) {
+        return strcmp(res.headers.get("original-path").unwrapOr(""), originalPath) == 0;
+    }
+    return true;
+}
+
+frame main() ret int {
+    local child: Router = Router.new();
+    local childOwner: *Router = &child;
+    defer childOwner.destroy();
+    child.get("/items/:child", handler);
+    child.post("/items/:child", handler);
+
+    local app: Application = Application.new();
+    local appOwner: *Application = &app;
+    defer appOwner.destroy();
+    app.http.router.useRouter("/api", &child);
+    app.http.router.useNotFound(fallback);
+    local api: RouteGroup = app.group("/api");
+    api.get("/items/{item}", "items.show", handler);
+    api.query("/items/{item}", "items.query", query);
+    api.options("/custom", "custom.options", handler);
+    api.any("/all", "all", handler);
+
+    if (!check(&app.http.router, &app, "PUT /api/items/7 HTTP/1.1\r\nHost: x\r\n\r\n", 405, "GET, HEAD, POST, QUERY")) { return 1; }
+    if (!check(&app.http.router, &app, "OPTIONS /api/items/%37 HTTP/1.1\r\nHost: x\r\n\r\n", 200, "GET,HEAD,POST,QUERY")) { return 2; }
+    if (!check(&app.http.router, &app, "PROPFIND /api/items/7 HTTP/1.1\r\nHost: x\r\n\r\n", 405, "GET, HEAD, POST, QUERY")) { return 3; }
+    if (!check(&app.http.router, &app, "OPTIONS /apix/items/7 HTTP/1.1\r\nHost: x\r\n\r\n", 410, "")) { return 4; }
+    if (!check(&app.http.router, &app, "PUT /api/items/%00 HTTP/1.1\r\nHost: x\r\n\r\n", 410, "")) { return 5; }
+    if (!check(&app.http.router, &app, "PUT /api/absent HTTP/1.1\r\nHost: x\r\n\r\n", 410, "")) { return 6; }
+    if (calls != 0) { return 7; }
+
+    if (!check(&app.http.router, &app, "QUERY /api/items/%37 HTTP/1.1\r\nHost: x\r\n\r\n", 202, "")) { return 8; }
+    if (!check(&app.http.router, &app, "OPTIONS /api/custom HTTP/1.1\r\nHost: x\r\n\r\n", 204, "")) { return 9; }
+    if (!check(&child, &app, "PUT /items/7 HTTP/1.1\r\nHost: x\r\n\r\n", 404, "")) { return 10; }
+    if (!check(&app.http.router, &app, "QUERY /api/all HTTP/1.1\r\nHost: x\r\n\r\n", 204, "")) { return 11; }
+    if (calls != 3) { return 12; }
     return 0;
 }
 `);
@@ -698,6 +783,21 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(found.headers.get("Cache-Control")).toBe("no-store");
       expect(found.headers.get("X-Content-Type-Options")).toBe("nosniff");
       expect(await found.json()).toEqual(note);
+      const wrongVerb = await request(`${origin}/api/notes/1`, {
+        method: "POST",
+      });
+      expect(wrongVerb.status).toBe(405);
+      expect(wrongVerb.headers.get("Allow")).toBe(
+        "GET, HEAD, PUT, PATCH, DELETE",
+      );
+      await wrongVerb.text();
+
+      const options = await request(`${origin}/api/notes/1`, {
+        method: "OPTIONS",
+      });
+      expect(options.status).toBe(200);
+      expect(options.headers.get("Allow")).toBe("GET,HEAD,PUT,PATCH,DELETE");
+      expect(await options.text()).toBe("");
       const missing = await request(`${origin}/api/notes/2`);
       expect(missing.status).toBe(404);
       expect(await missing.json()).toEqual({ error: "Note not found" });
