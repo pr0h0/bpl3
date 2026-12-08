@@ -91,11 +91,28 @@ from its diagnostic. The iterator allocation fixture also received a null
 exit status from its LLVM build. The language specification's literal-forms
 fixture produced optimized LLVM before the same compile failure appeared
 in the older suite run. Both helpers now report subprocess errors
-and allow 60 seconds for this build step. The JSON array alias fixture
-also exceeded its 60-second outer limit during LLVM verification. It now
-allows 120 seconds for the full sequence while preserving the individual
-verifier limits. The LLVM and runtime assertions retain their original
-coverage.
+and allow 60 seconds for this build step. The JSON array alias, intrinsic
+shadowing, and primitive conversion fixtures also exceeded their 60-second
+outer limits during the LLVM checks. They now allow 120 seconds for the
+full sequence while preserving the individual verifier limits. The LLVM
+and runtime assertions retain their original coverage. The same run
+exhausted the correctness corpus's 60-second shared deadline on its
+seventh case. The corpus now allows 180 seconds for the complete sequence.
+
+### BUG-836: An authentication provider literal loses its generic struct layout
+
+**Status**: Open; workaround in the Laravel package
+
+An installed application's optimized build failed with a missing layout for
+`UserProvider<User, Credentials>`. The application constructed the imported
+generic struct from bound provider callbacks and passed it by value into the
+generic session guard. Using a constructor moved the failure to LLVM, which
+rejected unsized and undefined struct types. A reduced, two-module example
+also fails when concrete types share the names of both generic parameters.
+The backend's generic struct identity check compares names alone and can
+skip emitting a concrete layout in this case.
+Renaming the package's type parameters to `TUser` and `TCredentials` fixed
+both the reduced build and the installed authentication fixture.
 
 ## Compression codec port (2026-11-17)
 

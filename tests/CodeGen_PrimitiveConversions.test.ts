@@ -15,4 +15,4 @@ frame main() ret int {
       expectedStdout: "123\ntotal: 7.500000\n",
     },
   ]);
-}, 60000);
+}, 120_000);

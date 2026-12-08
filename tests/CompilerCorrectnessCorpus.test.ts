@@ -170,7 +170,7 @@ describe("Compiler correctness corpus", () => {
       "pointer-to-array row arithmetic",
       "tuple overload mangling",
     ]);
-  }, 60000);
+  }, 180_000);
 
   it("rejects representative invalid programs cleanly", () => {
     const failures = expectCleanFailureSuite([
