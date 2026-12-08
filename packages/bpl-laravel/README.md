@@ -238,6 +238,32 @@ For logout, call `guard.logout(req)`, then `session(req).invalidate()`
 and `session(req).regenerateToken()` to clear the browser session and
 establish a new token. Apply `verifyCsrf` to login and logout writes.
 
+## Gates and model policies
+
+Import `Authorization`, `Gate<Actor, Resource>`, and
+`GateCheck<Actor, Resource>` from `bpl-laravel/authorization`. Create a gate
+for the actor and resource types and keep it alive while serving its routes.
+Register named abilities with `gate.define("update", policy.update)`.
+A policy can group related bound methods for one resource. Each callback
+receives borrowed pointers and returns `Authorization.allow()`,
+`Authorization.deny(message)`, or `Authorization.denyAsNotFound()`.
+Use `denyWithStatus(status, message)` for another HTTP 4xx response.
+
+`inspect` returns the full decision. `allows` and `denies` return booleans.
+Register hooks with `before` and `after` for authenticated actors. The first
+before hook that returns a decision takes precedence over the ability.
+After hooks see the result and can supply a decision when the ability
+or before hooks supplied none. Use `defineForGuests` to register an ability
+that accepts a null actor.
+
+Create a `GateCheck` with the gate, ability name, actor resolver, and
+release callback. A session guard's bound `user` method can resolve the
+actor. Use `binding.can(check.authorize)` on a `ModelBinding` to check
+the resolved resource before the controller runs. For an ability such as
+creating a resource, attach `check.handle` as middleware. That check
+passes a null resource. The adapter writes a JSON denial with the
+decision's status and message.
+
 ## SQLite models and pagination
 
 Import `ModelQuery<T>`, `ModelPage<T>`, and `SqlValue` from

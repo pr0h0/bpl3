@@ -180,8 +180,11 @@ describes shipped APIs.
       verification, and encrypted XSRF cookies remain open.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.
-      Remember-me cookies, authentication events, gates, policies, and
-      account-management workflows remain open.
+      Typed gates support named abilities, default denials, explicit guest
+      abilities, and before and after hooks. Bound model policies support
+      route checks and custom denial statuses. Remember-me cookies,
+      authentication events, automatic policy discovery, authorization
+      template directives, and account-management workflows remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,

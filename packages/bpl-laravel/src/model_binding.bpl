@@ -15,12 +15,17 @@ struct ModelBinding<T> {
     action: Lambda<void>(*T, *Request, *Response),
     release: Func<void>(*T),
     missing: RouteHandler,
+    authorize: Option<Lambda<bool>(*T, *Request, *Response)>,
 
     frame new(parameter: string, resolve: Lambda<Option<T>>(string), action: Lambda<void>(*T, *Request, *Response), release: Func<void>(*T)) ret ModelBinding<T> {
         if ((parameter == nullptr) || (parameter[0] == 0)) {
             throw "Model binding requires a route parameter name";
         }
-        return ModelBinding<T> { parameter: parameter, resolve: resolve, action: action, release: release, missing: modelNotFound };
+        return ModelBinding<T> { parameter: parameter, resolve: resolve, action: action, release: release, missing: modelNotFound, authorize: Option<Lambda<bool>(*T, *Request, *Response)>.None };
+    }
+
+    frame can(this: *ModelBinding<T>, authorize: Lambda<bool>(*T, *Request, *Response)) {
+        this.authorize = Option<Lambda<bool>(*T, *Request, *Response)>.Some(authorize);
     }
 
     frame handle(this: *ModelBinding<T>, req: *Request, res: *Response) {
@@ -37,6 +42,12 @@ struct ModelBinding<T> {
         local model: T = found.unwrap();
         local release: Func<void>(*T) = this.release;
         defer release(&model);
+        if (this.authorize.isSome()) {
+            local check: Lambda<bool>(*T, *Request, *Response) = this.authorize.unwrap();
+            if (!check(&model, req, res)) {
+                return;
+            }
+        }
         this.action(&model, req, res);
     }
 }

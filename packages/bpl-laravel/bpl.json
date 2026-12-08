@@ -9,5 +9,11 @@
     "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz",
     "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz"
   },
-  "exports": ["index.bpl", "sqlite.bpl", "session.bpl", "auth.bpl"]
+  "exports": [
+    "index.bpl",
+    "sqlite.bpl",
+    "session.bpl",
+    "auth.bpl",
+    "authorization.bpl"
+  ]
 }

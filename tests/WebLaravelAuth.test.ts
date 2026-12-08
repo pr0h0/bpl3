@@ -13,7 +13,7 @@ const available = libraries.every((library) =>
 );
 
 test.skipIf(process.platform !== "linux" || !available)(
-  "Laravel session guard protects routes and resumes the intended page after login",
+  "Laravel session guards and policies protect browser routes",
   async () => {
     const out = mkdtempSync(join(tmpdir(), "bpl-laravel-auth-"));
     let server: ReturnType<typeof Bun.spawn> | undefined;
@@ -39,9 +39,10 @@ test.skipIf(process.platform !== "linux" || !available)(
       writeFileSync(
         main,
         String.raw`
-import [Application], [RouteGroup], [Request], [Response], [Form], [FormRequest], allowAnyone from "bpl-laravel";
+import [Application], [RouteGroup], [Request], [Response], [Form], [FormRequest], [ModelBinding], allowAnyone from "bpl-laravel";
 import [SessionStore], [Session], session, csrfToken, verifyCsrf from "bpl-laravel/session";
 import [UserProvider], [SessionGuard], redirectIntended from "bpl-laravel/auth";
+import [Authorization], [Gate], [GateCheck] from "bpl-laravel/authorization";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [AuthCrypto] from "bpl-auth";
 import [Validator] from "bpl-validation";
@@ -51,6 +52,98 @@ import atoi, strcmp from "std/c.bpl";
 
 struct User { id: String, email: String }
 struct Credentials { email: string, password: string }
+struct Post { owner: String, title: String }
+
+global releasedPosts: int = 0;
+
+frame postById(id: string) ret Option<Post> {
+    switch (id) {
+        case "one": return Option<Post>.Some(Post { owner: String.new("member-1"), title: String.new("Own post") });
+        case "two": return Option<Post>.Some(Post { owner: String.new("another-member"), title: String.new("Private post") });
+        case "broken": return Option<Post>.Some(Post { owner: String.new("member-1"), title: String.new("Broken post") });
+        default: return Option<Post>.None;
+    }
+}
+
+frame releasePost(post: *Post) {
+    post.owner.destroy();
+    post.title.destroy();
+    releasedPosts = releasedPosts + 1;
+}
+
+frame showPost(post: *Post, _req: *Request, res: *Response) { res.text(post.title.data); }
+
+frame missingPost(_req: *Request, res: *Response) {
+    local result: Authorization = Authorization.denyAsNotFound();
+    result.authorize(res);
+}
+
+frame countReleased(_req: *Request, res: *Response) {
+    local count: String = String.fromInt(cast<long>(releasedPosts));
+    local owner: *String = &count;
+    defer owner.destroy();
+    res.text(count.data);
+}
+
+struct PostPolicy {
+    legacy: bool,
+
+    frame view(this: *PostPolicy, actor: *User, post: *Post) ret Authorization {
+        if (strcmp(actor.id.data, post.owner.data) != 0) {
+            return Authorization.denyAsNotFound();
+        }
+        return Authorization.allow();
+    }
+
+    frame update(this: *PostPolicy, actor: *User, post: *Post) ret Authorization {
+        if (strcmp(post.title.data, "Broken post") == 0) { throw "Policy error"; }
+        if (strcmp(actor.id.data, post.owner.data) != 0) {
+            return Authorization.deny("You do not own \"this\" post.");
+        }
+        return Authorization.allow();
+    }
+
+    frame create(this: *PostPolicy, _actor: *User, post: *Post) ret Authorization {
+        if (post != nullptr) { throw "Create expects no resource"; }
+        return Authorization.allow();
+    }
+
+    frame before(this: *PostPolicy, _actor: *User, ability: string, _post: *Post) ret Option<Authorization> {
+        if (strcmp(ability, "staff-preview") == 0) { return Option<Authorization>.Some(Authorization.allow()); }
+        return Option<Authorization>.None;
+    }
+
+    frame after(this: *PostPolicy, _actor: *User, ability: string, _post: *Post, _previous: Option<Authorization>) ret Option<Authorization> {
+        if (this.legacy && ((strcmp(ability, "legacy") == 0) || (strcmp(ability, "update") == 0))) {
+            return Option<Authorization>.Some(Authorization.allow());
+        }
+        return Option<Authorization>.None;
+    }
+}
+
+frame guestsMayBrowse(actor: *User, _post: *Post) ret Authorization {
+    if (actor == nullptr) { return Authorization.allow(); }
+    return Authorization.denyWithStatus(409, "Already signed in.");
+}
+
+struct PolicyRoutes {
+    view: *ModelBinding<Post>,
+    edit: *ModelBinding<Post>,
+    create: *GateCheck<User,Post>,
+    browse: *GateCheck<User,Post>,
+
+    frame posts(this: *PolicyRoutes, routes: *RouteGroup) {
+        routes.get("/{post}", "post", this.view.handle);
+        routes.get("/{post}/edit", "post.edit", this.edit.handle);
+        routes.appendMiddleware(this.create.handle);
+        routes.get("/create/form", "post.create", health);
+    }
+
+    frame catalog(this: *PolicyRoutes, routes: *RouteGroup) {
+        routes.appendMiddleware(this.browse.handle);
+        routes.get("/", "catalog", health);
+    }
+}
 
 frame identify(user: *User) ret string { return user.id.data; }
 frame releaseUser(user: *User) { user.id.destroy(); user.email.destroy(); }
@@ -180,6 +273,33 @@ frame main(argc: int, argv: *string) ret int {
     local adminOwner: *SessionGuard<User,Credentials> = &admin;
     defer adminOwner.destroy();
     local actions: Actions = Actions { guard: &web, admin: &admin };
+    local policy: PostPolicy = PostPolicy { legacy: true };
+    local gates: Gate<User,Post> = Gate<User,Post>.new();
+    local gatesOwner: *Gate<User,Post> = &gates;
+    defer gatesOwner.destroy();
+    gates.define("view", policy.view);
+    gates.define("update", policy.update);
+    gates.define("create", policy.create);
+    gates.defineForGuests("browse", guestsMayBrowse);
+    gates.define("staff-preview", policy.update);
+    gates.before(policy.before);
+    gates.after(policy.after);
+    local actor: User = User { id: String.new("member-1"), email: String.new("member@example.test") };
+    local actorOwner: *User = &actor;
+    defer releaseUser(actorOwner);
+    if (!gates.denies("missing", &actor, nullptr) ||
+        !gates.allows("staff-preview", &actor, nullptr) ||
+        !gates.allows("legacy", &actor, nullptr)) { return 2; }
+    local viewCheck: GateCheck<User,Post> = GateCheck<User,Post>.new(&gates, "view", web.user, releaseUser);
+    local editCheck: GateCheck<User,Post> = GateCheck<User,Post>.new(&gates, "update", web.user, releaseUser);
+    local createCheck: GateCheck<User,Post> = GateCheck<User,Post>.new(&gates, "create", web.user, releaseUser);
+    local browseCheck: GateCheck<User,Post> = GateCheck<User,Post>.new(&gates, "browse", web.user, releaseUser);
+    local view: ModelBinding<Post> = ModelBinding<Post>.new("post", postById, showPost, releasePost);
+    view.can(viewCheck.authorize);
+    view.missing = missingPost;
+    local edit: ModelBinding<Post> = ModelBinding<Post>.new("post", postById, showPost, releasePost);
+    edit.can(editCheck.authorize);
+    local policyRoutes: PolicyRoutes = PolicyRoutes { view: &view, edit: &edit, create: &createCheck, browse: &browseCheck };
     local form: FormRequest<Credentials> = FormRequest<Credentials>.new(2048, allowAnyone, rules, actions.submit);
     form.acceptForm(decode);
     local app: Application = Application.new();
@@ -187,12 +307,15 @@ frame main(argc: int, argv: *string) ret int {
     defer appOwner.destroy();
     local routes: RouteGroup = app.group("");
     routes.get("/health", "health", health);
+    routes.get("/released", "released", countReleased);
     routes.appendMiddleware(store.handle);
     routes.appendMiddleware(verifyCsrf);
     routes.get("/login", "login", loginPage);
     routes.post("/login", "login.submit", form.handle);
     routes.group("", actions.configureAccount);
     routes.group("/admin", actions.configureAdmin);
+    routes.group("/posts", policyRoutes.posts);
+    routes.group("/catalog", policyRoutes.catalog);
     app.listen("127.0.0.1", atoi(argv[2]));
     return 0;
 }
@@ -283,6 +406,13 @@ frame main(argc: int, argv: *string) ret int {
       const guestCookie = cookieFrom(guest);
       expect(guestCookie).toMatch(/^laravel_session=[0-9a-f]{64}$/);
       await guest.text();
+      const mayBrowse = await request("/catalog", guestCookie);
+      expect(await mayBrowse.text()).toBe("ready");
+      const guestCreate = await request("/posts/create/form", guestCookie);
+      expect(guestCreate.status).toBe(403);
+      expect(await guestCreate.json()).toEqual({
+        message: "This action is unauthorized.",
+      });
       const api = await request("/account?tag=json", guestCookie, {
         headers: { Accept: "application/json" },
       });
@@ -307,6 +437,34 @@ frame main(argc: int, argv: *string) ret int {
       expect(await (await request(destination, memberCookie)).text()).toBe(
         "member@example.test",
       );
+      expect(await (await request("/posts/one", memberCookie)).text()).toBe(
+        "Own post",
+      );
+      expect(
+        await (await request("/posts/one/edit", memberCookie)).text(),
+      ).toBe("Own post");
+      const deniedEdit = await request("/posts/two/edit", memberCookie);
+      expect(deniedEdit.status).toBe(403);
+      expect(await deniedEdit.json()).toEqual({
+        message: 'You do not own "this" post.',
+      });
+      for (const id of ["two", "missing"]) {
+        const hidden = await request("/posts/" + id, memberCookie);
+        expect(hidden.status).toBe(404);
+        expect(await hidden.json()).toEqual({ message: "Not found." });
+      }
+      const policyError = await request("/posts/broken/edit", memberCookie);
+      expect(policyError.status).toBe(500);
+      await policyError.text();
+      expect(await (await request("/released")).text()).toBe("5");
+      expect(
+        await (await request("/posts/create/form", memberCookie)).text(),
+      ).toBe("ready");
+      const mayNotBrowse = await request("/catalog", memberCookie);
+      expect(mayNotBrowse.status).toBe(409);
+      expect(await mayNotBrowse.json()).toEqual({
+        message: "Already signed in.",
+      });
       expect(
         (await request("/intended", memberCookie)).headers.get("location"),
       ).toBe("/");

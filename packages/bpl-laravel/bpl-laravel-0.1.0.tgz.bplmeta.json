@@ -3,10 +3,10 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "e86efc4cda1284012e038fcb7988213d0664e65b4dc01d0ea620cff4b2fadf3e",
-  "packageHash": "de5f2f9fdffb97b290f6e9bfae35c5956de0cea976e8f5a7000e0c27a57a2703",
-  "sizeBytes": 21695,
-  "createdAt": "2026-12-08T12:58:17.606Z",
+  "archiveSha256": "91f242f015fc645aac342d33ca155208d98d44b8fbafc41f49ee600e4601f2e6",
+  "packageHash": "acb98c645b1fd4ecaf6e6eb2017027963139eb2636da410c38bea42cb1c0101d",
+  "sizeBytes": 23805,
+  "createdAt": "2026-12-08T17:40:27.816Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
@@ -22,7 +22,8 @@
       "index.bpl",
       "sqlite.bpl",
       "session.bpl",
-      "auth.bpl"
+      "auth.bpl",
+      "authorization.bpl"
     ]
   }
 }
