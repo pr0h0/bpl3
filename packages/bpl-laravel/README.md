@@ -145,6 +145,30 @@ Store each adapter in application services, then register its bound
 adapters for `notes.show` and `notes.store`. Their lifetime follows the
 same borrowing rules as other bound controllers.
 
+## SQLite sessions and flash data
+
+Import `SessionStore`, `Session`, and `session` from `bpl-laravel/session`.
+Link SQLite 3.35 or newer and call `SessionStore.install(&db)` during database
+setup. Keep a `SessionStore.new(&db, "laravel_session", 7200, secure)` value in
+application services and register its bound `handle` with
+`group.appendMiddleware(store.handle)`. Use `secure = true` for HTTPS.
+The cookie defaults to HttpOnly, SameSite=Lax, and a path of `/`.
+
+A controller calls `session(req)` to borrow the current session.
+`put(key, value)` persists a string, `get(key)` returns an owned
+`Option<String>`, and `forget(key)` and `flush()` remove data.
+Mutations write to SQLite as the controller calls them. The database stores
+a digest of the random session token. An idle session expires after the
+configured lifetime. Call `store.prune()` from an application command or
+scheduler to remove expired records and their values.
+
+`flash(key, value)` makes the value available immediately and to the next
+request using that session. `now(key, value)` keeps it for the current
+request. `keep(key)` extends a selected flash value by one request, and
+`reflash()` extends all current flash values. The middleware consumes
+incoming flash values atomically as it opens the session. Use these APIs
+before returning a redirect to carry status messages to the destination.
+
 ## SQLite models and pagination
 
 Import `ModelQuery<T>`, `ModelPage<T>`, and `SqlValue` from

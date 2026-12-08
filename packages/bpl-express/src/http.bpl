@@ -64,6 +64,8 @@ frame writeAll(fd: int, data: string, size: long) ret bool {
 struct Request {
     method: HttpMethod,
     original_method: Option<HttpMethod>,
+    # Borrowed by session middleware during dispatch; unused by the server.
+    session_context: *void,
     peer_ip: char[16],
     started_at: long,
     path: string,
@@ -78,6 +80,7 @@ struct Request {
         local req: Request;
         req.method = HttpMethod.UNKNOWN;
         req.original_method = Option<HttpMethod>.None;
+        req.session_context = nullptr;
         req.peer_ip[0] = 0;
         req.started_at = 0;
         req.path = nullptr;
