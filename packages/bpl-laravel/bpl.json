@@ -4,6 +4,8 @@
   "description": "Laravel-inspired application conventions for BPL",
   "entry": "index.bpl",
   "dependencies": {
-    "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz"
+    "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz",
+    "bpl-validation": "file:../bpl-validation/bpl-validation-0.1.0.tgz",
+    "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz"
   }
 }

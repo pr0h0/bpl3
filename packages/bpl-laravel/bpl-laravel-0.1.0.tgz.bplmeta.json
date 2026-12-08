@@ -3,17 +3,19 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "4998c45d9d182b95efe763debda25bda61a96cb48f8822b6bf4601eb8005d7ee",
-  "packageHash": "d6e394175cea69546f5633aa4402ff13fee45b6d38c2ce0b3290966f6889c688",
-  "sizeBytes": 6128,
-  "createdAt": "2026-12-08T09:05:55.839Z",
+  "archiveSha256": "308cec44e0ef8472f0b63f7562bb1e29b76d08833bd9e19ae71c8271af840a3e",
+  "packageHash": "edc38b3400e0e76aa0f0b1c0dc51494b6d914a3852bc79ba21d497a8aac9a551",
+  "sizeBytes": 7658,
+  "createdAt": "2026-12-08T09:20:46.492Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
     "description": "Laravel-inspired application conventions for BPL",
     "entry": "index.bpl",
     "dependencies": {
-      "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz"
+      "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz",
+      "bpl-validation": "file:../bpl-validation/bpl-validation-0.1.0.tgz",
+      "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz"
     }
   }
 }

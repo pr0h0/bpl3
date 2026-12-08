@@ -197,6 +197,110 @@ frame main() ret int {
   90_000,
 );
 
+test.skipIf(process.platform !== "linux")(
+  "typed route actions gate requests and release models after a controller throws",
+  () => {
+    native(String.raw`
+import [Application], [FormRequest], [ModelBinding], [Request], [Response], [RouteGroup] from "bpl-laravel";
+import [Validator] from "bpl-validation";
+import [Option] from "std/option.bpl";
+import strcmp from "std/c.bpl";
+
+struct Model {
+    key: string,
+}
+
+struct Input {
+    title: string,
+}
+
+global resolves: int = 0;
+global releases: int = 0;
+global validations: int = 0;
+global writes: int = 0;
+
+frame resolveModel(key: string) ret Option<Model> {
+    resolves += 1;
+    if (strcmp(key, "item") == 0) {
+        return Option<Model>.Some(Model { key: key });
+    }
+    return Option<Model>.None;
+}
+frame releaseModel(model: *Model) {
+    if (strcmp(model.key, "item") == 0) {
+        releases += 1;
+    }
+}
+frame showModel(model: *Model, req: *Request, res: *Response) {
+    if (strcmp(model.key, "item") != 0) {
+        throw "Route did not load the expected model";
+    }
+    if (req.header("x-test-throw").isSome()) {
+        throw "Controller failed";
+    }
+    res.status(204).end();
+}
+frame permit(req: *Request) ret bool {
+    return req.header("x-test-allow").isSome();
+}
+frame rules(input: *Input, validator: *Validator) {
+    validations += 1;
+    validator.required("title", input.title);
+}
+frame store(input: *Input, _req: *Request, res: *Response) {
+    if (strcmp(input.title, "ok") == 0) {
+        writes += 1;
+        res.status(201).end();
+    }
+}
+
+frame dispatch(app: *Application, raw: string) ret int {
+    local req: Request = app.http.parseRequest(raw);
+    local reqOwner: *Request = &req;
+    defer reqOwner.destroy();
+    local res: Response = Response.new(-1);
+    local resOwner: *Response = &res;
+    defer resOwner.destroy();
+    app.http.router.handle(&req, &res);
+    return res.status_code;
+}
+
+frame main() ret int {
+    local model: ModelBinding<Model> = ModelBinding<Model>.new("key", resolveModel, showModel, releaseModel);
+    local form: FormRequest<Input> = FormRequest<Input>.new(32, permit, rules, store);
+    local app: Application = Application.new();
+    local appOwner: *Application = &app;
+    defer appOwner.destroy();
+    local routes: RouteGroup = app.group("");
+    routes.get("/models/{key}", "models.show", model.handle);
+    routes.get("/missing-key", "models.missing", model.handle);
+    routes.post("/items", "items.store", form.handle);
+
+    if (dispatch(&app, "GET /missing-key HTTP/1.1\r\nHost: x\r\n\r\n") != 404 || resolves != 0) { return 1; }
+    if (dispatch(&app, "GET /models/unknown HTTP/1.1\r\nHost: x\r\n\r\n") != 404 || resolves != 1 || releases != 0) { return 2; }
+    if (dispatch(&app, "GET /models/it%65m HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || releases != 1) { return 3; }
+    try {
+        dispatch(&app, "GET /models/item HTTP/1.1\r\nHost: x\r\nX-Test-Throw: yes\r\n\r\n");
+        return 4;
+    } catch (message: string) {
+        if (strcmp(message, "Controller failed") != 0 || releases != 2) { return 5; }
+    }
+
+    if (dispatch(&app, "POST /items HTTP/1.1\r\nHost: x\r\n\r\n") != 403) { return 6; }
+    if (dispatch(&app, "POST /items HTTP/1.1\r\nHost: x\r\nX-Test-Allow: yes\r\n\r\n") != 415) { return 7; }
+    if (dispatch(&app, "POST /items HTTP/1.1\r\nHost: x\r\nX-Test-Allow: yes\r\nContent-Type: application/json\r\nContent-Length: 1\r\n\r\n{") != 400) { return 8; }
+    if (validations != 0 || writes != 0) { return 9; }
+    if (dispatch(&app, "POST /items HTTP/1.1\r\nHost: x\r\nX-Test-Allow: yes\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}") != 422) { return 10; }
+    if (validations != 1 || writes != 0) { return 11; }
+    if (dispatch(&app, "POST /items HTTP/1.1\r\nHost: x\r\nX-Test-Allow: yes\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"title\":\"ok\"}") != 201) { return 12; }
+    if (validations != 2 || writes != 1) { return 13; }
+    return 0;
+}
+`);
+  },
+  90_000,
+);
+
 const sqlitePath =
   spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
     encoding: "utf8",
@@ -223,6 +327,8 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
           resolve("index.ts"),
           "build",
           "--project",
+          "-O",
+          "3",
           "--clang-flag=-l:libsqlite3.so.0",
           "-o",
           "notes",
@@ -299,6 +405,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(malformed.status).toBe(400);
       await malformed.text();
 
+      const oversized = await post(JSON.stringify({ title: "x".repeat(4096) }));
+      expect(oversized.status).toBe(413);
+      await oversized.text();
+
       const note = { id: 1, title: 'First note — with quotes "and emoji 😀"' };
       const created = await post(JSON.stringify({ title: note.title }));
       expect(created.status).toBe(201);
@@ -317,6 +427,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       const missing = await fetch(`${origin}/api/notes/2`);
       expect(missing.status).toBe(404);
       expect(await missing.json()).toEqual({ error: "Note not found" });
+      const invalidKey = await fetch(`${origin}/api/notes/invalid`);
+      expect(invalidKey.status).toBe(404);
+      expect(await invalidKey.json()).toEqual({ error: "Note not found" });
     } finally {
       if (server) {
         server.kill("SIGKILL");

@@ -1,18 +1,14 @@
 import [Request], [Response], [Routes] from "bpl-laravel";
 import [Notes], [Note] from "../../models/note.bpl";
-import [Validator] from "bpl-validation";
-import [Option] from "std/option.bpl";
+import [StoreNote] from "../requests/store_note.bpl";
 import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
 import [Map] from "std/map.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import free, strlen from "std/c.bpl";
 
 export [NotesController];
-
-struct NoteInput {
-    title: string,
-}
+export showNote;
+export missingNote;
 
 frame sendNote(res: *Response, note: *Note) {
     local body: String = JSON.stringify<Note>(note);
@@ -21,56 +17,20 @@ frame sendNote(res: *Response, note: *Note) {
     res.json(body.data);
 }
 
+frame showNote(note: *Note, _req: *Request, res: *Response) {
+    sendNote(res, note);
+}
+
+frame missingNote(_req: *Request, res: *Response) {
+    res.status(404).json("{\"error\":\"Note not found\"}");
+}
+
 struct NotesController {
-    notes: Notes,
+    repository: Notes,
     routes: *Routes,
 
-    frame show(this: *NotesController, req: *Request, res: *Response) {
-        local validator: Validator = Validator.new();
-        local validatorOwner: *Validator = &validator;
-        defer validatorOwner.destroy();
-        local id: Option<int> = validator.integer("id", req.getParam("note").unwrapOr(""), 1, 2147483647);
-        if (!id.isSome()) {
-            res.status(404).json("{\"error\":\"Note not found\"}");
-            return;
-        }
-        local found: Option<Note> = this.notes.find(id.unwrap());
-        if (!found.isSome()) {
-            res.status(404).json("{\"error\":\"Note not found\"}");
-            return;
-        }
-        local note: Note = found.unwrap();
-        defer free(note.title);
-        sendNote(res, &note);
-    }
-
-    frame store(this: *NotesController, req: *Request, res: *Response) {
-        if (req.body_length > 4096) {
-            res.status(413).json("{\"error\":\"Note input too large\"}");
-            return;
-        }
-        if ((req.body == nullptr) || (strlen(req.body) != req.body_length)) {
-            res.status(400).json("{\"error\":\"Invalid JSON\"}");
-            return;
-        }
-        local input: *NoteInput = JSON.parse<NoteInput>(req.body);
-        if (input == nullptr) {
-            res.status(400).json("{\"error\":\"Invalid JSON\"}");
-            return;
-        }
-        defer JSON.free<NoteInput>(input);
-        local validator: Validator = Validator.new();
-        local validatorOwner: *Validator = &validator;
-        defer validatorOwner.destroy();
-        validator.required("title", input.title).length("title", input.title, 1, 120);
-        if (!validator.ok()) {
-            local errors: String = validator.json();
-            local errorsOwner: *String = &errors;
-            defer errorsOwner.destroy();
-            res.status(422).json(errors.data);
-            return;
-        }
-        local id: long = this.notes.create(input.title);
+    frame store(this: *NotesController, input: *StoreNote, _req: *Request, res: *Response) {
+        local id: long = this.repository.create(input.title);
         local number: StringBuilder = StringBuilder.new(24);
         local numberOwner: *StringBuilder = &number;
         defer numberOwner.destroy();

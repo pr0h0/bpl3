@@ -16,3 +16,9 @@ export [RouteHandler];
 import [Console], [CommandHandler] from "./src/console.bpl";
 export [Console];
 export [CommandHandler];
+
+import [ModelBinding] from "./src/model_binding.bpl";
+import [FormRequest], allowAnyone from "./src/form_request.bpl";
+export [ModelBinding];
+export [FormRequest];
+export allowAnyone;

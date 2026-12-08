@@ -1,8 +1,8 @@
 # BPL Laravel
 
 BPL Laravel is a Laravel-inspired application framework built on bpl-express.
-It brings a provider lifecycle, explicit service wiring, named routes, and
-scoped middleware, and an extensible command console to native BPL web apps.
+It brings service providers, named routes, scoped middleware, typed route
+actions, and an extensible console to native BPL web apps.
 
 ## Start an application
 
@@ -64,6 +64,30 @@ exactly the named parameters, or `nullptr` for a static route. Destroy the
 returned string after using it. Route listings and the request state key
 `route.name` expose the same registration names.
 
+## Route model binding and form requests
+
+Use `ModelBinding<Model>.new("model", resolve, show, release)` to adapt a
+controller that takes `*Model`, `*Request`, and `*Response` to a route
+handler. The resolver receives the decoded `{model}` segment and returns
+`Option<Model>`. A missing parameter or empty result returns 404 by default.
+Set `binding.missing` to customize that response. A successful resolution
+transfers ownership to the binding. The controller borrows the model, and
+the release callback runs when the controller returns or throws.
+
+Use `FormRequest<Input>.new(maxBytes, authorize, rules, store)` for typed JSON
+writes. The authorization callback inspects the request. Pass `allowAnyone`
+for a public action. After authorization, the form request checks the JSON
+content type, enforces the byte limit, parses `Input`, and calls
+`rules(input, validator)`. The controller runs only with valid input. Failed
+authorization returns 403, unsupported media returns 415, oversized input
+returns 413, malformed JSON returns 400, and validation failures return 422
+with field errors. Parsed input is released when the handler exits.
+
+Store each adapter in application services, then register its bound
+`handle` method with the route group. The Notes provider wires these
+adapters for `notes.show` and `notes.store`. Their lifetime follows the
+same borrowing rules as other bound controllers.
+
 ## Providers and ownership
 
 Define a typed services struct for the dependencies your application uses.
@@ -105,8 +129,7 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Laravel Rust](https://laravel.com/blog/introducing-laravel-for-rust)
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
-This first implementation covers bootstrap, routing, middleware, a command
-registry, and the starter's build and migration workflow. It uses bpl-express's Linux
-HTTP implementation. ORM conventions, request model binding, sessions and
-authentication integration, templates, queues, and Laravel's remaining
-Artisan commands are outside this implementation.
+BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
+includes ORM conventions, implicit model binding, browser form handling,
+sessions and authentication integration, templates, queues, and broader
+Artisan command support.

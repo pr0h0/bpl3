@@ -1,7 +1,8 @@
-import [Application], [Provider] from "bpl-laravel";
+import [Application], [Provider], [ModelBinding], [FormRequest], allowAnyone from "bpl-laravel";
 import [SQLite] from "bpl-sqlite";
-import [Notes] from "../models/note.bpl";
-import [NotesController] from "../http/controllers/notes.bpl";
+import [Notes], [Note], releaseNote from "../models/note.bpl";
+import [NotesController], showNote, missingNote from "../http/controllers/notes.bpl";
+import [StoreNote], validateStoreNote from "../http/requests/store_note.bpl";
 import registerWeb from "../../routes/web.bpl";
 import registerApi from "../../routes/api.bpl";
 import securityHeaders from "bpl-web-middleware";
@@ -12,18 +13,23 @@ export provideApplication;
 struct Services {
     database: *SQLite,
     notes: NotesController,
+    show_note: ModelBinding<Note>,
+    store_note: FormRequest<StoreNote>,
 }
 
 frame registerServices(services: *Services) {
     local repository: Notes = Notes { database: services.database };
-    services.notes = NotesController { notes: repository, routes: nullptr };
+    services.notes = NotesController { repository: repository, routes: nullptr };
 }
 
 frame startApplication(services: *Services, app: *Application) {
     services.notes.routes = &app.routes;
     app.middleware(securityHeaders);
     registerWeb(app);
-    registerApi(app, &services.notes);
+    services.show_note = ModelBinding<Note>.new("note", services.notes.repository.resolve, showNote, releaseNote);
+    services.show_note.missing = missingNote;
+    services.store_note = FormRequest<StoreNote>.new(4096, allowAnyone, validateStoreNote, services.notes.store);
+    registerApi(app, services.show_note.handle, services.store_note.handle);
 }
 
 frame provideApplication() ret Provider<Services> {
