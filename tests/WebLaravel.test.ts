@@ -302,10 +302,11 @@ frame main() ret int {
 );
 
 test.skipIf(process.platform !== "linux")(
-  "nested middleware wraps the matched action in order and can stop dispatch",
+  "nested and named middleware wrap routes, stop dispatch, and respect exclusions",
   () => {
     native(String.raw`
 import [Application], [RouteGroup], [MiddlewareNext], [Request], [Response] from "bpl-laravel";
+import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import strcmp from "std/c.bpl";
 
@@ -344,6 +345,14 @@ frame registerChild(group: *RouteGroup) {
     group.appendMiddleware(deny);
     group.get("/private", "child.private", action);
 }
+frame publicRoutes(group: *RouteGroup) {
+    group.withoutMiddleware("deny");
+    group.withMiddleware("outer");
+    group.get("/", "named.public", action);
+    group.withoutMiddleware("wrappers");
+    group.withMiddleware("inner");
+    group.get("/bare", "named.bare", action);
+}
 frame dispatch(app: *Application, raw: string) ret int {
     local req: Request = app.http.parseRequest(raw);
     local reqOwner: *Request = &req;
@@ -381,6 +390,40 @@ frame main() ret int {
     } catch (message: string) {
         if (calls != 2 || strcmp(message, "Middleware continuation already used") != 0) { return 6; }
     }
+    app.aliasMiddleware("outer", outer);
+    app.aliasMiddleware("inner", inner);
+    app.aliasMiddleware("deny", deny);
+    local members: Array<string> = Array<string>.new(2);
+    local memberOwner: *Array<string> = &members;
+    defer memberOwner.destroy();
+    members.push("outer");
+    members.push("inner");
+    app.middlewareGroup("wrappers", &members);
+    members.clear();
+    members.push("wrappers");
+    members.push("unregistered");
+    try {
+        app.middlewareGroup("protected", &members);
+        return 7;
+    } catch (message: string) {
+        if (strcmp(message, "Unknown middleware alias or group") != 0) { return 8; }
+    }
+    members.pop();
+    members.push("deny");
+    app.middlewareGroup("protected", &members);
+    local named: RouteGroup = app.group("/named");
+    named.withMiddleware("protected");
+    named.get("/", "named.private", action);
+    named.group("/public", publicRoutes);
+    named.get("/still-private", "named.still-private", action);
+    trace = 0;
+    if (dispatch(&app, "GET /named HTTP/1.1\r\nHost: x\r\n\r\n") != 403 || trace != 13756) { return 9; }
+    trace = 0;
+    if (dispatch(&app, "GET /named/public HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 13456) { return 10; }
+    trace = 0;
+    if (dispatch(&app, "GET /named/public/bare HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 4) { return 11; }
+    trace = 0;
+    if (dispatch(&app, "GET /named/still-private HTTP/1.1\r\nHost: x\r\n\r\n") != 403 || trace != 13756 || calls != 4) { return 12; }
     return 0;
 }
 `);

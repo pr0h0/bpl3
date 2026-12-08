@@ -162,11 +162,12 @@ describes shipped APIs.
 
 - [ ] Bootstrap and container resolution, service lifetimes, facades, contracts,
       provider discovery, and configuration.
-- [ ] Full HTTP dispatch and testing, global and named middleware, resource
+- [ ] Full HTTP dispatch and testing, middleware parameters and priority, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,
       automatic OPTIONS, and core API and browser resource registration are
-      implemented.
+      implemented. Global request hooks, middleware aliases, nested named
+      stacks, and exclusions scoped to route groups are supported.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
       POST method overrides, typed URL-encoded requests, SQLite sessions with

@@ -57,6 +57,16 @@ Work before `next()` runs outermost first. Work after `next()` runs in
 reverse order. Headers must still be writable to change them after
 `next()`, since bpl-express sends terminal responses immediately.
 
+Register shared handlers with `app.aliasMiddleware("auth", guard.requireAuth)`
+and compose aliases or previously registered groups with
+`app.middlewareGroup("web", &members)`, where `members` is an
+`Array<string>`. Assign either name with `group.withMiddleware("web")`.
+Aliases run once in their first assigned order, even if nested groups repeat
+them. Use `group.withoutMiddleware("auth")` to exclude an alias from
+subsequent routes in that scope, or pass a group name to exclude all of its
+aliases. Nest a group with an empty prefix to keep an exclusion local to a
+single route. Application-wide hooks continue to run.
+
 `group.use(handler)` replaces the group's optional two-argument hook for
 subsequent route registrations. Within each group it runs after that group's
 composable middleware and before the child group or controller. A response

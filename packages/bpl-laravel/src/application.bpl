@@ -1,6 +1,6 @@
 import [App], [RouteHandler] from "bpl-express";
 import overridePostMethod from "./method_override.bpl";
-import [Routes], [RouteGroup] from "./routes.bpl";
+import [Routes], [RouteGroup], [Middleware] from "./routes.bpl";
 
 import [Array] from "std/array.bpl";
 
@@ -29,6 +29,14 @@ struct Application {
 
     frame middleware(this: *Application, handler: RouteHandler) {
         this.http.beforeRequest(handler);
+    }
+
+    frame aliasMiddleware(this: *Application, name: string, handler: Middleware) {
+        this.routes.aliasMiddleware(name, handler);
+    }
+
+    frame middlewareGroup(this: *Application, name: string, members: *Array<string>) {
+        this.routes.middlewareGroup(name, members);
     }
 
     frame listen(this: *Application, host: string, port: int) {
