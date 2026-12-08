@@ -1,7 +1,7 @@
 # Cookie parsing (RFC 6265 Cookie header) and Set-Cookie generation.
 
 import [Request], [Response] from "./http.bpl";
-import [HttpParser], releaseStrings from "bpl-http-parser";
+import [HttpParser], [HttpHeaders], [HeaderField], releaseStrings from "bpl-http-parser";
 import [Map] from "std/map.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
@@ -240,8 +240,37 @@ struct Cookies {
     # Adds a Set-Cookie header (several cookies may be set per response).
     frame set(res: *Response, name: string, value: string, options: *CookieOptions) {
         local header: String = Cookies.serialize(name, value, options);
-        res.appendHeader("Set-Cookie", header.data);
-        header.destroy();
+        local owner: *String = &header;
+        defer owner.destroy();
+        Cookies.queue(res, header.data, nullptr);
+    }
+    # Replace a previously queued serialized cookie or append it if absent.
+    # Other cookies on the same response retain their order.
+    frame queue(res: *Response, header: string, previous: string) {
+        if (res.headers_sent) {
+            throw "Response headers already sent";
+        }
+        if (previous != nullptr) {
+            loop (local i: int = 0; i < res.headers.lines.len(); i = i + 1) {
+                local field: *HeaderField = res.headers.lines.getRef(i);
+                if ((strcmp(field.key, "set-cookie") == 0) && (strcmp(field.value, previous) == 0)) {
+                    HttpHeaders.validate(header);
+                    local nextValue: String = String.new(header);
+                    local owner: *String = &nextValue;
+                    defer owner.destroy();
+                    if (field.combined != nullptr) {
+                        local combined: string = HttpHeaders.copy(header);
+                        free(field.combined);
+                        field.combined = combined;
+                    }
+                    free(field.value);
+                    field.value = nextValue.data;
+                    nextValue.data = nullptr;
+                    return;
+                }
+            }
+        }
+        res.appendHeader("Set-Cookie", header);
     }
     # Expires a cookie. Path and Domain must match those used to set it.
     frame clear(res: *Response, name: string, options: *CookieOptions) {

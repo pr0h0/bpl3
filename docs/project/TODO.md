@@ -172,8 +172,11 @@ describes shipped APIs.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input
-      are implemented. Session rotation, origin verification, encrypted
-      XSRF cookies, and automatic previous-location redirects remain open.
+      are implemented. Sessions can regenerate their ID and CSRF token while
+      preserving data, invalidate their ID and clear data, or refresh their
+      CSRF token alone. Optional retention of the previous ID during
+      regeneration, origin verification, encrypted XSRF cookies, and
+      automatic previous-location redirects remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,

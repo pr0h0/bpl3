@@ -170,6 +170,15 @@ request. `keep(key)` extends a selected flash value by one request, and
 incoming flash values atomically as it opens the session. Use these APIs
 before returning a redirect to carry status messages to the destination.
 
+Call `session(req).regenerate()` after verifying credentials and before
+sending the response. It keeps session values and pending flash data,
+replaces the cookie and CSRF token, and deletes the previous session ID.
+Call `session(req).invalidate()` to replace the cookie and clear all data
+from the session, including the CSRF token. Use `regenerateToken()` to
+issue a fresh form token after invalidating a session or to refresh the
+token independently of the cookie. ID changes use a single SQLite
+transaction and preserve any other cookies queued on the response.
+
 ## Browser form protection and validation redirects
 
 Register `group.appendMiddleware(verifyCsrf)` after

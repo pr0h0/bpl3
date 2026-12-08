@@ -35,6 +35,9 @@ struct Session {
     db: *SQLite,
     token_hash: string,
     current: Array<SessionValue>,
+    store: *SessionStore,
+    response: *Response,
+    cookie_header: String,
 
     frame clearCurrent(this: *Session) {
         loop (this.current.len() > 0) {
@@ -46,6 +49,7 @@ struct Session {
     frame destroy(this: *Session) {
         this.clearCurrent();
         this.current.destroy();
+        this.cookie_header.destroy();
         free(this.token_hash);
         this.token_hash = nullptr;
     }
@@ -167,6 +171,31 @@ struct Session {
         row.bindText(1, this.token_hash);
         row.step();
         this.clearCurrent();
+    }
+
+    # Preserve values while replacing the browser identity and form token.
+    frame regenerate(this: *Session) {
+        this.store.rotate(this, true);
+    }
+
+    # Retire the identity and clear persistent and current-request values.
+    frame invalidate(this: *Session) {
+        this.store.rotate(this, false);
+    }
+
+    frame regenerateToken(this: *Session) {
+        local token: string = Entropy.hexToken(32);
+        defer free(token);
+        this.put("_token", token);
+    }
+
+    # Takes ownership of the serialized header after queuing succeeds.
+    frame issueCookie(this: *Session, header: *String) {
+        Cookies.queue(this.response, header.data, this.cookie_header.data);
+        this.cookie_header.destroy();
+        this.cookie_header = *header;
+        header.data = nullptr;
+        header.length = 0;
     }
 }
 
@@ -366,6 +395,78 @@ struct SessionStore {
         row.step();
     }
 
+    frame createReplacement(this: *SessionStore, oldHash: string, newHash: string, now: long) {
+        local row: Statement = this.db.prepare("INSERT INTO laravel_sessions(id,expires_at) SELECT ?,? FROM laravel_sessions WHERE id=? AND expires_at>?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, newHash).bindInt(2, now + cast<long>(this.lifetime)).bindText(3, oldHash).bindInt(4, now);
+        row.step();
+        if (this.db.changes() != 1) {
+            throw "Session is no longer active";
+        }
+    }
+
+    frame copyValues(this: *SessionStore, oldHash: string, newHash: string, token: string) {
+        local copied: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) SELECT ?,key,value,flashed FROM laravel_session_values WHERE session_id=? AND key<>'_token' UNION ALL SELECT ?,'_token',?,0");
+        local owner: *Statement = &copied;
+        defer owner.close();
+        copied.bindText(1, newHash).bindText(2, oldHash).bindText(3, newHash).bindText(4, token);
+        copied.step();
+    }
+
+    frame retire(this: *SessionStore, hash: string) {
+        local row: Statement = this.db.prepare("DELETE FROM laravel_sessions WHERE id=?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, hash);
+        row.step();
+    }
+
+    frame rotate(this: *SessionStore, current: *Session, preserve: bool) {
+        if (current.response.headers_sent) {
+            throw "Session rotation requires unsent response headers";
+        }
+        local now: long = time(nullptr);
+        if (now < 0) {
+            throw "Cannot read session clock";
+        }
+        local token: string = Entropy.hexToken(32);
+        defer free(token);
+        local header: String = Cookies.serialize(this.cookie, token, &this.options);
+        local headerOwner: *String = &header;
+        defer headerOwner.destroy();
+        local hash: string = sessionHash(this.cookie, token);
+        local hashOwner: *string = &hash;
+        defer free(hashOwner[0]);
+        local db: *SQLite = this.db;
+        db.begin();
+        local committed: bool = false;
+        local done: *bool = &committed;
+        defer {
+            if (!done[0]) {
+                db.rollback();
+            }
+        }
+        this.createReplacement(current.token_hash, hash, now);
+        if (preserve) {
+            local csrf: string = Entropy.hexToken(32);
+            defer free(csrf);
+            this.copyValues(current.token_hash, hash, csrf);
+        }
+        this.retire(current.token_hash);
+        db.commit();
+        committed = true;
+        free(current.token_hash);
+        current.token_hash = hash;
+        hash = nullptr;
+        if (preserve) {
+            current.dropCurrent("_token");
+        } else {
+            current.clearCurrent();
+        }
+        current.issueCookie(&header);
+    }
+
     frame consumeFlash(this: *SessionStore, current: *Session) {
         local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=? AND flashed=1 RETURNING key,value");
         local owner: *Statement = &row;
@@ -397,23 +498,25 @@ struct SessionStore {
             current.token_hash = sessionHash(this.cookie, cookie);
             found = this.touch(current.token_hash, now, expires);
         }
-        local token: string = nullptr;
-        local tokenOwner: *string = &token;
-        defer {
-            free(tokenOwner[0]);
-        }
+        local header: String = String.new(nullptr);
+        local headerOwner: *String = &header;
+        defer headerOwner.destroy();
         if (!found) {
             free(current.token_hash);
             current.token_hash = nullptr;
-            token = Entropy.hexToken(32);
+            local token: string = Entropy.hexToken(32);
+            defer free(token);
+            header = Cookies.serialize(this.cookie, token, &this.options);
             current.token_hash = sessionHash(this.cookie, token);
             this.create(current.token_hash, expires);
         }
         this.consumeFlash(current);
         db.commit();
         committed = true;
-        if (token != nullptr) {
-            Cookies.set(res, this.cookie, token, &this.options);
+        current.store = this;
+        current.response = res;
+        if (header.data != nullptr) {
+            current.issueCookie(&header);
         }
     }
 
@@ -422,7 +525,7 @@ struct SessionStore {
             next();
             return;
         }
-        local current: Session = Session { db: this.db, token_hash: nullptr, current: Array<SessionValue>.new(0) };
+        local current: Session = Session { db: this.db, token_hash: nullptr, current: Array<SessionValue>.new(0), store: nullptr, response: nullptr, cookie_header: String.new(nullptr) };
         local owner: *Session = &current;
         defer owner.destroy();
         local jar: CookieJar = Cookies.of(req);

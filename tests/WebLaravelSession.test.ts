@@ -140,12 +140,75 @@ frame showForm(req: *Request, res: *Response) {
     }
 }
 
+frame regenerateSession(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    data.put("identity", "member");
+    data.flash("transition", "signed in");
+    data.now("during", "request only");
+    res.appendHeader("Set-Cookie", "preference=compact; Path=/");
+    data.regenerate();
+    data.regenerate();
+    if (!hasValue(data, "identity", "member") || !hasValue(data, "transition", "signed in") ||
+        !hasValue(data, "during", "request only")) {
+        throw "Regeneration lost current session data";
+    }
+    data.put("written", "after");
+    res.status(204).end();
+}
+
+frame identity(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    if (hasValue(data, "identity", "member") && hasValue(data, "written", "after")) {
+        if (hasValue(data, "during", nullptr) && hasValue(data, "transition", "signed in")) {
+            res.text("member with flash");
+        } else {
+            res.text("member");
+        }
+    } else {
+        res.text("guest");
+    }
+}
+
+frame refreshToken(req: *Request, res: *Response) {
+    session(req).regenerateToken();
+    res.status(204).end();
+}
+
+frame invalidateSession(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    data.flash("logout", "discard this");
+    data.invalidate();
+    if (!hasValue(data, "identity", nullptr) || !hasValue(data, "logout", nullptr) ||
+        !hasValue(data, "_token", nullptr)) {
+        throw "Invalidation retained session data";
+    }
+    data.regenerateToken();
+    res.status(204).end();
+}
+
+frame rejectedRotation(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    data.put("keep_original", "yes");
+    try {
+        data.regenerate();
+    } catch (_err: string) {
+        if (!hasValue(data, "keep_original", "yes")) {
+            throw "Failed rotation lost the original data";
+        }
+        data.forget("keep_original");
+        res.status(409).end();
+        return;
+    }
+    throw "Expected rotation to fail";
+}
+
 frame main(argc: int, argv: *string) ret int {
     if (argc != 4) { return 1; }
     local db: SQLite = SQLite.open(argv[1]);
     local dbOwner: *SQLite = &db;
     defer dbOwner.close();
     SessionStore.install(&db);
+    db.exec("CREATE TRIGGER IF NOT EXISTS block_test_rotation BEFORE DELETE ON laravel_sessions WHEN EXISTS(SELECT 1 FROM laravel_session_values WHERE session_id=OLD.id AND key='keep_original') BEGIN SELECT RAISE(ABORT,'test refused rotation'); END");
     local store: SessionStore = SessionStore.new(&db, "laravel_session", 3600, false);
     if (strcmp(argv[3], "expire") == 0) {
         db.exec("UPDATE laravel_sessions SET expires_at=0");
@@ -167,6 +230,7 @@ frame main(argc: int, argv: *string) ret int {
     routes.get("/kept", "kept", readKept);
     routes.post("/forget", "forget", forgetValues);
     routes.get("/empty", "empty", checkEmpty);
+    routes.post("/rotate-fresh", "rotate.fresh", regenerateSession);
     routes.appendMiddleware(verifyCsrf);
     local fields: Array<string> = Array<string>.new(1);
     local fieldsOwner: *Array<string> = &fields;
@@ -178,6 +242,11 @@ frame main(argc: int, argv: *string) ret int {
     form.onInvalidForm(redirect.handle);
     routes.get("/form", "form", showForm);
     routes.patch("/form", "form.update", form.handle);
+    routes.get("/identity", "identity", identity);
+    routes.post("/login", "login", regenerateSession);
+    routes.post("/refresh-token", "token", refreshToken);
+    routes.post("/reject-rotation", "rotate.rejected", rejectedRotation);
+    routes.post("/logout", "logout", invalidateSession);
     app.listen("127.0.0.1", atoi(argv[2]));
     return 0;
 }
@@ -207,12 +276,20 @@ frame main(argc: int, argv: *string) ret int {
       const db = join(out, "session.sqlite");
       const port = String(addr.port);
       const origin = `http://127.0.0.1:${port}`;
-      const request = (path: string, cookie?: string, method = "GET") =>
+      const request = (
+        path: string,
+        cookie?: string,
+        method = "GET",
+        token?: string,
+      ) =>
         fetch(origin + path, {
           method,
           keepalive: false,
           redirect: "manual",
-          headers: cookie ? { Cookie: cookie } : undefined,
+          headers: {
+            ...(cookie ? { Cookie: cookie } : {}),
+            ...(token ? { "X-CSRF-TOKEN": token } : {}),
+          },
           signal: AbortSignal.timeout(3000),
         });
       const submit = (
@@ -345,6 +422,97 @@ frame main(argc: int, argv: *string) ret int {
       const newCookie = expired.headers.get("set-cookie")?.split(";")[0];
       expect(newCookie).toMatch(/^laravel_session=[0-9a-f]{64}$/);
       expect(newCookie).not.toBe(cookie);
+
+      const fresh = await request("/rotate-fresh", undefined, "POST");
+      expect(fresh.status).toBe(204);
+      const freshHeaders = fresh.headers.getSetCookie();
+      expect(freshHeaders).toHaveLength(2);
+      expect(freshHeaders[0]).toMatch(/^laravel_session=[0-9a-f]{64};/);
+      expect(freshHeaders[1]).toBe("preference=compact; Path=/");
+      const freshCookie = freshHeaders[0]?.split(";")[0];
+      expect(await (await request("/identity", freshCookie)).text()).toBe(
+        "member with flash",
+      );
+
+      const anon = await request("/form", newCookie);
+      const anonToken = anon.headers.get("x-test-csrf") ?? "";
+      expect(anonToken).toMatch(/^[a-f0-9]{64}$/);
+      const login = await request("/login", newCookie, "POST", anonToken);
+      expect(login.status).toBe(204);
+      const issued = login.headers.getSetCookie();
+      expect(issued).toHaveLength(2);
+      expect(issued[0]).toBe("preference=compact; Path=/");
+      const memberCookie = issued[1]?.split(";")[0];
+      expect(memberCookie).toMatch(/^laravel_session=[0-9a-f]{64}$/);
+      expect(memberCookie).not.toBe(newCookie);
+      expect(await (await request("/identity", newCookie)).text()).toBe(
+        "guest",
+      );
+      await stop();
+      await start();
+      expect(await (await request("/identity", memberCookie)).text()).toBe(
+        "member with flash",
+      );
+      expect(await (await request("/identity", memberCookie)).text()).toBe(
+        "member",
+      );
+      const member = await request("/form", memberCookie);
+      const memberToken = member.headers.get("x-test-csrf") ?? "";
+      expect(memberToken).toMatch(/^[a-f0-9]{64}$/);
+      expect(memberToken).not.toBe(anonToken);
+      const stale = await request(
+        "/refresh-token",
+        memberCookie,
+        "POST",
+        anonToken,
+      );
+      expect(stale.status).toBe(419);
+      await stale.text();
+      const refreshed = await request(
+        "/refresh-token",
+        memberCookie,
+        "POST",
+        memberToken,
+      );
+      expect(refreshed.status).toBe(204);
+      expect(refreshed.headers.getSetCookie()).toHaveLength(0);
+      const afterRefresh = await request("/form", memberCookie);
+      const refreshedToken = afterRefresh.headers.get("x-test-csrf") ?? "";
+      expect(refreshedToken).toMatch(/^[a-f0-9]{64}$/);
+      expect(refreshedToken).not.toBe(memberToken);
+      const rejected = await request(
+        "/reject-rotation",
+        memberCookie,
+        "POST",
+        refreshedToken,
+      );
+      expect(rejected.status).toBe(409);
+      expect(rejected.headers.getSetCookie()).toHaveLength(0);
+      expect(await (await request("/identity", memberCookie)).text()).toBe(
+        "member",
+      );
+      const logout = await request(
+        "/logout",
+        memberCookie,
+        "POST",
+        refreshedToken,
+      );
+      expect(logout.status).toBe(204);
+      const retired = logout.headers.getSetCookie();
+      expect(retired).toHaveLength(1);
+      const guestCookie = retired[0]?.split(";")[0];
+      expect(guestCookie).toMatch(/^laravel_session=[0-9a-f]{64}$/);
+      expect(guestCookie).not.toBe(memberCookie);
+      expect(await (await request("/identity", memberCookie)).text()).toBe(
+        "guest",
+      );
+      expect(await (await request("/identity", guestCookie)).text()).toBe(
+        "guest",
+      );
+      const guest = await request("/form", guestCookie);
+      const guestToken = guest.headers.get("x-test-csrf") ?? "";
+      expect(guestToken).toMatch(/^[a-f0-9]{64}$/);
+      expect(guestToken).not.toBe(refreshedToken);
     } finally {
       if (server) {
         server.kill("SIGKILL");
