@@ -16,6 +16,19 @@ The listener now rejects a null host before opening a socket.
 `tests/WebShutdown.test.ts` checks that the error is catchable and a valid
 loopback listener still opens afterward.
 
+### BUG-829: The documented test command discovers local audit fixtures
+
+**Status**: Fixed in the contributor instructions
+
+Bare `bun test` discovered ignored test files beneath `docs/audits/` in a
+checkout with local audit evidence. A nested-aggregate audit fixture flagged
+Clang/BPL LLVM declaration differences for AArch64 Linux, Apple arm64, and
+WebAssembly during the default test scan. Those assertions compare declaration
+shapes and do not establish a runtime C calling-convention failure.
+
+The contributor instructions now use `bun run test`, the existing package
+script that runs the maintained suite under `tests/`.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

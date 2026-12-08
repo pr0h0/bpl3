@@ -270,7 +270,7 @@ asm("llvm") {
 - **Build Compiler**: `bun run build` -> Creates `bpl` binary.
 - **Run Compiler**: `bun index.ts <args>`
 - **Type Check**: `bun run check` -> Runs `tsc` to verify TypeScript code. **MUST RUN before finishing a task.**
-- **Run Tests**: `bun test` -> Runs all tests.
+- **Run Tests**: `bun run test` -> Runs the repository suite in `tests/` without discovering local audit fixtures elsewhere in the checkout.
 - **Format Code**: `bun run format` -> Uses pinned Prettier for supported repository files; dependencies/generated output are excluded by `.prettierignore`.
 - **Check Formatting**: `bun run format:check` -> Read-only Prettier check; `bun run format:bpl:check` checks BPL sources in `lib/`, `packages/` and `examples/`. CI runs both, so format files you change.
 - **Baseline Tests**: `bun run test:baseline [test arguments]` -> Saves combined output to `test-baseline.txt` while preserving failures; without arguments it runs the test files in batches of `BPL_BASELINE_BATCH_SIZE` (default 40), one process each.
@@ -282,7 +282,7 @@ asm("llvm") {
 2.  **Type Check**: Run `bun run check` to ensure no TypeScript errors.
 3.  **Unit Test**: Create/Update `tests/*.test.ts` and run `bun test tests/MyTest.test.ts`.
 4.  **Integration Test**: Create an example in `examples/` and run `bun test tests/Integration.test.ts`.
-5.  **Verify All**: Run `bun test` to ensure no regressions.
+5.  **Verify All**: Run `bun run test` to ensure no regressions.
 6.  **Documentation**: Update `docs/` and `AGENTS.md` if the feature changes syntax or behavior.
 
 ### Release policy
@@ -364,7 +364,7 @@ Before marking a task as complete:
 2.  [ ] **Type Check Passed**: `bun run check` returns no errors.
 3.  [ ] **Tests Added**: Unit tests for edge cases, Integration test for end-to-end.
 4.  [ ] **Formatting**: Code is formatted (`bun run format`).
-5.  [ ] **Tests Passed**: `bun test` passes (green).
+5.  [ ] **Tests Passed**: `bun run test` passes.
 6.  [ ] **Docs Updated**: `docs/` reflects changes.
 7.  [ ] **AGENTS.md Updated**: If syntax/rules changed, update this file.
 8.  [ ] **Bugs Logged**: If a bug is found, it MUST be logged in `docs/project/BUGS.md`. Do not hide or ignore it. Create a workaround if necessary, but document the issue.
