@@ -1,7 +1,8 @@
 import [Request], [Response], [HttpMethod], [Cookies], [CookieJar], [CookieOptions] from "bpl-express";
 import [MiddlewareNext] from "./index.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
-import [Form], [Negotiation], hasMediaType from "bpl-web-middleware";
+import [Form], hasMediaType from "bpl-web-middleware";
+import localRedirectPath, prefersJson from "./src/responses.bpl";
 import [Entropy] from "std/entropy.bpl";
 import [Hmac] from "std/hmac.bpl";
 import [Sha256] from "std/sha256.bpl";
@@ -167,6 +168,28 @@ struct Session {
         this.dropCurrent(key);
     }
 
+    # Returns an owned value while removing it from the session.
+    frame pull(this: *Session, key: string) ret Option<String> {
+        if (key == nullptr) {
+            return Option<String>.None;
+        }
+        local index: int = this.currentIndex(key);
+        local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=? AND key=? AND (flashed=0 OR ?) RETURNING value");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, this.token_hash).bindText(2, key).bindInt(3, cast<long>(index >= 0));
+        local removed: bool = row.step();
+        if (index >= 0) {
+            local entry: SessionValue = this.current.swapRemove(index);
+            entry.key.destroy();
+            return Option<String>.Some(entry.value);
+        }
+        if (removed) {
+            return Option<String>.Some(String.new(row.text(0)));
+        }
+        return Option<String>.None;
+    }
+
     frame flush(this: *Session) {
         local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=?");
         local owner: *Statement = &row;
@@ -281,19 +304,6 @@ frame oldInput(req: *Request, field: string) ret Option<String> {
     return session(req).get(key.toString());
 }
 
-frame localRedirectPath(location: string) ret bool {
-    if ((location == nullptr) || (location[0] != '/') || (location[1] == '/')) {
-        return false;
-    }
-    loop (local i: long = 0; location[i] != 0; i = i + 1) {
-        local byte: uchar = cast<uchar>(location[i]);
-        if ((byte <= 32) || (byte == 127) || (location[i] == '\\')) {
-            return false;
-        }
-    }
-    return true;
-}
-
 frame localReferer(req: *Request, res: *Response) ret Option<String> {
     local referer: string = req.header("referer").unwrapOr(nullptr);
     if (localRedirectPath(referer)) {
@@ -400,8 +410,7 @@ struct ValidationRedirect {
     }
 
     frame handle(this: *ValidationRedirect, form: *Form, errors: string, req: *Request, res: *Response) {
-        local accept: string = req.header("accept").unwrapOr("*/*");
-        if (Negotiation.quality(accept, "application/json", true) > Negotiation.quality(accept, "text/html", true)) {
+        if (prefersJson(req)) {
             res.status(422).json(errors);
             return;
         }

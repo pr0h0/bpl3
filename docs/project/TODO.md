@@ -178,6 +178,10 @@ describes shipped APIs.
       last session page, or a configured fallback. Optional retention of the
       previous ID during regeneration, trusted-proxy URL handling, origin
       verification, and encrypted XSRF cookies remain open.
+      Named session guards support provider-based authentication, logout,
+      protected routes, intended redirects, and JSON guest responses.
+      Remember-me cookies, authentication events, gates, policies, and
+      account-management workflows remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,

@@ -211,6 +211,33 @@ encoded query strings. It skips AJAX, prefetch, and precognitive requests.
 Use `redirectBack(req, res, "/")` from any controller, or
 `previousUrl(req, res, "/")` for an owned copy of the destination.
 
+## Session authentication
+
+Import `UserProvider<User, Credentials>`, `SessionGuard<User, Credentials>`,
+and `redirectIntended` from `bpl-laravel/auth`. Supply four callbacks to
+`UserProvider.new`. The `authenticate` callback verifies the application's typed
+credentials and returns an owned user on success. The `retrieve` callback
+loads an eligible user by identifier. The `identify` callback borrows an
+identifier from a user, and `release` destroys a returned user. Applications
+can use `AuthCrypto` from the optional `bpl-auth` package to verify password
+hashes.
+
+Keep a `SessionGuard<User, Credentials>.new("web", "/login", provider)` in
+application services and destroy it at shutdown. Separate guard names have
+separate session identities. Register the session middleware first, CSRF
+middleware on browser form routes, and `guard.requireAuth` on the protected
+routes. Guests requesting JSON receive 401. Browser guests are redirected
+to the login page, with their intended destination kept in the session.
+
+Call `guard.attempt(req, credentials)` from a login action. Successful
+authentication rotates the session ID and stores the user's identifier.
+Use `redirectIntended(req, res, "/")` to consume the saved destination and
+redirect. `guard.user(req)` returns an owned optional user resolved through
+the provider. `guard.check(req)` and `guard.guest(req)` return booleans.
+For logout, call `guard.logout(req)`, then `session(req).invalidate()`
+and `session(req).regenerateToken()` to clear the browser session and
+establish a new token. Apply `verifyCsrf` to login and logout writes.
+
 ## SQLite models and pagination
 
 Import `ModelQuery<T>`, `ModelPage<T>`, and `SqlValue` from
