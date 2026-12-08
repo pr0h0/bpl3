@@ -126,8 +126,8 @@ all related enhancements or platform support are complete.
       streaming uploads, broader networking and portability remain open; see
       each package's limits before deployment.
 - [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
-      providers, named routes and URL generation, scoped middleware, and a
-      SQLite Notes starter. See [the package guide](../../packages/bpl-laravel/README.md).
+      providers, named routes and URL generation, scoped middleware, a command
+      registry, and a SQLite Notes starter. See [the package guide](../../packages/bpl-laravel/README.md).
       ORM, model binding, sessions, queues, and broader command support remain
       open.
 - [x] Bundled general-purpose packages: dynamic JSON values (`bpl-json`), JSON

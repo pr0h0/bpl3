@@ -12,3 +12,7 @@ export [Request];
 export [Response];
 export [HttpMethod];
 export [RouteHandler];
+
+import [Console], [CommandHandler] from "./src/console.bpl";
+export [Console];
+export [CommandHandler];

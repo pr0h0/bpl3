@@ -38,7 +38,8 @@ The migration records its fingerprint so running it again is safe.
 
 - `bootstrap/app.bpl` registers application providers.
 - `config/app.bpl` reads environment settings.
-- `routes/web.bpl` and `routes/api.bpl` declare the route groups.
+- `routes/web.bpl` and `routes/api.bpl` declare the HTTP route groups.
+- `routes/console.bpl` declares the commands shown by `./notes --help`.
 - `app/http/controllers/notes.bpl` validates input and writes responses.
 - `app/models/note.bpl` queries SQLite with prepared statements.
 - `database/migrations/` owns schema changes.

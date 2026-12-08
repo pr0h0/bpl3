@@ -2,7 +2,7 @@
 
 BPL Laravel is a Laravel-inspired application framework built on bpl-express.
 It brings a provider lifecycle, explicit service wiring, named routes, and
-scoped middleware to native BPL web apps.
+scoped middleware, and an extensible command console to native BPL web apps.
 
 ## Start an application
 
@@ -79,6 +79,18 @@ middleware borrow their original storage. Keep the application, services,
 and referenced values in place until the server stops. Destroy the
 application before destroying any state its handlers borrow.
 
+## Console commands
+
+Create a `Console` with the program name, call `register(name, description,
+handler)` for each command, and return `console.run(argc, argv)` from
+`main`. The console prints registered commands for `--help`. Each handler
+receives the argument count and array after the command name, and returns
+the process exit code. The console borrows command names, descriptions, and
+captured handler state for its lifetime.
+
+The Notes starter declares its commands in `routes/console.bpl`. Run
+`./notes --help` to see them.
+
 ## Design sources and scope
 
 The provider ordering and directory layout come from Laravel PHP. First-party
@@ -93,8 +105,8 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Laravel Rust](https://laravel.com/blog/introducing-laravel-for-rust)
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
-This first implementation covers bootstrap, routing, middleware, and the
-starter's build, migration, and command workflow. It uses bpl-express's Linux
+This first implementation covers bootstrap, routing, middleware, a command
+registry, and the starter's build and migration workflow. It uses bpl-express's Linux
 HTTP implementation. ORM conventions, request model binding, sessions and
 authentication integration, templates, queues, and Laravel's remaining
 Artisan commands are outside this implementation.

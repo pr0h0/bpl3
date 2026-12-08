@@ -10,7 +10,7 @@ test.skipIf(process.platform !== "linux")(
   "Laravel providers and named routes preserve lifecycle, captures, and parameter semantics",
   () => {
     native(String.raw`
-import [Application], [Provider], [RouteGroup], [Request], [Response], [HttpMethod], boot from "bpl-laravel";
+import [Application], [Provider], [RouteGroup], [Request], [Response], [HttpMethod], [Console], boot from "bpl-laravel";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
 import [String] from "std/string.bpl";
@@ -58,7 +58,26 @@ frame head(_req: *Request, res: *Response) {
     res.status(204).end();
 }
 
+frame echoArg(argc: int, argv: *string) ret int {
+    if ((argc == 1) && (strcmp(argv[0], "argument") == 0)) {
+        return 42;
+    }
+    return 1;
+}
+
 frame main() ret int {
+    local console: Console = Console.new("fixture");
+    local consoleOwner: *Console = &console;
+    defer consoleOwner.destroy();
+    console.register("echo", "Check argv forwarding", echoArg);
+    try {
+        console.register("echo", "Duplicate command", echoArg);
+        return 16;
+    } catch {
+    }
+    local arguments: string[3] = ["fixture", "echo", "argument"];
+    if (console.run(3, &arguments[0]) != 42) { return 17; }
+
     local app: Application = Application.new();
     local appOwner: *Application = &app;
     defer appOwner.destroy();
@@ -229,6 +248,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         expect(result.status, result.stdout + result.stderr).toBe(0);
         return result.stdout;
       };
+      expect(run("--help")).toContain("Apply pending SQLite migrations");
       expect(run("route:list", { ...baseEnv, APP_PORT: "invalid" })).toContain(
         "/api/notes/{note}      notes.show",
       );
