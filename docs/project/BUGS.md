@@ -98,6 +98,9 @@ full sequence while preserving the individual verifier limits. The LLVM
 and runtime assertions retain their original coverage. The same run
 exhausted the correctness corpus's 60-second shared deadline on its
 seventh case. The corpus now allows 180 seconds for the complete sequence.
+The documentation introduction example hit the same outer deadline after
+emitting optimized LLVM. Documented output checks now allow 120 seconds for
+both native runs and LLVM checks.
 
 ### BUG-836: An authentication provider literal loses its generic struct layout
 

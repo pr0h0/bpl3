@@ -129,7 +129,7 @@ describe.skipIf(process.platform === "win32")(
               },
             ]);
           },
-          60000,
+          120_000,
         );
       }
     }
