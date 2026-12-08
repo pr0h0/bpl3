@@ -34,7 +34,7 @@ curl -i http://127.0.0.1:8080/api/notes/1
 
 List notes newest first with `GET /api/notes?page=1&per_page=20`. The response
 contains `data`, `page`, `per_page`, and `has_more`. Page size defaults to 20
-and accepts values from 1 to 100. Replace a title with `PUT /api/notes/{id}` and a
+and accepts values from 1 to 100. Replace a title with `PUT /api/notes/{id}` or `PATCH /api/notes/{id}` and a
 JSON body containing `title`. Delete a note with `DELETE /api/notes/{id}`, which
 returns 204. Update and delete return 404 for missing notes.
 

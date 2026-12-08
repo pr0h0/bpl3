@@ -1,5 +1,6 @@
 import [Router], [RouteHandler], [Request], [Response], [HttpMethod] from "bpl-express";
 import [Array] from "std/array.bpl";
+import [Option] from "std/option.bpl";
 import [Map] from "std/map.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -8,13 +9,72 @@ import malloc, free, strcmp from "std/c.bpl";
 export [Routes];
 export [RouteGroup];
 export [RouteInfo];
+export [RouteMethods];
+export [ApiResourceActions];
+export [ResourceForms];
 export [Middleware];
 export [MiddlewareNext];
+
+frame methodFlag(method: HttpMethod) ret uint {
+    return match (method) {
+        HttpMethod.GET => 1,
+        HttpMethod.POST => 2,
+        HttpMethod.PUT => 4,
+        HttpMethod.PATCH => 8,
+        HttpMethod.DELETE => 16,
+        HttpMethod.OPTIONS => 32,
+        HttpMethod.HEAD => 64,
+        HttpMethod.UNKNOWN => 0,
+    };
+}
+
+struct RouteMethods {
+    primary: HttpMethod,
+    mask: uint,
+
+    frame one(method: HttpMethod) ret RouteMethods {
+        local flag: uint = methodFlag(method);
+        if (flag == 0) {
+            throw "A route requires a known HTTP method";
+        }
+        return RouteMethods { primary: method, mask: flag };
+    }
+
+    frame with(this: RouteMethods, method: HttpMethod) ret RouteMethods {
+        local flag: uint = methodFlag(method);
+        if (flag == 0) {
+            throw "A route requires a known HTTP method";
+        }
+        return RouteMethods { primary: this.primary, mask: this.mask | flag };
+    }
+
+    frame includes(this: RouteMethods, method: HttpMethod) ret bool {
+        return (this.mask & methodFlag(method)) != 0;
+    }
+
+    frame known() ret HttpMethod[7] {
+        return [HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE, HttpMethod.OPTIONS, HttpMethod.HEAD];
+    }
+}
 
 struct RouteInfo {
     method: HttpMethod,
     pattern: string,
     name: string,
+    methods: RouteMethods,
+}
+
+struct ApiResourceActions {
+    index: RouteHandler,
+    store: RouteHandler,
+    show: RouteHandler,
+    update: RouteHandler,
+    destroy: RouteHandler,
+}
+
+struct ResourceForms {
+    create: RouteHandler,
+    edit: RouteHandler,
 }
 
 frame unreserved(ch: char) ret bool {
@@ -247,8 +307,20 @@ struct Routes {
     }
 
     frame addWithMiddleware(this: *Routes, router: *Router, method: HttpMethod, pattern: string, name: string, layers: *MiddlewareLayer, middleware: RouteHandler, handler: RouteHandler) {
-        if ((name == nullptr) || (name[0] == 0) || (method == HttpMethod.UNKNOWN)) {
-            throw "A route requires a name and an HTTP method";
+        this.addMethods(router, RouteMethods.one(method), pattern, name, layers, middleware, handler);
+    }
+
+    frame rollback(this: *Routes, router: *Router, registered: int, entries: int) {
+        router.routes.truncate(registered);
+        loop (this.entries.len() > entries) {
+            local route: *RouteEntry = this.entries.pop();
+            route.destroy();
+        }
+    }
+
+    frame addMethods(this: *Routes, router: *Router, methods: RouteMethods, pattern: string, name: string, layers: *MiddlewareLayer, middleware: RouteHandler, handler: RouteHandler) {
+        if ((name == nullptr) || (name[0] == 0) || !methods.includes(methods.primary) || (methods.mask > 127)) {
+            throw "A route requires a name and known HTTP methods";
         }
         local compiled: StringBuilder = StringBuilder.new(64);
         local compiledOwner: *StringBuilder = &compiled;
@@ -262,7 +334,7 @@ struct Routes {
             if (strcmp(name, route.info.name) == 0) {
                 throw "Duplicate route name";
             }
-            if ((route.info.method == method) && (strcmp(shape.toString(), route.shape.data) == 0)) {
+            if (((route.info.methods.mask & methods.mask) != 0) && (strcmp(shape.toString(), route.shape.data) == 0)) {
                 throw "Duplicate route pattern for this HTTP method";
             }
         }
@@ -271,7 +343,7 @@ struct Routes {
         if (entry == nullptr) {
             throw "Route allocation failed";
         }
-        local info: RouteInfo = RouteInfo { method: method, pattern: nullptr, name: nullptr };
+        local info: RouteInfo = RouteInfo { method: methods.primary, pattern: nullptr, name: nullptr, methods: methods };
         entry[0] = RouteEntry { info: info, compiled: String.new(nullptr), shape: String.new(nullptr), steps: Array<MiddlewareStep>.new(0), handler: handler, before: middleware };
         local registered: bool = false;
         local completed: *bool = &registered;
@@ -289,13 +361,19 @@ struct Routes {
         entry.info.pattern = pathCopy.data;
         local nameCopy: String = String.new(name);
         entry.info.name = nameCopy.data;
-        this.entries.push(entry);
-        try {
-            router.on(method, entry.compiled.data, entry.handle);
-        } catch {
-            this.entries.pop();
-            throw "Cannot register HTTP route";
+        local previous: int = router.routes.len();
+        defer {
+            if (!completed[0]) {
+                router.routes.truncate(previous);
+            }
         }
+        local known: HttpMethod[7] = RouteMethods.known();
+        loop (local i: int = 0; i < 7; i = i + 1) {
+            if (methods.includes(known[i])) {
+                router.on(known[i], entry.compiled.data, entry.handle);
+            }
+        }
+        this.entries.push(entry);
         registered = true;
     }
 }
@@ -371,6 +449,10 @@ struct RouteGroup {
     }
 
     frame on(this: *RouteGroup, method: HttpMethod, path: string, name: string, handler: RouteHandler) {
+        this.matchMethods(RouteMethods.one(method), path, name, handler);
+    }
+
+    frame matchMethods(this: *RouteGroup, methods: RouteMethods, path: string, name: string, handler: RouteHandler) {
         if ((path == nullptr) || (path[0] != '/')) {
             throw "Route paths must begin with /";
         }
@@ -381,7 +463,79 @@ struct RouteGroup {
         if ((strcmp(path, "/") != 0) || (full.len() == 0)) {
             full.append(path);
         }
-        this.routes.addWithMiddleware(this.router, method, full.toString(), name, this.layers, this.middleware, handler);
+        this.routes.addMethods(this.router, methods, full.toString(), name, this.layers, this.middleware, handler);
+    }
+
+    frame apiResource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions) {
+        this.registerResource(path, name, parameter, actions, Option<ResourceForms>.None);
+    }
+
+    frame resource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions, forms: ResourceForms) {
+        this.registerResource(path, name, parameter, actions, Option<ResourceForms>.Some(forms));
+    }
+
+    frame registerResource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions, forms: Option<ResourceForms>) {
+        if ((path == nullptr) || (path[0] != '/') || (path[1] == 0) || (name == nullptr) || (name[0] == 0) || (parameter == nullptr) || (parameter[0] == 0)) {
+            throw "A resource requires a collection path, name, and parameter";
+        }
+        loop (local i: int = 0; parameter[i] != 0; i = i + 1) {
+            if (!unreserved(parameter[i])) {
+                throw "Invalid resource parameter";
+            }
+        }
+        local member: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &member;
+        defer owner.destroy();
+        member.append(path);
+        member.append("/{");
+        member.append(parameter);
+        member.append("}");
+
+        local routes: *Routes = this.routes;
+        local router: *Router = this.router;
+        local registered: int = router.routes.len();
+        local entries: int = routes.count();
+        local complete: bool = false;
+        local committed: *bool = &complete;
+        defer {
+            if (!committed[0]) {
+                routes.rollback(router, registered, entries);
+            }
+        }
+
+        this.resourceRoute(RouteMethods.one(HttpMethod.GET), path, name, ".index", actions.index);
+        if (forms.isSome()) {
+            local web: ResourceForms = forms.unwrap();
+            this.resourceForm(path, "/create", name, ".create", web.create);
+        }
+        this.resourceRoute(RouteMethods.one(HttpMethod.POST), path, name, ".store", actions.store);
+        this.resourceRoute(RouteMethods.one(HttpMethod.GET), member.toString(), name, ".show", actions.show);
+        if (forms.isSome()) {
+            local web: ResourceForms = forms.unwrap();
+            this.resourceForm(member.toString(), "/edit", name, ".edit", web.edit);
+        }
+        local put: RouteMethods = RouteMethods.one(HttpMethod.PUT);
+        this.resourceRoute(put.with(HttpMethod.PATCH), member.toString(), name, ".update", actions.update);
+        this.resourceRoute(RouteMethods.one(HttpMethod.DELETE), member.toString(), name, ".destroy", actions.destroy);
+        complete = true;
+    }
+
+    frame resourceForm(this: *RouteGroup, base: string, segment: string, name: string, suffix: string, handler: RouteHandler) {
+        local path: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &path;
+        defer owner.destroy();
+        path.append(base);
+        path.append(segment);
+        this.resourceRoute(RouteMethods.one(HttpMethod.GET), path.toString(), name, suffix, handler);
+    }
+
+    frame resourceRoute(this: *RouteGroup, methods: RouteMethods, path: string, name: string, suffix: string, handler: RouteHandler) {
+        local full: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &full;
+        defer owner.destroy();
+        full.append(name);
+        full.append(suffix);
+        this.matchMethods(methods, path, full.toString(), handler);
     }
 
     frame get(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {

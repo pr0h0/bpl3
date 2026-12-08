@@ -388,6 +388,86 @@ frame main() ret int {
   90_000,
 );
 
+test.skipIf(process.platform !== "linux")(
+  "resource registration shares update methods and rolls back on collisions",
+  () => {
+    native(String.raw`
+import [Application], [RouteGroup], [RouteInfo], [ApiResourceActions], [ResourceForms], [HttpMethod], [Request], [Response] from "bpl-laravel";
+import [String] from "std/string.bpl";
+import [Map] from "std/map.bpl";
+import strcmp from "std/c.bpl";
+
+frame action(_req: *Request, res: *Response) {
+    res.status(204).end();
+}
+frame form(_req: *Request, res: *Response) {
+    res.status(200).text("form");
+}
+frame dispatch(app: *Application, raw: string) ret int {
+    local req: Request = app.http.parseRequest(raw);
+    local requestOwner: *Request = &req;
+    defer requestOwner.destroy();
+    local res: Response = Response.new(-1);
+    local responseOwner: *Response = &res;
+    defer responseOwner.destroy();
+    app.http.router.handle(&req, &res);
+    return res.status_code;
+}
+frame main() ret int {
+    local app: Application = Application.new();
+    local owner: *Application = &app;
+    defer owner.destroy();
+    local api: RouteGroup = app.group("/api");
+    local actions: ApiResourceActions = ApiResourceActions {
+        index: action, store: action, show: action, update: action, destroy: action,
+    };
+    api.apiResource("/items", "items", "item", actions);
+    if (app.routes.count() != 5) { return 1; }
+    local update: RouteInfo = app.routes.info(3);
+    if (strcmp(update.name, "items.update") != 0 || update.method != HttpMethod.PUT ||
+        !update.methods.includes(HttpMethod.PUT) || !update.methods.includes(HttpMethod.PATCH)) { return 2; }
+    if (dispatch(&app, "PUT /api/items/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 204) { return 3; }
+    if (dispatch(&app, "PATCH /api/items/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 204) { return 4; }
+
+    local params: Map<string, string> = Map<string, string>.new();
+    local paramsOwner: *Map<string, string> = &params;
+    defer paramsOwner.destroy();
+    params.set("item", "two words");
+    local url: String = app.routes.url("items.update", &params);
+    local urlOwner: *String = &url;
+    defer urlOwner.destroy();
+    if (strcmp(url.data, "/api/items/two%20words") != 0) { return 5; }
+
+    try {
+        api.on(HttpMethod.PATCH, "/items/{other}", "items.collision", action);
+        return 6;
+    } catch {
+    }
+    api.on(HttpMethod.PATCH, "/conflicts/{key}", "conflict", action);
+    try {
+        api.apiResource("/conflicts", "conflicts", "conflict", actions);
+        return 7;
+    } catch (message: string) {
+        if (strcmp(message, "Duplicate route pattern for this HTTP method") != 0) { return 8; }
+    }
+    if (app.routes.count() != 6) { return 9; }
+    if (dispatch(&app, "GET /api/conflicts HTTP/1.1\r\nHost: x\r\n\r\n") != 404) { return 10; }
+    if (dispatch(&app, "PUT /api/conflicts/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 404) { return 11; }
+    if (dispatch(&app, "PATCH /api/conflicts/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 204) { return 12; }
+
+    local web: RouteGroup = app.group("");
+    web.resource("/widgets", "widgets", "widget", actions, ResourceForms { create: form, edit: form });
+    if (app.routes.count() != 13) { return 13; }
+    if (dispatch(&app, "GET /widgets/create HTTP/1.1\r\nHost: x\r\n\r\n") != 200) { return 14; }
+    if (dispatch(&app, "GET /widgets/7/edit HTTP/1.1\r\nHost: x\r\n\r\n") != 200) { return 15; }
+    if (dispatch(&app, "GET /widgets/7 HTTP/1.1\r\nHost: x\r\n\r\n") != 204) { return 16; }
+    return 0;
+}
+`);
+  },
+  90_000,
+);
+
 const sqlitePath =
   spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
     encoding: "utf8",
@@ -545,9 +625,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         return result.stdout;
       };
       expect(run("--help")).toContain("Apply pending SQLite migrations");
-      expect(run("route:list", { ...baseEnv, APP_PORT: "invalid" })).toContain(
-        "/api/notes/{note}      notes.show",
-      );
+      const routes = run("route:list", { ...baseEnv, APP_PORT: "invalid" });
+      expect(routes).toContain("/api/notes/{note}      notes.show");
+      expect(routes).toContain("PUT|PATCH /api/notes/{note}      notes.update");
+      expect(routes.match(/notes\.update/g)).toHaveLength(1);
       expect(existsSync(database)).toBe(false);
       expect(run("migrate")).toContain("Applied create_notes");
       expect(run("migrate")).toContain("Nothing to migrate");
@@ -665,6 +746,13 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(await updated.json()).toEqual({ id: 1, title: "Updated" });
       const reread = await request(`${origin}/api/notes/1`);
       expect(await reread.json()).toEqual({ id: 1, title: "Updated" });
+      const patched = await request(`${origin}/api/notes/1`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Patched" }),
+      });
+      expect(patched.status).toBe(200);
+      expect(await patched.json()).toEqual({ id: 1, title: "Patched" });
       const remove = () =>
         request(`${origin}/api/notes/1`, { method: "DELETE" });
       const removed = await remove();

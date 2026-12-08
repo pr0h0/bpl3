@@ -78,6 +78,26 @@ exactly the named parameters, or `nullptr` for a static route. Destroy the
 returned string after using it. Route listings and the request state key
 `route.name` expose the same registration names.
 
+## Resource routes
+
+Call `group.apiResource("/notes", "notes", "note", actions)` to register
+`notes.index`, `notes.store`, `notes.show`, `notes.update`, and
+`notes.destroy` from an `ApiResourceActions` value. The collection supports
+GET and POST. The member path `/notes/{note}` supports GET, PUT, PATCH,
+and DELETE. PUT and PATCH share the update action and route name.
+
+For browser controllers, `group.resource(..., forms)` adds the
+`/notes/create` and `/notes/{note}/edit` GET routes through a
+`ResourceForms` value. The parameter is explicit, so the registered
+path and model binding can use the same name. Resource registration
+inherits the route group's middleware and rolls back the entire resource
+if any route conflicts.
+
+Use `RouteMethods.one(method).with(other)` and `group.matchMethods(...)`
+to register an individual route under several verbs. `RouteInfo.method`
+is the primary verb and `RouteInfo.methods.includes(method)` checks each
+registered verb.
+
 ## Route model binding and form requests
 
 Use `ModelBinding<Model>.new("model", resolve, show, release)` to adapt a

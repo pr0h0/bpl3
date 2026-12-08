@@ -1,4 +1,5 @@
-import [Application], [RouteInfo], [HttpMethod], [Console] from "bpl-laravel";
+import [StringBuilder] from "std/string_builder.bpl";
+import [Application], [RouteInfo], [HttpMethod], [Console], [RouteMethods] from "bpl-laravel";
 import [Services] from "../app/providers/app_provider.bpl";
 import configure from "../bootstrap/app.bpl";
 import [Config] from "../config/app.bpl";
@@ -43,7 +44,19 @@ frame listRoutes() {
     configure(&app, &services);
     loop (local i: int = 0; i < app.routes.count(); i = i + 1) {
         local route: RouteInfo = app.routes.info(i);
-        printf("%-7s %-22s %s\n", methodName(route.method), route.pattern, route.name);
+        local methods: StringBuilder = StringBuilder.new(32);
+        local label: *StringBuilder = &methods;
+        defer label.destroy();
+        local known: HttpMethod[7] = RouteMethods.known();
+        loop (local j: int = 0; j < 7; j = j + 1) {
+            if (route.methods.includes(known[j])) {
+                if (methods.len() > 0) {
+                    methods.append("|");
+                }
+                methods.append(methodName(known[j]));
+            }
+        }
+        printf("%-7s %-22s %s\n", methods.toString(), route.pattern, route.name);
     }
 }
 

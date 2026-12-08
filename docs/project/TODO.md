@@ -127,7 +127,7 @@ all related enhancements or platform support are complete.
       each package's limits before deployment.
 - [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
       providers, named routes and URL generation, nested route groups with
-      composable middleware, explicit
+      composable middleware, API and browser resource routing, explicit
       model binding, typed JSON form requests, a command registry, SQLite model
       reads with bound filters and simple pagination, and a Notes CRUD starter.
       See [the package guide](../../packages/bpl-laravel/README.md).
@@ -163,8 +163,9 @@ describes shipped APIs.
 - [ ] Bootstrap and container resolution, service lifetimes, facades, contracts,
       provider discovery, and configuration.
 - [ ] Full HTTP dispatch and testing, global and named middleware, resource
-      routing, model binding, request validation, responses, and exception
-      handling. Nested route middleware and named routes are implemented.
+      routing options and nested binding, model binding, request validation, responses, and exception
+      handling. Nested route middleware, named routes, and core API and browser
+      resource registration are implemented.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
