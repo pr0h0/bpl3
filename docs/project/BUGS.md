@@ -50,6 +50,24 @@ response during a broader test run. The starter serves one request per
 connection. The fixture now disables the test client's connection pool on
 every request, including health checks and requests after a server restart.
 
+### BUG-832: The bpl-quant JSON fixture intermittently resets a request socket
+
+**Status**: Fixed in the fixture
+
+A parallel repository test run observed `ECONNRESET` on the JSON API
+simulation request. The fixture now opens a fresh connection for each JSON
+request, matching the server's one-request-per-connection behavior and the
+Notes fixture change in BUG-831.
+
+### BUG-833: The bpl-quant golden self-test is cut short by Bun's test timeout
+
+**Status**: Fixed in the fixture
+
+Under concurrent compiler test load, Bun's five-second test timeout interrupted
+the self-test and left incomplete output for the golden comparison. The
+fixture allowed 60 seconds for the subprocess. The outer test now allows
+70 seconds so the subprocess timeout determines when to stop the run.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of
