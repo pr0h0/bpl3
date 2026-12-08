@@ -305,7 +305,7 @@ test.skipIf(process.platform !== "linux")(
   "nested and named middleware wrap routes, stop dispatch, and respect exclusions",
   () => {
     native(String.raw`
-import [Application], [RouteGroup], [MiddlewareNext], [Request], [Response] from "bpl-laravel";
+import [Application], [RouteGroup], [MiddlewareNext], [MiddlewareArguments], [Request], [Response] from "bpl-laravel";
 import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import strcmp from "std/c.bpl";
@@ -337,6 +337,21 @@ frame deny(_req: *Request, res: *Response, _next: MiddlewareNext) {
 }
 frame twice(_req: *Request, _res: *Response, next: MiddlewareNext) {
     next();
+    next();
+}
+frame tag(_req: *Request, _res: *Response, next: MiddlewareNext, args: *MiddlewareArguments) {
+    if (args.len() == 0) {
+        trace = trace * 10 + 2;
+    } else if ((args.len() == 1) && (strcmp(args.get(0), "") == 0)) {
+        trace = trace * 10 + 7;
+    } else if ((args.len() == 1) && (strcmp(args.get(0), "viewer") == 0)) {
+        trace = trace * 10 + 9;
+    } else if ((args.len() == 3) && (strcmp(args.get(0), "editor") == 0) &&
+        (strcmp(args.get(1), "") == 0) && (strcmp(args.get(2), "team:one") == 0)) {
+        trace = trace * 10 + 8;
+    } else {
+        throw "Incorrect middleware arguments";
+    }
     next();
 }
 frame registerChild(group: *RouteGroup) {
@@ -424,6 +439,50 @@ frame main() ret int {
     if (dispatch(&app, "GET /named/public/bare HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 4) { return 11; }
     trace = 0;
     if (dispatch(&app, "GET /named/still-private HTTP/1.1\r\nHost: x\r\n\r\n") != 403 || trace != 13756 || calls != 4) { return 12; }
+    app.aliasParameterizedMiddleware("tag", tag);
+    members.clear();
+    members.push("inner");
+    members.push("tag:editor,,team:one");
+    members.push("outer");
+    members.push("tag:editor,,team:one");
+    members.push("tag:viewer");
+    app.middlewareGroup("priority-test", &members);
+    members.clear();
+    members.push("outer");
+    members.push("inner");
+    app.middlewarePriority(&members);
+    members.set(0, "inner");
+    try {
+        app.middlewarePriority(&members);
+        return 19;
+    } catch (message: string) {
+        if (strcmp(message, "Middleware priority requires distinct registered aliases") != 0) { return 20; }
+    }
+    local sorted: RouteGroup = app.group("/priority");
+    sorted.withMiddleware("priority-test");
+    sorted.get("/", "priority.sorted", action);
+    sorted.withoutMiddleware("tag:viewer");
+    sorted.get("/filtered", "priority.filtered", action);
+    sorted.withoutMiddleware("tag");
+    sorted.get("/all", "priority.all", action);
+    local arguments: RouteGroup = app.group("/arguments");
+    arguments.withMiddleware("tag");
+    arguments.withMiddleware("tag:");
+    arguments.get("/", "arguments.empty", action);
+    try {
+        arguments.withMiddleware("outer:invalid");
+        return 13;
+    } catch (message: string) {
+        if (strcmp(message, "Middleware alias does not accept parameters") != 0) { return 14; }
+    }
+    trace = 0;
+    if (dispatch(&app, "GET /priority HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 1389456) { return 15; }
+    trace = 0;
+    if (dispatch(&app, "GET /priority/filtered HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 138456) { return 16; }
+    trace = 0;
+    if (dispatch(&app, "GET /priority/all HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 13456) { return 17; }
+    trace = 0;
+    if (dispatch(&app, "GET /arguments HTTP/1.1\r\nHost: x\r\n\r\n") != 204 || trace != 274) { return 18; }
     return 0;
 }
 `);

@@ -14,6 +14,8 @@ export [ApiResourceActions];
 export [ResourceForms];
 export [Middleware];
 export [MiddlewareNext];
+export [ParameterizedMiddleware];
+export [MiddlewareArguments];
 
 frame methodFlag(method: HttpMethod) ret uint {
     return match (method) {
@@ -178,27 +180,67 @@ frame noMiddleware(_req: *Request, _res: *Response) {
 
 type MiddlewareNext = Lambda<void>();
 type Middleware = Lambda<void>(*Request, *Response, MiddlewareNext);
+type ParameterizedMiddleware = Lambda<void>(*Request, *Response, MiddlewareNext, *MiddlewareArguments);
+
+# Argument strings are borrowed for the middleware invocation.
+struct MiddlewareArguments {
+    storage: String,
+    parts: Array<string>,
+
+    frame len(this: *MiddlewareArguments) ret int {
+        return this.parts.len();
+    }
+
+    frame get(this: *MiddlewareArguments, index: int) ret string {
+        return this.parts.get(index);
+    }
+
+    frame parse(this: *MiddlewareArguments, text: string) {
+        if (text == nullptr) {
+            return;
+        }
+        this.storage.assign(text);
+        local start: string = this.storage.data;
+        loop (local i: int = 0; i < this.storage.length; i = i + 1) {
+            if (this.storage.data[i] == ',') {
+                this.storage.data[i] = 0;
+                this.parts.push(start);
+                start = this.storage.data + i + 1;
+            }
+        }
+        this.parts.push(start);
+    }
+
+    frame destroy(this: *MiddlewareArguments) {
+        this.parts.destroy();
+        this.storage.destroy();
+    }
+}
 
 enum MiddlewareStep {
     Before(RouteHandler),
     Around(Middleware),
+    Parameterized(ParameterizedMiddleware, string),
 }
 
 struct MiddlewareLayer {
     step: MiddlewareStep,
     previous: *MiddlewareLayer,
     name: string,
+    arguments: string,
     excluded: bool,
 }
 
 struct NamedHandler {
     name: string,
-    run: Middleware,
+    step: MiddlewareStep,
+    arguments: string,
 }
 
 struct NamedMiddleware {
     name: String,
     handlers: Array<NamedHandler>,
+    alias: bool,
 }
 
 # Each continuation borrows a separate one-shot cursor on the current stack.
@@ -233,6 +275,13 @@ struct MiddlewareCall {
                 next.run();
             },
             MiddlewareStep.Around(handler) => handler(this.request, this.response, next.run),
+            MiddlewareStep.Parameterized(handler, text) => {
+                local arguments: MiddlewareArguments = MiddlewareArguments { storage: String.new(nullptr), parts: Array<string>.new(0) };
+                local owner: *MiddlewareArguments = &arguments;
+                defer owner.destroy();
+                arguments.parse(text);
+                handler(this.request, this.response, next.run, &arguments);
+            },
         };
     }
 }
@@ -267,12 +316,16 @@ struct Routes {
     entries: Array<*RouteEntry>,
     layers: Array<*MiddlewareLayer>,
     named: Array<NamedMiddleware>,
+    arguments: Array<String>,
+    priority: Array<string>,
 
     frame new() ret Routes {
         local routes: Routes;
         routes.entries = Array<*RouteEntry>.new(0);
         routes.layers = Array<*MiddlewareLayer>.new(0);
         routes.named = Array<NamedMiddleware>.new(0);
+        routes.arguments = Array<String>.new(0);
+        routes.priority = Array<string>.new(0);
         return routes;
     }
 
@@ -292,19 +345,24 @@ struct Routes {
             stack.name.destroy();
         }
         this.named.destroy();
+        loop (local i: int = 0; i < this.arguments.len(); i = i + 1) {
+            this.arguments.getRef(i).destroy();
+        }
+        this.arguments.destroy();
+        this.priority.destroy();
     }
 
     frame appendLayer(this: *Routes, previous: *MiddlewareLayer, step: MiddlewareStep) ret *MiddlewareLayer {
-        return this.addLayer(previous, step, nullptr, false);
+        return this.addLayer(previous, step, nullptr, nullptr, false);
     }
 
-    frame addLayer(this: *Routes, previous: *MiddlewareLayer, step: MiddlewareStep, name: string, excluded: bool) ret *MiddlewareLayer {
+    frame addLayer(this: *Routes, previous: *MiddlewareLayer, step: MiddlewareStep, name: string, arguments: string, excluded: bool) ret *MiddlewareLayer {
         this.layers.reserve(this.layers.len() + 1);
         local layer: *MiddlewareLayer = malloc(cast<ulong>(sizeof<MiddlewareLayer>()));
         if (layer == nullptr) {
             throw "Middleware allocation failed";
         }
-        layer[0] = MiddlewareLayer { step: step, previous: previous, name: name, excluded: excluded };
+        layer[0] = MiddlewareLayer { step: step, previous: previous, name: name, arguments: arguments, excluded: excluded };
         this.layers.push(layer);
         return layer;
     }
@@ -322,22 +380,31 @@ struct Routes {
     }
 
     frame aliasMiddleware(this: *Routes, name: string, handler: Middleware) {
-        this.defineMiddleware(name, nullptr, Option<NamedHandler>.Some(NamedHandler { name: nullptr, run: handler }));
+        this.defineMiddleware(name, nullptr, Option<MiddlewareStep>.Some(MiddlewareStep.Around(handler)));
+    }
+
+    frame aliasParameterizedMiddleware(this: *Routes, name: string, handler: ParameterizedMiddleware) {
+        this.defineMiddleware(name, nullptr, Option<MiddlewareStep>.Some(MiddlewareStep.Parameterized(handler, nullptr)));
     }
 
     frame middlewareGroup(this: *Routes, name: string, members: *Array<string>) {
         if (members == nullptr) {
             throw "Middleware group requires a member list";
         }
-        this.defineMiddleware(name, members, Option<NamedHandler>.None);
+        this.defineMiddleware(name, members, Option<MiddlewareStep>.None);
     }
 
     # A definition becomes visible only after every member has been resolved.
-    frame defineMiddleware(this: *Routes, name: string, members: *Array<string>, handler: Option<NamedHandler>) {
+    frame defineMiddleware(this: *Routes, name: string, members: *Array<string>, handler: Option<MiddlewareStep>) {
         if ((name == nullptr) || (name[0] == 0) || (this.namedStack(name) != nullptr)) {
             throw "Middleware names must be nonempty and unique";
         }
-        local stack: NamedMiddleware = NamedMiddleware { name: String.new(nullptr), handlers: Array<NamedHandler>.new(0) };
+        loop (local i: int = 0; name[i] != 0; i = i + 1) {
+            if (name[i] == ':') {
+                throw "Middleware names cannot contain a colon";
+            }
+        }
+        local stack: NamedMiddleware = NamedMiddleware { name: String.new(nullptr), handlers: Array<NamedHandler>.new(0), alias: handler.isSome() };
         local owner: *NamedMiddleware = &stack;
         local stored: bool = false;
         local committed: *bool = &stored;
@@ -349,33 +416,75 @@ struct Routes {
         }
         stack.name.assign(name);
         if (handler.isSome()) {
-            local entry: NamedHandler = handler.unwrap();
-            entry.name = stack.name.data;
-            stack.handlers.push(entry);
+            stack.handlers.push(NamedHandler { name: stack.name.data, step: handler.unwrap(), arguments: nullptr });
         } else {
             loop (local i: int = 0; i < members.len(); i = i + 1) {
-                local child: *NamedMiddleware = this.namedStack(members.get(i));
-                if (child == nullptr) {
-                    throw "Unknown middleware alias or group";
-                }
-                loop (local j: int = 0; j < child.handlers.len(); j = j + 1) {
-                    stack.handlers.push(child.handlers.get(j));
-                }
+                this.resolveMiddleware(members.get(i), &stack.handlers);
             }
         }
         this.named.push(stack);
         stored = true;
     }
 
-    frame applyMiddleware(this: *Routes, previous: *MiddlewareLayer, name: string, excluded: bool) ret *MiddlewareLayer {
-        local stack: *NamedMiddleware = this.namedStack(name);
+    frame internArguments(this: *Routes, text: string) ret string {
+        loop (local i: int = 0; i < this.arguments.len(); i = i + 1) {
+            local value: *String = this.arguments.getRef(i);
+            if (strcmp(value.data, text) == 0) {
+                return value.data;
+            }
+        }
+        this.arguments.reserve(this.arguments.len() + 1);
+        local value: String = String.new(text);
+        this.arguments.push(value);
+        return value.data;
+    }
+
+    frame resolveMiddleware(this: *Routes, name: string, target: *Array<NamedHandler>) {
+        if (name == nullptr) {
+            throw "Unknown middleware alias or group";
+        }
+        local key: StringBuilder = StringBuilder.new(32);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        local i: int = 0;
+        loop ((name[i] != 0) && (name[i] != ':')) {
+            key.appendChar(name[i]);
+            i = i + 1;
+        }
+        local stack: *NamedMiddleware = this.namedStack(key.toString());
         if (stack == nullptr) {
             throw "Unknown middleware alias or group";
         }
+        if (name[i] == ':') {
+            if (!stack.alias) {
+                throw "Middleware parameters require an alias";
+            }
+            local alias: NamedHandler = stack.handlers.get(0);
+            match (alias.step) {
+                MiddlewareStep.Parameterized(handler, _text) => {
+                    local arguments: string = this.internArguments(name + i + 1);
+                    target.push(NamedHandler { name: alias.name, step: MiddlewareStep.Parameterized(handler, arguments), arguments: arguments });
+                },
+                _ => {
+                    throw "Middleware alias does not accept parameters";
+                },
+            };
+            return;
+        }
+        loop (local j: int = 0; j < stack.handlers.len(); j = j + 1) {
+            target.push(stack.handlers.get(j));
+        }
+    }
+
+    frame applyMiddleware(this: *Routes, previous: *MiddlewareLayer, name: string, excluded: bool) ret *MiddlewareLayer {
+        local handlers: Array<NamedHandler> = Array<NamedHandler>.new(0);
+        local owner: *Array<NamedHandler> = &handlers;
+        defer owner.destroy();
+        this.resolveMiddleware(name, &handlers);
         local layers: *MiddlewareLayer = previous;
-        loop (local i: int = 0; i < stack.handlers.len(); i = i + 1) {
-            local item: NamedHandler = stack.handlers.get(i);
-            layers = this.addLayer(layers, MiddlewareStep.Around(item.run), item.name, excluded);
+        loop (local i: int = 0; i < handlers.len(); i = i + 1) {
+            local item: NamedHandler = handlers.get(i);
+            layers = this.addLayer(layers, item.step, item.name, item.arguments, excluded);
         }
         return layers;
     }
@@ -393,11 +502,96 @@ struct Routes {
         loop (local candidate: *MiddlewareLayer = top; candidate != nullptr; candidate = candidate.previous) {
             if (candidate == layer) {
                 earlier = true;
-            } else if ((cast<*char>(candidate.name) == cast<*char>(layer.name)) && (candidate.excluded || earlier)) {
-                return false;
+            } else if (cast<*char>(candidate.name) == cast<*char>(layer.name)) {
+                local same: bool = cast<*char>(candidate.arguments) == cast<*char>(layer.arguments);
+                if ((candidate.excluded && (same || (candidate.arguments == nullptr))) || (earlier && same)) {
+                    return false;
+                }
             }
         }
         return true;
+    }
+
+    frame setMiddlewarePriority(this: *Routes, names: *Array<string>) {
+        if (names == nullptr) {
+            throw "Middleware priority requires an alias list";
+        }
+        local order: Array<string> = Array<string>.new(names.len());
+        local owner: *Array<string> = &order;
+        local transferred: bool = false;
+        local complete: *bool = &transferred;
+        defer {
+            if (!complete[0]) {
+                owner.destroy();
+            }
+        }
+        loop (local i: int = 0; i < names.len(); i = i + 1) {
+            local stack: *NamedMiddleware = this.namedStack(names.get(i));
+            if ((stack == nullptr) || !stack.alias || order.contains(stack.name.data)) {
+                throw "Middleware priority requires distinct registered aliases";
+            }
+            order.push(stack.name.data);
+        }
+        this.priority.destroy();
+        this.priority = order;
+        transferred = true;
+    }
+
+    frame priorityIndex(this: *Routes, name: string) ret int {
+        loop (local i: int = 0; i < this.priority.len(); i = i + 1) {
+            if (cast<*char>(name) == cast<*char>(this.priority.get(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    frame middlewareSteps(this: *Routes, top: *MiddlewareLayer, steps: *Array<MiddlewareStep>) {
+        if (this.priority.len() == 0) {
+            loop (local layer: *MiddlewareLayer = top; layer != nullptr; layer = layer.previous) {
+                if (this.includeLayer(top, layer)) {
+                    steps.push(layer.step);
+                }
+            }
+            return;
+        }
+        local selected: Array<*MiddlewareLayer> = Array<*MiddlewareLayer>.new(0);
+        local owner: *Array<*MiddlewareLayer> = &selected;
+        defer owner.destroy();
+        loop (local layer: *MiddlewareLayer = top; layer != nullptr; layer = layer.previous) {
+            if (this.includeLayer(top, layer)) {
+                selected.push(layer);
+            }
+        }
+        # The stack is stored in reverse execution order. Move an inverted
+        # prioritized handler just before its predecessor, then rescan.
+        loop {
+            local previous: int = -1;
+            local last: int = -1;
+            local moved: bool = false;
+            loop (local i: int = selected.len() - 1; i >= 0; i = i - 1) {
+                local layer: *MiddlewareLayer = selected.get(i);
+                local priority: int = this.priorityIndex(layer.name);
+                if (priority < 0) {
+                    continue;
+                }
+                if ((last >= 0) && (priority < last)) {
+                    selected.removeAt(i);
+                    selected.insert(previous, layer);
+                    moved = true;
+                    break;
+                }
+                previous = i;
+                last = priority;
+            }
+            if (!moved) {
+                break;
+            }
+        }
+        loop (local i: int = 0; i < selected.len(); i = i + 1) {
+            local layer: *MiddlewareLayer = selected.get(i);
+            steps.push(layer.step);
+        }
     }
 
     frame count(this: *Routes) ret int {
@@ -472,11 +666,7 @@ struct Routes {
                 entry.destroy();
             }
         }
-        loop (local layer: *MiddlewareLayer = layers; layer != nullptr; layer = layer.previous) {
-            if (this.includeLayer(layers, layer)) {
-                entry.steps.push(layer.step);
-            }
-        }
+        this.middlewareSteps(layers, &entry.steps);
         entry.compiled.assign(compiled.toString());
         entry.shape.assign(shape.toString());
         local pathCopy: String = String.new(pattern);

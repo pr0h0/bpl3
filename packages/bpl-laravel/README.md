@@ -61,11 +61,24 @@ Register shared handlers with `app.aliasMiddleware("auth", guard.requireAuth)`
 and compose aliases or previously registered groups with
 `app.middlewareGroup("web", &members)`, where `members` is an
 `Array<string>`. Assign either name with `group.withMiddleware("web")`.
-Aliases run once in their first assigned order, even if nested groups repeat
-them. Use `group.withoutMiddleware("auth")` to exclude an alias from
+Identical assignments run once, even if nested groups repeat them. By
+default they run in the order first assigned. Use
+`group.withoutMiddleware("auth")` to exclude an alias from
 subsequent routes in that scope, or pass a group name to exclude all of its
 aliases. Nest a group with an empty prefix to keep an exclusion local to a
 single route. Application-wide hooks continue to run.
+
+Use `app.aliasParameterizedMiddleware("role", requireRole)` for a handler
+with a fourth argument of type `*MiddlewareArguments`. A route or named
+group can use `"role:editor,publisher"`. Read the borrowed arguments with
+`len()` and `get(index)`. Entries with identical arguments run once.
+`withoutMiddleware("role:editor")` excludes that variant, and
+`withoutMiddleware("role")` excludes every variant of the alias.
+
+After registering aliases, call `app.middlewarePriority(&aliases)` to
+supply their execution order for subsequent route registrations. The list
+uses bare alias names and applies to all of their argument variants.
+Middleware outside the list keeps its relative order.
 
 `group.use(handler)` replaces the group's optional two-argument hook for
 subsequent route registrations. Within each group it runs after that group's
