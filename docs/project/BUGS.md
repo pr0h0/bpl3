@@ -68,6 +68,17 @@ the self-test and left incomplete output for the golden comparison. The
 fixture allowed 60 seconds for the subprocess. The outer test now allows
 70 seconds so the subprocess timeout determines when to stop the run.
 
+### BUG-834: The deque boundary fixture times out during the parallel suite
+
+**Status**: Fixed in the fixture
+
+The deque boundary test imported the standard library umbrella module, ran
+the program at both optimization levels, and validated both LLVM outputs.
+A parallel repository run exceeded Bun's 60-second outer deadline. With a
+longer outer deadline, the optimized LLVM emission subprocess also exceeded
+its own limit. The fixture now imports `std/deque.bpl` directly and keeps the
+same runtime assertions, optimization levels, LLVM checks, and time limits.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

@@ -55,7 +55,7 @@ it("supports empty boundaries, reserve, independent clones, records, and reuse",
       validateLlvm: true,
       expectedStdout: "deque ok\n",
       source: `
-      import [Deque] from "std";
+      import [Deque] from "std/deque.bpl";
       extern printf(fmt: string, ...);
       struct Entry { value: int }
       frame main() ret int {
