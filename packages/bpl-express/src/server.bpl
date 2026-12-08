@@ -84,6 +84,9 @@ struct App {
         this.after_requests.push(handler);
     }
     frame complete(this: *App, req: *Request, res: *Response) {
+        if (!res.runCompletions(req)) {
+            return;
+        }
         loop (local i: int = 0; i < this.after_requests.len(); i = i + 1) {
             local observer: RouteHandler = this.after_requests.get(i);
             try {

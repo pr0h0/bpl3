@@ -109,6 +109,13 @@ manual framing headers are rejected. Header strings are copied and owned by the 
 headers it ends the existing response. Requests own parsed allocations and are
 cleaned up after handling; do not retain their pointers in application state.
 
+`res.onComplete(handler)` registers a callback for the current response.
+The server runs completion callbacks once in registration order after
+finalizing the response, before the application's `afterRequest` observers.
+Callbacks receive borrowed request and response pointers. Check
+`res.io_failed` to distinguish a completed write from a failed write attempt.
+An exception in one completion callback leaves later callbacks eligible to run.
+
 `useStatic("/assets", "./public")` serves bounded files (8 MiB maximum), including
 binary files. Canonical paths must remain inside the configured directory;
 symlinks that escape it are rejected. Keep the asset tree trusted and immutable

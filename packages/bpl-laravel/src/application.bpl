@@ -39,6 +39,18 @@ struct Application {
         this.routes.aliasParameterizedMiddleware(name, handler);
     }
 
+    frame aliasTerminableMiddleware(this: *Application, name: string, handler: Middleware, terminate: RouteHandler) {
+        this.routes.aliasTerminableMiddleware(name, handler, terminate);
+    }
+
+    frame aliasParameterizedTerminableMiddleware(this: *Application, name: string, handler: ParameterizedMiddleware, terminate: RouteHandler) {
+        this.routes.aliasParameterizedTerminableMiddleware(name, handler, terminate);
+    }
+
+    frame terminating(this: *Application, handler: RouteHandler) {
+        this.http.afterRequest(handler);
+    }
+
     frame middlewarePriority(this: *Application, aliases: *Array<string>) {
         this.routes.setMiddlewarePriority(aliases);
     }

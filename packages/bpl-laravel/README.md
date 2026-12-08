@@ -80,6 +80,18 @@ supply their execution order for subsequent route registrations. The list
 uses bare alias names and applies to all of their argument variants.
 Middleware outside the list keeps its relative order.
 
+Use `app.aliasTerminableMiddleware(name, handle, terminate)` to register
+both phases of a named middleware. Use
+`aliasParameterizedTerminableMiddleware` when the incoming handler takes
+arguments, or `group.appendTerminableMiddleware(handle, terminate)` for
+a handler attached directly to a route group. Termination callbacks receive
+the request and response after the server finishes its final write attempt,
+including streamed responses and error responses. Aliases and exclusions
+apply to both phases. All terminators on the matched route run in middleware
+order, including when a handler sends an early response.
+`app.terminating(handler)` registers a global callback after the route
+terminators. Keep any bound receiver alive for both phases.
+
 `group.use(handler)` replaces the group's optional two-argument hook for
 subsequent route registrations. Within each group it runs after that group's
 composable middleware and before the child group or controller. A response

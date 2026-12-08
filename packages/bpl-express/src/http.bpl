@@ -1,10 +1,11 @@
 import [TlsConnection] from "bpl-tls";
+import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
 import [Option] from "std/option.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [HttpParser], [HttpHeaders], [HeaderField] from "bpl-http-parser";
 import releaseStrings from "bpl-http-parser";
-import send, strlen, sprintf, free, __errno_location from "./libc.bpl";
+import send, strlen, sprintf, printf, free, __errno_location from "./libc.bpl";
 export [Request];
 export [Response];
 export [HttpMethod];
@@ -142,6 +143,9 @@ struct Request {
 }
 
 type SendTransform = Func<bool>(*void, *Response, string, long);
+struct CompletionCallback {
+    run: Lambda<void>(*Request, *Response),
+}
 frame clearTransforming(res: *Response) {
     res.transforming = false;
 }
@@ -162,6 +166,8 @@ struct Response {
     handler_failed: bool,
     # Advertise and allow a persistent connection (set by the server).
     keep_alive: bool,
+    completions: Array<CompletionCallback>,
+    completed: bool,
     frame new(fd: int) ret Response {
         local res: Response;
         res.client_fd = fd;
@@ -179,6 +185,8 @@ struct Response {
         res.io_failed = false;
         res.handler_failed = false;
         res.keep_alive = false;
+        res.completions = Array<CompletionCallback>.new(0);
+        res.completed = false;
         return res;
     }
     frame status(this: *Response, code: int) ret *Response {
@@ -376,9 +384,32 @@ struct Response {
     frame redirect(this: *Response, location: string) {
         this.status(302).setHeader("Location", location).end();
     }
+    # Callbacks borrow the request and response after the final write attempt.
+    frame onComplete(this: *Response, handler: Lambda<void>(*Request, *Response)) {
+        if (this.completed) {
+            throw "Response completion has already started";
+        }
+        this.completions.push(CompletionCallback { run: handler });
+    }
+    frame runCompletions(this: *Response, req: *Request) ret bool {
+        if (this.completed) {
+            return false;
+        }
+        this.completed = true;
+        loop (local i: int = 0; i < this.completions.len(); i = i + 1) {
+            local callback: CompletionCallback = this.completions.get(i);
+            try {
+                callback.run(req, this);
+            } catch {
+                printf("HTTP completion observer failed\n");
+            }
+        }
+        return true;
+    }
     # Header strings are copied and owned by the response.
     frame destroy(this: *Response) {
         this.headers.destroy();
+        this.completions.destroy();
     }
 }
 
