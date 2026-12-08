@@ -14,6 +14,7 @@ const README_PACKAGES = [
   "bpl-json",
   "bpl-json-schema",
   "bpl-jwt",
+  "bpl-laravel",
   "bpl-log",
   "bpl-markdown",
   "bpl-metrics",

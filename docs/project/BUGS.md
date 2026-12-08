@@ -2,6 +2,20 @@
 
 This file tracks bugs and edge cases found during comprehensive testing.
 
+## Laravel-style application development
+
+### BUG-828: A null HTTP listener host crashes bpl-express
+
+**Status**: Fixed
+
+Calling `App.open(0, nullptr)` passed the null string to libc's `inet_addr`.
+The process exited with SIGSEGV before a BPL `catch` could handle the invalid
+configuration.
+
+The listener now rejects a null host before opening a socket.
+`tests/WebShutdown.test.ts` checks that the error is catchable and a valid
+loopback listener still opens afterward.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

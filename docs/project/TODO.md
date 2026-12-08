@@ -125,6 +125,11 @@ all related enhancements or platform support are complete.
       The socket stack targets Linux IPv4. HTTP/2, keep-alive over TLS,
       streaming uploads, broader networking and portability remain open; see
       each package's limits before deployment.
+- [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
+      providers, named routes and URL generation, scoped middleware, and a
+      SQLite Notes starter. See [the package guide](../../packages/bpl-laravel/README.md).
+      ORM, model binding, sessions, queues, and broader command support remain
+      open.
 - [x] Bundled general-purpose packages: dynamic JSON values (`bpl-json`), JSON
       Schema 2020-12 subset validation (`bpl-json-schema`), HS256/HS512 JWTs
       (`bpl-jwt`), an LRU/TTL cache (`bpl-cache`), Prometheus metrics

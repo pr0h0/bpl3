@@ -123,6 +123,9 @@ struct App {
         if ((port < 0) || (port > 65535)) {
             throw "Invalid listen port";
         }
+        if (host == nullptr) {
+            throw "Invalid listen host";
+        }
         local fd: int = socket(2, 2049, 0);
         if (fd < 0) {
             throw "Socket creation failed";

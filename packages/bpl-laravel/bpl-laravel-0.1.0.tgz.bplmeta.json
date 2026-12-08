@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-laravel",
+  "version": "0.1.0",
+  "archiveFile": "bpl-laravel-0.1.0.tgz",
+  "archiveSha256": "13bb88105e1a8a2c49cff92a41d2af3283b6119b84851584dc14783a51e22e4d",
+  "packageHash": "bf917cbd33453d1b3f94b4cf5ea2709e2d1c9ce1b0fc201da043d50e5ce6340e",
+  "sizeBytes": 5416,
+  "createdAt": "2026-12-08T08:45:10.795Z",
+  "manifest": {
+    "name": "bpl-laravel",
+    "version": "0.1.0",
+    "description": "Laravel-inspired application conventions for BPL",
+    "entry": "index.bpl",
+    "dependencies": {
+      "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz"
+    }
+  }
+}

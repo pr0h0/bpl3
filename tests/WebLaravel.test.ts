@@ -1,0 +1,309 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { native } from "./helpers/webPackages";
+
+test.skipIf(process.platform !== "linux")(
+  "Laravel providers and named routes preserve lifecycle, captures, and parameter semantics",
+  () => {
+    native(String.raw`
+import [Application], [Provider], [RouteGroup], [Request], [Response], [HttpMethod], boot from "bpl-laravel";
+import [Array] from "std/array.bpl";
+import [Map] from "std/map.bpl";
+import [String] from "std/string.bpl";
+import strcmp from "std/c.bpl";
+
+struct Services {
+    order: int,
+}
+
+frame registerFirst(services: *Services) {
+    services.order = 1;
+}
+frame registerSecond(services: *Services) {
+    services.order = services.order * 10 + 2;
+}
+frame startFirst(services: *Services, _app: *Application) {
+    services.order = services.order * 10 + 3;
+}
+frame startSecond(services: *Services, _app: *Application) {
+    services.order = services.order * 10 + 4;
+}
+
+struct Controller {
+    status: int,
+    frame show(this: *Controller, req: *Request, res: *Response) {
+        if (strcmp(req.getParam("item").unwrap(), "a/b +é") != 0) {
+            throw "Incorrect parameter";
+        }
+        if (strcmp(req.state.get("route.name").unwrap(), "items.show") != 0) {
+            throw "Incorrect route name";
+        }
+        res.status(this.status).end();
+    }
+}
+frame middleware(_req: *Request, res: *Response) {
+    res.setHeader("X-Group", "api");
+}
+frame blocked(_req: *Request, res: *Response) {
+    res.status(403).end();
+}
+frame unreachable(_req: *Request, _res: *Response) {
+    throw "Middleware should have stopped the handler";
+}
+frame head(_req: *Request, res: *Response) {
+    res.status(204).end();
+}
+
+frame main() ret int {
+    local app: Application = Application.new();
+    local appOwner: *Application = &app;
+    defer appOwner.destroy();
+    local services: Services = Services { order: 0 };
+    local providers: Array<Provider<Services>> = Array<Provider<Services>>.new(2);
+    local providersOwner: *Array<Provider<Services>> = &providers;
+    defer providersOwner.destroy();
+    providers.push(Provider<Services> { register: registerFirst, start: startFirst });
+    providers.push(Provider<Services> { register: registerSecond, start: startSecond });
+    boot<Services>(&app, &services, &providers);
+    if (services.order != 1234) { return 1; }
+    try {
+        boot<Services>(&app, &services, &providers);
+        return 2;
+    } catch {
+    }
+
+    local controller: Controller = Controller { status: 201 };
+    local api: RouteGroup = app.group("/api");
+    api.use(middleware);
+    local pattern: String = String.new("/items/{item}");
+    api.get(pattern.data, "items.show", controller.show);
+    pattern.destroy();
+    api.on(HttpMethod.HEAD, "/items/{item}", "items.head", head);
+    api.use(blocked);
+    api.post("/items", "items.store", unreachable);
+    try {
+        api.get("/items/{different}", "items.duplicate", unreachable);
+        return 3;
+    } catch {
+    }
+    try {
+        api.get("/dupe/{x}/{x}", "invalid", unreachable);
+        return 4;
+    } catch {
+    }
+    try {
+        api.get("/somewhere", "items.show", unreachable);
+        return 5;
+    } catch {
+    }
+    local web: RouteGroup = app.group("");
+    web.get("/", "index", head);
+    if (app.routes.count() != 4) { return 6; }
+
+    local params: Map<string, string> = Map<string, string>.new();
+    local paramsOwner: *Map<string, string> = &params;
+    defer paramsOwner.destroy();
+    params.set("item", "a/b +é");
+    local url: String = app.routes.url("items.show", &params);
+    local urlOwner: *String = &url;
+    defer urlOwner.destroy();
+    if (strcmp(url.data, "/api/items/a%2Fb%20%2B%C3%A9") != 0) { return 7; }
+    local root: String = app.routes.url("index", nullptr);
+    local rootOwner: *String = &root;
+    defer rootOwner.destroy();
+    if (strcmp(root.data, "/") != 0) { return 8; }
+    try {
+        app.routes.url("items.show", nullptr);
+        return 9;
+    } catch {
+    }
+    params.set("item", "..");
+    try {
+        app.routes.url("items.show", &params);
+        return 10;
+    } catch {
+    }
+    params.set("item", "valid");
+    params.set("excess", "value");
+    try {
+        app.routes.url("items.show", &params);
+        return 11;
+    } catch {
+    }
+
+    local req: Request = app.http.parseRequest("GET /api/items/a%2Fb%20%2B%C3%A9 HTTP/1.1\r\nHost: x\r\n\r\n");
+    local reqOwner: *Request = &req;
+    defer reqOwner.destroy();
+    local res: Response = Response.new(-1);
+    local resOwner: *Response = &res;
+    defer resOwner.destroy();
+    controller.status = 202;
+    app.http.router.handle(&req, &res);
+    if ((res.status_code != 202) || (strcmp(res.headers.get("x-group").unwrap(), "api") != 0)) { return 12; }
+
+    local post: Request = app.http.parseRequest("POST /api/items HTTP/1.1\r\nHost: x\r\n\r\n");
+    local postOwner: *Request = &post;
+    defer postOwner.destroy();
+    local denied: Response = Response.new(-1);
+    local deniedOwner: *Response = &denied;
+    defer deniedOwner.destroy();
+    app.http.router.handle(&post, &denied);
+    if (denied.status_code != 403) { return 13; }
+
+    local missing: Request = app.http.parseRequest("GET /api/missing HTTP/1.1\r\nHost: x\r\n\r\n");
+    local missingOwner: *Request = &missing;
+    defer missingOwner.destroy();
+    local fallback: Response = Response.new(-1);
+    local fallbackOwner: *Response = &fallback;
+    defer fallbackOwner.destroy();
+    app.http.router.handle(&missing, &fallback);
+    if ((fallback.status_code != 404) || fallback.headers.get("x-group").isSome()) { return 14; }
+
+    local headReq: Request = app.http.parseRequest("HEAD /api/items/a HTTP/1.1\r\nHost: x\r\n\r\n");
+    local headReqOwner: *Request = &headReq;
+    defer headReqOwner.destroy();
+    local headRes: Response = Response.new(-1);
+    local headResOwner: *Response = &headRes;
+    defer headResOwner.destroy();
+    app.http.router.handle(&headReq, &headRes);
+    if (headRes.status_code != 204) { return 15; }
+    return 0;
+}
+`);
+  },
+  90_000,
+);
+
+const sqlitePath =
+  spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  }).stdout?.trim() ?? "";
+
+test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
+  "Laravel starter installs outside the checkout and serves persisted notes",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bpl-laravel-"));
+    const app = join(dir, "notes-app");
+    const database = join(app, "notes.sqlite");
+    let server: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      const create = spawnSync(
+        "bun",
+        [resolve("tools/create_laravel_app.ts"), app],
+        { encoding: "utf8", timeout: 90_000 },
+      );
+      expect(create.status, create.stdout + create.stderr).toBe(0);
+      const build = spawnSync(
+        "bun",
+        [
+          resolve("index.ts"),
+          "build",
+          "--project",
+          "--clang-flag=-l:libsqlite3.so.0",
+          "-o",
+          "notes",
+        ],
+        { cwd: app, encoding: "utf8", timeout: 60_000 },
+      );
+      expect(build.status, build.stdout + build.stderr).toBe(0);
+
+      const exe = join(app, "notes");
+      const baseEnv = {
+        ...process.env,
+        APP_HOST: "127.0.0.1",
+        APP_PORT: "8080",
+        DB_DATABASE: database,
+      };
+      const run = (command: string, env = baseEnv) => {
+        const result = spawnSync(exe, [command], {
+          cwd: app,
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        return result.stdout;
+      };
+      expect(run("route:list", { ...baseEnv, APP_PORT: "invalid" })).toContain(
+        "/api/notes/{note}      notes.show",
+      );
+      expect(existsSync(database)).toBe(false);
+      expect(run("migrate")).toContain("Applied create_notes");
+      expect(run("migrate")).toContain("Nothing to migrate");
+
+      const probe = createServer();
+      await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+      const address = probe.address();
+      await new Promise<void>((done) => probe.close(() => done()));
+      if (!address || typeof address === "string")
+        throw new Error("No test port");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const start = async () => {
+        const child = Bun.spawn([exe, "serve"], {
+          cwd: app,
+          env: { ...baseEnv, APP_PORT: String(address.port) },
+          stdout: "ignore",
+          stderr: "inherit",
+        });
+        server = child;
+        for (let attempt = 0; attempt < 150; attempt++) {
+          const health = await fetch(`${origin}/health`, {
+            signal: AbortSignal.timeout(1_000),
+          }).catch(() => undefined);
+          if (health && (await health.text()) === "ok") return;
+          if (child.exitCode !== null) break;
+          await Bun.sleep(20);
+        }
+        throw new Error("Notes server did not start");
+      };
+      await start();
+
+      const post = (body: string, contentType = "application/json") =>
+        fetch(`${origin}/api/notes`, {
+          method: "POST",
+          headers: { "Content-Type": contentType },
+          body,
+        });
+      const required = await post("{}");
+      expect(required.status).toBe(422);
+      expect(await required.json()).toEqual({ errors: { title: "required" } });
+      const wrongType = await post("plain", "text/plain");
+      expect(wrongType.status).toBe(415);
+      await wrongType.text();
+      const malformed = await post("{");
+      expect(malformed.status).toBe(400);
+      await malformed.text();
+
+      const note = { id: 1, title: 'First note — with quotes "and emoji 😀"' };
+      const created = await post(JSON.stringify({ title: note.title }));
+      expect(created.status).toBe(201);
+      expect(created.headers.get("Location")).toBe("/api/notes/1");
+      expect(await created.json()).toEqual(note);
+      server!.kill("SIGTERM");
+      expect(await server!.exited).toBe(0);
+      server = undefined;
+
+      await start();
+      const found = await fetch(`${origin}/api/notes/1`);
+      expect(found.status).toBe(200);
+      expect(found.headers.get("Cache-Control")).toBe("no-store");
+      expect(found.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(await found.json()).toEqual(note);
+      const missing = await fetch(`${origin}/api/notes/2`);
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "Note not found" });
+    } finally {
+      if (server) {
+        server.kill("SIGKILL");
+        await server.exited;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  180_000,
+);

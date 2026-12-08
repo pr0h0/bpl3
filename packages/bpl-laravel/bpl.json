@@ -1,0 +1,9 @@
+{
+  "name": "bpl-laravel",
+  "version": "0.1.0",
+  "description": "Laravel-inspired application conventions for BPL",
+  "entry": "index.bpl",
+  "dependencies": {
+    "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz"
+  }
+}
