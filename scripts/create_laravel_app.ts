@@ -74,7 +74,7 @@ function create(destination: string): void {
 
 const [directory, ...extra] = Bun.argv.slice(2);
 if (!directory || extra.length > 0) {
-  console.error("Usage: bun tools/create_laravel_app.ts <new-directory>");
+  console.error("Usage: bun scripts/create_laravel_app.ts <new-directory>");
   process.exitCode = 2;
 } else {
   try {

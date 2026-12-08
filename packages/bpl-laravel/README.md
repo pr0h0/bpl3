@@ -10,7 +10,7 @@ Run this from a checkout to copy the Notes starter and install its package
 archives into a new application directory:
 
 ```sh
-bun tools/create_laravel_app.ts /tmp/my-notes
+bun scripts/create_laravel_app.ts /tmp/my-notes
 cd /tmp/my-notes
 bpl run-script build
 ./notes migrate

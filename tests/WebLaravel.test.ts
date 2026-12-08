@@ -317,7 +317,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
     try {
       const create = spawnSync(
         "bun",
-        [resolve("tools/create_laravel_app.ts"), app],
+        [resolve("scripts/create_laravel_app.ts"), app],
         { encoding: "utf8", timeout: 90_000 },
       );
       expect(create.status, create.stdout + create.stderr).toBe(0);

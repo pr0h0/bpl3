@@ -33,7 +33,7 @@ packages/package-name -o packages/package-name` before distributing them.
 | [bpl-log](bpl-log/README.md)                       | Structured JSON-lines/logfmt logging with context and redaction               | None                                 |
 | [bpl-websocket](bpl-websocket/README.md)           | RFC 6455 WebSocket server connections for bpl-express routes                  | Uses bpl-express                     |
 
-For a Laravel-style app layout, scaffold the [Notes starter](../examples/laravel_notes/README.md) with `bun tools/create_laravel_app.ts /tmp/my-notes`.
+For a Laravel-style app layout, scaffold the [Notes starter](../examples/laravel_notes/README.md) with `bun scripts/create_laravel_app.ts /tmp/my-notes`.
 
 Start with the [college task board](../examples/college_web/README.md). Handler
 signatures follow the familiar Express/Gin pattern: `frame handler(req:

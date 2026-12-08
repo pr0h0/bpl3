@@ -29,6 +29,18 @@ shapes and do not establish a runtime C calling-convention failure.
 The contributor instructions now use `bun run test`, the existing package
 script that runs the maintained suite under `tests/`.
 
+### BUG-830: The checkout-only Laravel scaffolder entered the npm tarball
+
+**Status**: Fixed
+
+The Laravel scaffolder lived under `tools/`, which BPL includes in the npm
+package for its package-script helpers. It needs the checkout's compiler
+source and starter files. Both the release metadata test and release smoke
+rejected the unexpected tarball entry.
+
+The scaffolder now lives under `scripts/`. Its documented invocation and
+outside-checkout scaffold test use the new path.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of
