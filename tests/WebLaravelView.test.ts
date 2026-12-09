@@ -263,6 +263,210 @@ frame main(argc: int, argv: *string) ret int {
 );
 
 test.skipIf(skip)(
+  "Blade components, slots, stacks, switches and include data render like Laravel",
+  () => {
+    const out = mkdtempSync(join(tmpdir(), "bpl-laravel-components-"));
+    try {
+      const views = join(out, "views");
+      writeViews(views, {
+        "components.alert": `@props(['type' => 'info', 'message'])
+<div {{ $attributes->merge(['class' => 'alert alert-' . $type]) }}>
+@isset($title)<strong>{{ $title }}</strong>
+@endisset
+{{ $message ?? '' }}{{ $slot }}
+</div>
+`,
+        "components.forms.input": `<input {{ $attributes->class(['input', 'input-error' => $invalid ?? false])->merge(['type' => 'text']) }}>
+`,
+        "components.badge": `<span title="{{ $label }}">{{ $label }}|{{ $count }}|{{ $slot->isEmpty() ? 'empty' : 'full' }}|{{ $attributes->get('data-id', 'none') }}|{{ $attributes->has('count') ? 'has' : 'no' }}</span>
+`,
+        "components.card.index": `<section {{ $attributes->only(['id']) }}>{{ $header }}|{{ $slot }}|{{ $attributes->except(['id', 'class']) }}</section>
+`,
+        "components.leak": `{{ $msg }}`,
+        "components.breaker": `@break`,
+        "layouts.app": `<head>
+@stack('styles')
+</head>
+<body>
+@yield('content')
+@stack('scripts')
+</body>
+`,
+        page: `@extends('layouts.app')
+@push('scripts')
+<script src="/app.js"></script>
+@endpush
+@prepend('scripts')
+<script src="/first.js"></script>
+@endprepend
+@section('content')
+<x-alert type="error" :message="$msg" class="mb-4" id="a1" data-x='q"u' :title="$heading">
+    Body & {{ $msg }}
+</x-alert>
+<x-alert>
+    <x-slot:title>Slot <em>title</em></x-slot>
+    plain
+</x-alert>
+<x-forms.input name="email" :value="$msg" invalid />
+<x-forms.input name="other" type="email" disabled />
+<x-badge :label="$heading" :count="$count" data-id="b{{ $count }}" />
+<x-card id="c1" class="wide" ::open="x" wire:model="name" x-data>
+<x-slot name="header">Head</x-slot>
+Body
+</x-card>
+@foreach ($items as $item)
+@once
+@push('styles')
+<style>.once{}</style>
+@endpush
+@endonce
+@pushOnce('styles')
+<style>.push-once{}</style>
+@endPushOnce
+@switch($item)
+@case(1)
+one
+@break
+@case(2)
+two
+@case(3)
+two-or-three
+@break
+@default
+other {{ $item }}
+@endswitch
+@endforeach
+<p @class(['p-4', 'bold' => $count > 1, 'hidden' => false]) @style(['color: red' => true, 'margin: 0'])></p>
+<input type="checkbox" @checked($count > 1) @disabled(false) @required(true)>
+@include('partial', ['who' => 'world', 'n' => $count + 1])
+@includeIf('missing')
+@includeWhen($count > 1, 'partial', ['who' => 'when', 'n' => 0])
+@includeUnless($count > 1, 'partial', ['who' => 'unless', 'n' => 0])
+@endsection
+`,
+        partial: `<i>{{ $who }} {{ $n }} {{ $heading }}</i>
+`,
+        "errors.component": `<x-missing />`,
+        "errors.isolated": `<x-leak />`,
+        "errors.closing": `<x-alert>
+</x-badge>`,
+        "errors.slot": `<x-slot:title>x</x-slot>`,
+        "errors.case": `@switch($count)
+oops
+@case(1)
+@endswitch`,
+        "errors.array": `{{ ['a'] }}`,
+        "errors.props": `@props('x')`,
+        "errors.break": `@foreach ($items as $item)<x-breaker />@endforeach`,
+        "errors.attribute": `<x-alert :message>`,
+      });
+      const exe = buildNative(
+        String.raw`
+import [Views] from "bpl-laravel/view";
+import [Array] from "std/array.bpl";
+import [String] from "std/string.bpl";
+import printf from "std/c.bpl";
+
+struct Page {
+    msg: string,
+    heading: string,
+    count: int,
+    items: Array<int>,
+}
+
+frame expectError(views: *Views, name: string, page: *Page) {
+    try {
+        views.render<Page>(name, page);
+        printf("rendered %s\n", name);
+    } catch (message: string) {
+        printf("%s => %s\n", name, views.lastError.data);
+    }
+}
+
+frame main(argc: int, argv: *string) ret int {
+    if (argc != 2) { return 1; }
+    local views: Views = Views.new(argv[1]);
+    local owner: *Views = &views;
+    defer owner.destroy();
+    local items: Array<int> = Array<int>.new(4);
+    items.push(1);
+    items.push(2);
+    items.push(3);
+    items.push(9);
+    local page: Page = Page { msg: "<hi>", heading: "Head \"q\"", count: 2, items: items };
+    local html: String = views.render<Page>("page", &page);
+    printf("%s=====\n", html.data);
+    html.destroy();
+    expectError(&views, "errors.component", &page);
+    expectError(&views, "errors.isolated", &page);
+    expectError(&views, "errors.closing", &page);
+    expectError(&views, "errors.slot", &page);
+    expectError(&views, "errors.case", &page);
+    expectError(&views, "errors.array", &page);
+    expectError(&views, "errors.props", &page);
+    expectError(&views, "errors.break", &page);
+    expectError(&views, "errors.attribute", &page);
+    items.destroy();
+    return 0;
+}
+`,
+        out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
+      );
+      const run = spawnSync(exe, [views], {
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      const [page, errors] = run.stdout.split("=====\n");
+      expect(page).toBe(`<head>
+<style>.once{}</style>
+<style>.push-once{}</style>
+</head>
+<body>
+<div class="alert alert-error mb-4" id="a1" data-x="q\\"u" title="Head &quot;q&quot;">
+&lt;hi&gt;Body & &lt;hi&gt;
+</div>
+<div class="alert alert-info">
+<strong>Slot <em>title</em></strong>
+plain
+</div>
+<input type="text" class="input input-error" name="email" value="&lt;hi&gt;" invalid="invalid">
+<input type="email" class="input" name="other" disabled="disabled">
+<span title="Head &quot;q&quot;">Head &quot;q&quot;|2|empty|b2|has</span>
+<section id="c1">Head|Body|:open="x" wire:model="name" x-data=""</section>
+one
+two
+two-or-three
+two-or-three
+other 9
+<p class="p-4 bold" style="color: red; margin: 0;"></p>
+<input type="checkbox" checked  required>
+<i>world 3 Head &quot;q&quot;</i>
+<i>when 0 Head &quot;q&quot;</i>
+<script src="/first.js"></script>
+<script src="/app.js"></script>
+</body>
+`);
+      expect(errors!.trimEnd().split("\n")).toEqual([
+        "errors.component => errors.component:1: Unknown Blade component",
+        "errors.isolated => components.leak:1: Undefined view variable",
+        "errors.closing => errors.closing:2: Mismatched Blade component closing tag",
+        "errors.slot => errors.slot:1: <x-slot> must be directly inside a component",
+        "errors.case => errors.case:3: Unexpected content before the first @case",
+        "errors.array => errors.array:1: Array literals are only supported as directive and attribute method arguments",
+        "errors.props => errors.props:1: Blade @props expects an array of names and defaults",
+        "errors.break => components.breaker:1: @break and @continue must be inside a loop",
+        "errors.attribute => errors.attribute:1: A bound Blade component attribute needs a value",
+      ]);
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+    }
+  },
+  120_000,
+);
+
+test.skipIf(skip)(
   "Blade views read the session for @csrf, old input and flashed validation errors",
   async () => {
     const out = mkdtempSync(join(tmpdir(), "bpl-laravel-view-http-"));

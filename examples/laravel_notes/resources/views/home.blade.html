@@ -8,7 +8,7 @@
 @if ($loop->first)
 <ul>
 @endif
-<li><a href="{{ route('notes.show', $note->id) }}">{{ $note->title }}</a></li>
+<x-note-link :note="$note" :class="$loop->first ? 'latest' : null" />
 @if ($loop->last)
 </ul>
 @endif

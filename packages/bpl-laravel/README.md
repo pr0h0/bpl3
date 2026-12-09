@@ -492,7 +492,9 @@ Templates use Blade syntax:
   string, integer, float, boolean and null literals, `.` concatenation,
   arithmetic, comparisons (`==`, `===`, `!=`, `!==`, `<`, `<=`, `>`,
   `>=`), `!`, `&&`, `||`, `??`, and the ternary operator, with PHP's
-  truthiness and loose equality rules.
+  truthiness and loose equality rules. Array literals such as
+  `['a', 'key' => $value]` are accepted as arguments to the directives
+  and attribute methods that take them.
 - `@if`, `@elseif`, `@else`, `@unless`, `@isset`, `@empty`, and
   `@hasSection` control output. `@foreach ($items as $item)`,
   `@foreach ($items as $index => $item)`, and `@forelse ... @empty`
@@ -505,7 +507,21 @@ Templates use Blade syntax:
 value)`, `@yield('name', default)`, and layout sections ending in
   `@show` build layouts. A child view's sections take precedence.
   `@include('partials.name')` renders a partial with the current
-  variables.
+  variables, and `@include('partials.name', ['key' => $value])` adds
+  variables. `@includeIf` skips a missing view, and
+  `@includeWhen($condition, ...)` and `@includeUnless` include
+  conditionally.
+- `@push('name') ... @endpush` and `@prepend` collect content that
+  `@stack('name')` outputs, prepends first. `@once ... @endonce`,
+  `@pushOnce`, and `@prependOnce` render once per response. As in Blade, a
+  stack shows content pushed before it renders, which includes everything
+  a child view pushes before its layout.
+- `@switch($value)`, `@case(value)`, `@default`, and `@endswitch` compare
+  with `==` and fall through until `@break`.
+- `@class(['p-4', 'font-bold' => $active])` and `@style([...])` write
+  `class` and `style` attributes from the entries that apply.
+  `@checked`, `@selected`, `@disabled`, `@readonly`, and `@required`
+  write the attribute name when their condition is true.
 - `@csrf` and `@method('PATCH')` emit the hidden form fields used by
   `verifyCsrf` and method overrides. `old('field', default)` reads the
   flashed old input, and `@error('field') ... @enderror` renders when a
@@ -518,10 +534,56 @@ value)`, `@yield('name', default)`, and layout sections ending in
 
 `String` fields display as text, enums display their variant name, and
 null pointers are `null`. Displaying a struct or array is an error.
-Like Blade, a directive consumes the newline that follows it. Syntax and
-runtime errors throw, and `views.lastError` holds the view name, line, and
-message. Blade components, stacks, `@php`, `@for`, `@while`, `@switch`,
-`@auth`, and `@can` are not supported and are reported as errors.
+Like Blade, a directive or component tag consumes the newline that follows
+it. Syntax and runtime errors throw, and `views.lastError` holds the view
+name, line, and message. `@php`, `@for`, `@while`, `@auth`, `@can`,
+`@aware`, the `@component` directive, and class-based components are not
+supported and are reported as errors.
+
+### Components
+
+Anonymous components live in `resources/views/components`. `<x-alert>`
+renders `components/alert.blade.html`, `<x-forms.input>` renders
+`components/forms/input.blade.html`, and `<x-card>` falls back to
+`components/card/index.blade.html` and then
+`components/card/card.blade.html`.
+
+```blade
+{{-- resources/views/components/alert.blade.html --}}
+@props(['type' => 'info', 'message'])
+<div {{ $attributes->merge(['class' => 'alert alert-' . $type]) }}>
+    @isset($title)<strong>{{ $title }}</strong>@endisset
+    {{ $message }} {{ $slot }}
+</div>
+```
+
+```blade
+<x-alert type="error" :message="$error" class="mb-4">
+    <x-slot:title>Saving failed</x-slot>
+    Try again.
+</x-alert>
+<x-alert :$message />
+```
+
+- `name="text"` passes a string, which may contain `{{ }}` echoes;
+  `:name="expression"` passes any value, including a struct;
+  `:$name` is short for `:name="$name"`; an attribute without a value
+  is `true`; and `::name` passes a literal `:name` attribute, as for
+  Alpine.
+- A component sees only its own data. `@props([...])` names its props,
+  with defaults for keyed entries; a kebab-case attribute such as
+  `user-name` fills the `userName` prop. Without `@props`, every
+  attribute is also a camelCase variable.
+- `$attributes` holds the attributes that are not props. `{{ $attributes }}`
+  writes them as `key="value"` pairs, escaping bound values and omitting
+  `false` and `null`. `merge([...])` puts defaults first, appends to
+  `class` and `style`, and otherwise lets the passed attribute win.
+  `class([...])` merges conditional classes, and `get`, `has`, `only`,
+  and `except` read or filter the bag.
+- `$slot` holds the tag's content and `<x-slot:name>` or
+  `<x-slot name="name">` fills `$name`. Slots are trimmed, rendered
+  markup that `{{ }}` writes unescaped; `isEmpty()`, `isNotEmpty()`, and
+  `hasActualContent()` test them.
 
 ## Providers and ownership
 

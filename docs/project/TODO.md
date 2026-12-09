@@ -178,7 +178,11 @@ describes shipped APIs.
       Runtime Blade views render struct data through reflection with
       layouts, sections, includes, conditionals, loops with `$loop`,
       escaping, `@csrf`, `@method`, `old()`, `@error`, `@json`, and
-      `route()`. Blade components, stacks, and `@auth`/`@can` remain open.
+      `route()`. Anonymous components support attributes, `@props`,
+      `$attributes` merging, and named slots; stacks, `@once`, `@switch`,
+      `@class`/`@style`, attribute conditionals, and `@include` data and
+      conditions are implemented. Class-based components, `@aware`, `@for`,
+      and `@auth`/`@can` remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input

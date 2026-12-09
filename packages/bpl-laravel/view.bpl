@@ -24,6 +24,10 @@ global VALUE_FLOAT: int = 3;
 global VALUE_STRING: int = 4;
 global VALUE_REF: int = 5;
 global VALUE_LOOP: int = 6;
+# Trusted markup such as a rendered component slot; echoed without escaping.
+global VALUE_HTML: int = 7;
+# A component's attribute bag; `number` indexes RenderContext.bags.
+global VALUE_BAG: int = 8;
 
 # Strings are borrowed from the view data, the template, or the render
 # arena. References point at reflected data owned by the caller.
@@ -70,6 +74,23 @@ frame stringValue(text: string) ret Value {
     local value: Value = nullValue();
     value.kind = VALUE_STRING;
     value.text = text;
+    return value;
+}
+
+frame htmlValue(text: string) ret Value {
+    local value: Value = nullValue();
+    value.kind = VALUE_HTML;
+    value.text = text;
+    if (text == nullptr) {
+        value.text = "";
+    }
+    return value;
+}
+
+frame bagValue(index: int) ret Value {
+    local value: Value = nullValue();
+    value.kind = VALUE_BAG;
+    value.number = cast<long>(index);
     return value;
 }
 
@@ -240,6 +261,9 @@ frame truthy(value: Value) ret bool {
     if (value.kind == VALUE_STRING) {
         return (value.text[0] != 0) && (strcmp(value.text, "0") != 0);
     }
+    if (value.kind == VALUE_HTML) {
+        return value.text[0] != 0;
+    }
     if (value.kind == VALUE_REF) {
         local sequence: Sequence = sequenceOf(value);
         if (sequence.valid) {
@@ -261,6 +285,13 @@ global EXPR_NEGATE: int = 5;
 global EXPR_BINARY: int = 6;
 global EXPR_TERNARY: int = 7;
 global EXPR_CALL: int = 8;
+# [a, 'key' => b]; `keys` holds nullptr for positional entries.
+global EXPR_ARRAY: int = 9;
+global EXPR_METHOD: int = 10;
+# An attribute value echo: the operand is escaped unless it is markup.
+global EXPR_ESCAPE: int = 11;
+# An attribute value with echoes: `args` are concatenated.
+global EXPR_INTERPOLATE: int = 12;
 
 global OP_OR: int = 1;
 global OP_AND: int = 2;
@@ -289,6 +320,7 @@ struct Expr {
     right: *Expr,
     third: *Expr,
     args: Array<*Expr>,
+    keys: Array<*Expr>,
 
     frame destroy(this: *Expr) {
         this.name.destroy();
@@ -299,6 +331,10 @@ struct Expr {
             freeExpr(this.args.get(i));
         }
         this.args.destroy();
+        loop (local j: int = 0; j < this.keys.len(); j = j + 1) {
+            freeExpr(this.keys.get(j));
+        }
+        this.keys.destroy();
     }
 }
 
@@ -315,6 +351,7 @@ frame newExpr(kind: int) ret *Expr {
     expr.right = nullptr;
     expr.third = nullptr;
     expr.args = Array<*Expr>.new(0);
+    expr.keys = Array<*Expr>.new(0);
     return expr;
 }
 
@@ -643,6 +680,10 @@ struct ExprParser {
             access.left = expr;
             try {
                 access.name = this.identifier();
+                if (this.accept("(")) {
+                    access.kind = EXPR_METHOD;
+                    this.arguments(access);
+                }
             } catch (message: string) {
                 freeExpr(access);
                 throw message;
@@ -722,6 +763,9 @@ struct ExprParser {
         if ((ch == '\'') || (ch == '"')) {
             return this.stringLiteral(ch);
         }
+        if (ch == '[') {
+            return this.array();
+        }
         if (isDigit(ch)) {
             return this.numberLiteral();
         }
@@ -751,22 +795,55 @@ struct ExprParser {
             if (!this.accept("(")) {
                 this.fail();
             }
-            if (!this.accept(")")) {
-                loop {
-                    call.args.push(this.parse());
-                    if (this.accept(")")) {
-                        break;
-                    }
-                    if (!this.accept(",")) {
-                        this.fail();
-                    }
-                }
-            }
+            this.arguments(call);
         } catch (message: string) {
             freeExpr(call);
             throw message;
         }
         return call;
+    }
+
+    # Parses call arguments after the opening parenthesis.
+    frame arguments(this: *ExprParser, call: *Expr) {
+        if (this.accept(")")) {
+            return;
+        }
+        loop {
+            call.args.push(this.parse());
+            if (this.accept(")")) {
+                return;
+            }
+            if (!this.accept(",")) {
+                this.fail();
+            }
+        }
+    }
+
+    frame array(this: *ExprParser) ret *Expr {
+        this.position = this.position + 1;
+        local array: *Expr = newExpr(EXPR_ARRAY);
+        try {
+            loop (!this.accept("]")) {
+                local item: *Expr = this.parse();
+                if (this.accept("=>")) {
+                    array.keys.push(item);
+                    array.args.push(this.parse());
+                } else {
+                    array.keys.push(nullptr);
+                    array.args.push(item);
+                }
+                if (!this.accept(",")) {
+                    if (!this.accept("]")) {
+                        this.fail();
+                    }
+                    break;
+                }
+            }
+        } catch (message: string) {
+            freeExpr(array);
+            throw message;
+        }
+        return array;
     }
 }
 
@@ -799,6 +876,24 @@ global NODE_JSON: int = 11;
 global NODE_ERROR: int = 12;
 global NODE_BREAK: int = 13;
 global NODE_CONTINUE: int = 14;
+# <x-name>: `text` is the name, `alternate` holds NODE_ATTRIBUTE nodes and
+# `children` the slot content; `keyName` caches the resolved view.
+global NODE_COMPONENT: int = 15;
+global NODE_SLOT: int = 16;
+# A component attribute: `text` is the name; `special` marks a bound value.
+global NODE_ATTRIBUTE: int = 17;
+global NODE_PROPS: int = 18;
+# @push/@prepend (`special`), with `chained` for the *Once forms.
+global NODE_PUSH: int = 19;
+global NODE_STACK: int = 20;
+global NODE_ONCE: int = 21;
+global NODE_SWITCH: int = 22;
+# A @case, or @default when `special`.
+global NODE_CASE: int = 23;
+# @class, or @style when `special`.
+global NODE_CLASS: int = 24;
+# @checked, @selected, @disabled, @readonly and @required.
+global NODE_FLAG: int = 25;
 
 struct Node {
     kind: int,
@@ -963,6 +1058,31 @@ frame checkViewName(name: string) {
         }
         i = i + 1;
     }
+}
+
+# An array literal whose positional entries are string literals and whose
+# keys, when present, are string literals.
+frame checkNameArray(expr: *Expr, message: string) {
+    if (expr.kind != EXPR_ARRAY) {
+        throw message;
+    }
+    loop (local i: int = 0; i < expr.args.len(); i = i + 1) {
+        local name: *Expr = expr.keys.get(i);
+        if (name == nullptr) {
+            name = expr.args.get(i);
+        }
+        if ((name.kind != EXPR_LITERAL) || (name.literal.kind != VALUE_STRING)) {
+            throw message;
+        }
+    }
+}
+
+frame attributeNameChar(ch: char) ret bool {
+    return (ch != 0) && !isBlank(ch) && (ch != '=') && (ch != '>') && (ch != '/') && (ch != '"') && (ch != '\'') && (ch != '<');
+}
+
+frame componentNameChar(ch: char) ret bool {
+    return identifierPart(ch) || (ch == '-') || (ch == '.') || (ch == ':');
 }
 
 struct TemplateParser {
@@ -1238,14 +1358,101 @@ struct TemplateParser {
             checkViewName(this.template.parent.data);
             return;
         }
-        if (strcmp(n, "include") == 0) {
+        if ((strcmp(n, "include") == 0) || (strcmp(n, "includeIf") == 0) || (strcmp(n, "includeWhen") == 0) || (strcmp(n, "includeUnless") == 0)) {
+            this.include(n, line, argsStart, argsEnd, hasArgs);
+            return;
+        }
+        if (strcmp(n, "switch") == 0) {
             if (!hasArgs) {
                 throw "Blade directive expects arguments";
             }
-            local included: *Node = newNode(NODE_INCLUDE, line);
-            this.append(included);
-            included.text = literalArgument(this.source, argsStart, argsEnd);
-            checkViewName(included.text.data);
+            local choice: *Node = newNode(NODE_SWITCH, line);
+            this.open(choice);
+            choice.expr = parseExpression(this.source, argsStart, argsEnd);
+            return;
+        }
+        if ((strcmp(n, "case") == 0) || (strcmp(n, "default") == 0)) {
+            this.switchCase(strcmp(n, "default") == 0, line, argsStart, argsEnd, hasArgs);
+            return;
+        }
+        if (strcmp(n, "endswitch") == 0) {
+            if ((this.stack.len() > 0) && (this.stack.get(this.stack.len() - 1).kind == NODE_CASE)) {
+                this.stack.pop();
+            }
+            this.top(NODE_SWITCH);
+            this.stack.pop();
+            return;
+        }
+        if (strcmp(n, "props") == 0) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local props: *Node = newNode(NODE_PROPS, line);
+            this.append(props);
+            props.expr = parseExpression(this.source, argsStart, argsEnd);
+            checkNameArray(props.expr, "Blade @props expects an array of names and defaults");
+            return;
+        }
+        if ((strcmp(n, "push") == 0) || (strcmp(n, "prepend") == 0) || (strcmp(n, "pushOnce") == 0) || (strcmp(n, "prependOnce") == 0)) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local pushed: *Node = newNode(NODE_PUSH, line);
+            this.open(pushed);
+            pushed.special = (strcmp(n, "prepend") == 0) || (strcmp(n, "prependOnce") == 0);
+            pushed.chained = (strcmp(n, "pushOnce") == 0) || (strcmp(n, "prependOnce") == 0);
+            pushed.text = literalArgument(this.source, argsStart, argsEnd);
+            return;
+        }
+        if ((strcmp(n, "endpush") == 0) || (strcmp(n, "endprepend") == 0) || (strcmp(n, "endPushOnce") == 0) || (strcmp(n, "endPrependOnce") == 0)) {
+            local closedPush: *Node = this.top(NODE_PUSH);
+            local prepend: bool = (strcmp(n, "endprepend") == 0) || (strcmp(n, "endPrependOnce") == 0);
+            local once: bool = (strcmp(n, "endPushOnce") == 0) || (strcmp(n, "endPrependOnce") == 0);
+            if ((closedPush.special != prepend) || (closedPush.chained != once)) {
+                throw "Mismatched Blade closing directive";
+            }
+            this.stack.pop();
+            return;
+        }
+        if (strcmp(n, "stack") == 0) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local stacked: *Node = newNode(NODE_STACK, line);
+            this.append(stacked);
+            stacked.text = literalArgument(this.source, argsStart, argsEnd);
+            return;
+        }
+        if (strcmp(n, "once") == 0) {
+            this.open(newNode(NODE_ONCE, line));
+            return;
+        }
+        if (strcmp(n, "endonce") == 0) {
+            this.top(NODE_ONCE);
+            this.stack.pop();
+            return;
+        }
+        if ((strcmp(n, "class") == 0) || (strcmp(n, "style") == 0)) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local classes: *Node = newNode(NODE_CLASS, line);
+            this.append(classes);
+            classes.special = strcmp(n, "style") == 0;
+            classes.expr = parseExpression(this.source, argsStart, argsEnd);
+            if (classes.expr.kind != EXPR_ARRAY) {
+                throw "Blade @class and @style expect an array";
+            }
+            return;
+        }
+        if ((strcmp(n, "checked") == 0) || (strcmp(n, "selected") == 0) || (strcmp(n, "disabled") == 0) || (strcmp(n, "readonly") == 0) || (strcmp(n, "required") == 0)) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local flag: *Node = newNode(NODE_FLAG, line);
+            this.append(flag);
+            flag.text = String.new(n);
+            flag.expr = parseExpression(this.source, argsStart, argsEnd);
             return;
         }
         if (strcmp(n, "csrf") == 0) {
@@ -1273,6 +1480,295 @@ struct TemplateParser {
         throw "Unsupported Blade directive";
     }
 
+    # @include('view', [data]), @includeIf('view', [data]),
+    # @includeWhen($condition, 'view', [data]) and @includeUnless(...).
+    frame include(this: *TemplateParser, n: string, line: int, argsStart: int, argsEnd: int, hasArgs: bool) {
+        if (!hasArgs) {
+            throw "Blade directive expects arguments";
+        }
+        local parts: Array<int> = Array<int>.new(6);
+        local partsOwner: *Array<int> = &parts;
+        defer partsOwner.destroy();
+        splitArguments(this.source, argsStart, argsEnd, &parts);
+        local conditional: bool = (strcmp(n, "includeWhen") == 0) || (strcmp(n, "includeUnless") == 0);
+        local first: int = 0;
+        if (conditional) {
+            first = 2;
+        }
+        if ((parts.len() != (first + 2)) && (parts.len() != (first + 4))) {
+            throw "Blade @include expects a view name and optional data";
+        }
+        local included: *Node = newNode(NODE_INCLUDE, line);
+        if (conditional) {
+            local guard: *Node = newNode(NODE_IF, line);
+            this.append(guard);
+            guard.children.push(included);
+            if (strcmp(n, "includeWhen") == 0) {
+                guard.expr = parseExpression(this.source, parts.get(0), parts.get(1));
+            } else {
+                guard.expr = newExpr(EXPR_NOT);
+                guard.expr.left = parseExpression(this.source, parts.get(0), parts.get(1));
+            }
+        } else {
+            this.append(included);
+        }
+        included.special = strcmp(n, "includeIf") == 0;
+        included.text = literalArgument(this.source, parts.get(first), parts.get(first + 1));
+        checkViewName(included.text.data);
+        if (parts.len() == (first + 4)) {
+            included.expr = parseExpression(this.source, parts.get(first + 2), parts.get(first + 3));
+            if (included.expr.kind != EXPR_ARRAY) {
+                throw "Blade @include data must be an array";
+            }
+            loop (local i: int = 0; i < included.expr.keys.len(); i = i + 1) {
+                local key: *Expr = included.expr.keys.get(i);
+                if ((key == nullptr) || (key.kind != EXPR_LITERAL) || (key.literal.kind != VALUE_STRING) || !identifierStart(key.literal.text[0])) {
+                    throw "Blade @include data keys must be variable names";
+                }
+            }
+        }
+    }
+
+    frame switchCase(this: *TemplateParser, fallback: bool, line: int, argsStart: int, argsEnd: int, hasArgs: bool) {
+        if ((this.stack.len() > 0) && (this.stack.get(this.stack.len() - 1).kind == NODE_CASE)) {
+            this.stack.pop();
+        }
+        local choice: *Node = this.top(NODE_SWITCH);
+        if (fallback == hasArgs) {
+            throw "Blade @case expects a value and @default none";
+        }
+        # PHP allows only whitespace between a switch and its first case.
+        local cases: Array<*Node> = Array<*Node>.new(4);
+        loop (local i: int = 0; i < choice.children.len(); i = i + 1) {
+            local child: *Node = choice.children.get(i);
+            if (child.kind == NODE_CASE) {
+                cases.push(child);
+            } else {
+                local k: int = 0;
+                loop ((child.kind == NODE_TEXT) && isBlank(child.text.data[k])) {
+                    k = k + 1;
+                }
+                if ((child.kind != NODE_TEXT) || (child.text.data[k] != 0)) {
+                    cases.destroy();
+                    throw "Unexpected content before the first @case";
+                }
+                child.destroy();
+                free(cast<*void>(child));
+            }
+        }
+        choice.children.destroy();
+        choice.children = cases;
+        local branch: *Node = newNode(NODE_CASE, line);
+        branch.special = fallback;
+        this.open(branch);
+        if (!fallback) {
+            branch.expr = parseExpression(this.source, argsStart, argsEnd);
+        }
+    }
+
+    # An attribute value: literal text with optional {{ }} echoes.
+    frame attributeText(this: *TemplateParser, start: int, end: int) ret *Expr {
+        local echo: int = findToken(this.source, start, "{{");
+        if ((echo < 0) || (echo >= end)) {
+            local literal: *Expr = newExpr(EXPR_LITERAL);
+            literal.name = copyRange(this.source, start, end);
+            literal.literal = stringValue(literal.name.data);
+            return literal;
+        }
+        local joined: *Expr = newExpr(EXPR_INTERPOLATE);
+        try {
+            local position: int = start;
+            loop (position < end) {
+                local open: int = findToken(this.source, position, "{{");
+                if ((open < 0) || (open >= end)) {
+                    open = end;
+                }
+                if (open > position) {
+                    local text: *Expr = newExpr(EXPR_LITERAL);
+                    joined.args.push(text);
+                    text.name = copyRange(this.source, position, open);
+                    text.literal = stringValue(text.name.data);
+                }
+                if (open == end) {
+                    break;
+                }
+                local close: int = findToken(this.source, open + 2, "}}");
+                if ((close < 0) || (close >= end)) {
+                    throw "Unclosed Blade echo";
+                }
+                local escaped: *Expr = newExpr(EXPR_ESCAPE);
+                joined.args.push(escaped);
+                escaped.left = parseExpression(this.source, open + 2, close);
+                position = close + 2;
+            }
+        } catch (message: string) {
+            freeExpr(joined);
+            throw message;
+        }
+        return joined;
+    }
+
+    # Parses one attribute at `i` into `owner.alternate`; returns its end.
+    frame componentAttribute(this: *TemplateParser, owner: *Node, start: int) ret int {
+        local i: int = start;
+        local bound: bool = false;
+        if ((this.source[i] == ':') && (this.source[i + 1] == ':')) {
+            # ::name passes a literal attribute named :name, as for Alpine.
+            i = i + 1;
+        } else if (this.source[i] == ':') {
+            bound = true;
+            i = i + 1;
+        }
+        local attribute: *Node = newNode(NODE_ATTRIBUTE, this.line);
+        owner.alternate.push(attribute);
+        attribute.special = bound;
+        if (bound && (this.source[i] == '$')) {
+            # :$name is shorthand for :name="$name".
+            local nameEnd: int = i + 1;
+            if (!identifierStart(this.source[nameEnd])) {
+                throw "Invalid Blade component attribute";
+            }
+            loop (identifierPart(this.source[nameEnd])) {
+                nameEnd = nameEnd + 1;
+            }
+            attribute.text = copyRange(this.source, i + 1, nameEnd);
+            attribute.expr = newExpr(EXPR_VARIABLE);
+            attribute.expr.name = copyRange(this.source, i + 1, nameEnd);
+            return nameEnd;
+        }
+        local nameStart: int = i;
+        loop (attributeNameChar(this.source[i])) {
+            i = i + 1;
+        }
+        if (i == nameStart) {
+            throw "Invalid Blade component attribute";
+        }
+        attribute.text = copyRange(this.source, nameStart, i);
+        local j: int = i;
+        loop (isBlank(this.source[j])) {
+            j = j + 1;
+        }
+        if (this.source[j] != '=') {
+            if (bound) {
+                throw "A bound Blade component attribute needs a value";
+            }
+            attribute.expr = newExpr(EXPR_LITERAL);
+            attribute.expr.literal = boolValue(true);
+            return i;
+        }
+        j = j + 1;
+        loop (isBlank(this.source[j])) {
+            j = j + 1;
+        }
+        local quote: char = this.source[j];
+        if ((quote != '"') && (quote != '\'')) {
+            throw "Blade component attribute values must be quoted";
+        }
+        local valueEnd: int = j + 1;
+        loop (this.source[valueEnd] != quote) {
+            if (this.source[valueEnd] == 0) {
+                throw "Unclosed Blade component attribute";
+            }
+            valueEnd = valueEnd + 1;
+        }
+        if (bound) {
+            attribute.expr = parseExpression(this.source, j + 1, valueEnd);
+        } else {
+            attribute.expr = this.attributeText(j + 1, valueEnd);
+        }
+        return valueEnd + 1;
+    }
+
+    # <x-name ...>, <x-name ... />, </x-name>, <x-slot:name> and </x-slot>.
+    frame componentTag(this: *TemplateParser) {
+        local p: int = this.position;
+        local closing: bool = this.source[p + 1] == '/';
+        local i: int = p + 3;
+        if (closing) {
+            i = p + 4;
+        }
+        local nameStart: int = i;
+        loop (componentNameChar(this.source[i])) {
+            i = i + 1;
+        }
+        local name: String = copyRange(this.source, nameStart, i);
+        local nameOwner: *String = &name;
+        defer nameOwner.destroy();
+        local slot: bool = (strcmp(name.data, "slot") == 0) || startsAt(name.data, 0, "slot:");
+        if (closing) {
+            loop (isBlank(this.source[i])) {
+                i = i + 1;
+            }
+            if (this.source[i] != '>') {
+                throw "Invalid Blade component closing tag";
+            }
+            if (slot) {
+                this.top(NODE_SLOT);
+            } else if (strcmp(this.top(NODE_COMPONENT).text.data, name.data) != 0) {
+                throw "Mismatched Blade component closing tag";
+            }
+            this.stack.pop();
+            this.advance((i + 1) - p);
+            return;
+        }
+        local node: *Node = nullptr;
+        if (slot) {
+            if ((this.stack.len() == 0) || (this.stack.get(this.stack.len() - 1).kind != NODE_COMPONENT)) {
+                throw "<x-slot> must be directly inside a component";
+            }
+            node = newNode(NODE_SLOT, this.line);
+            this.append(node);
+            if (name.data[4] == ':') {
+                node.text = String.new(&name.data[5]);
+            }
+        } else {
+            if (findToken(name.data, 0, ":") >= 0) {
+                throw "Unsupported Blade component name";
+            }
+            node = newNode(NODE_COMPONENT, this.line);
+            this.append(node);
+            node.text = String.new(name.data);
+            checkViewName(node.text.data);
+        }
+        local selfClosing: bool = false;
+        loop {
+            loop (isBlank(this.source[i])) {
+                i = i + 1;
+            }
+            local c: char = this.source[i];
+            if (c == 0) {
+                throw "Unclosed Blade component tag";
+            }
+            if ((c == '/') && (this.source[i + 1] == '>')) {
+                selfClosing = true;
+                i = i + 2;
+                break;
+            }
+            if (c == '>') {
+                i = i + 1;
+                break;
+            }
+            i = this.componentAttribute(node, i);
+        }
+        if (slot) {
+            # A slot takes its name from the tag or from a static name="...".
+            loop (local k: int = 0; k < node.alternate.len(); k = k + 1) {
+                local attribute: *Node = node.alternate.get(k);
+                if ((node.text.data != nullptr) || attribute.special || (strcmp(attribute.text.data, "name") != 0) || (attribute.expr.kind != EXPR_LITERAL) || (attribute.expr.literal.kind != VALUE_STRING)) {
+                    throw "Blade slots accept only a name";
+                }
+                node.text = String.new(attribute.expr.literal.text);
+            }
+            if ((node.text.data == nullptr) || !identifierStart(node.text.data[0])) {
+                throw "A Blade slot needs a name";
+            }
+        }
+        if (!selfClosing) {
+            this.stack.push(node);
+        }
+        this.advance(i - p);
+    }
+
     frame variableName(this: *TemplateParser, start: int, end: int) ret String {
         local first: int = start;
         local last: int = end;
@@ -1294,16 +1790,16 @@ struct TemplateParser {
     }
 
     frame known(this: *TemplateParser, name: string) ret bool {
-        local directives: string[33] = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty", "foreach", "endforeach", "forelse", "endforelse", "break", "continue", "section", "endsection", "show", "stop", "yield", "extends", "include", "csrf", "method", "json", "error", "enderror", "hasSection", "verbatim", "endverbatim", "php", "endphp"];
-        loop (local i: int = 0; i < 33; i = i + 1) {
+        local directives: string[66] = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty", "foreach", "endforeach", "forelse", "endforelse", "break", "continue", "section", "endsection", "show", "stop", "yield", "extends", "include", "csrf", "method", "json", "error", "enderror", "hasSection", "verbatim", "endverbatim", "php", "endphp", "includeIf", "includeWhen", "includeUnless", "switch", "case", "default", "endswitch", "props", "push", "endpush", "prepend", "endprepend", "pushOnce", "endPushOnce", "prependOnce", "endPrependOnce", "stack", "once", "endonce", "class", "style", "checked", "selected", "disabled", "readonly", "required", "for", "endfor", "while", "endwhile", "component", "endcomponent", "parent"];
+        loop (local i: int = 0; i < 66; i = i + 1) {
             if (strcmp(directives[i], name) == 0) {
                 return true;
             }
         }
         # Directives Laravel provides that this engine does not, so they are
         # reported instead of being copied into the page.
-        local unsupported: string[22] = ["for", "endfor", "while", "endwhile", "switch", "case", "endswitch", "auth", "endauth", "guest", "endguest", "can", "endcan", "cannot", "component", "endcomponent", "push", "endpush", "stack", "once", "props", "parent"];
-        loop (local j: int = 0; j < 22; j = j + 1) {
+        local unsupported: string[9] = ["auth", "endauth", "guest", "endguest", "can", "endcan", "cannot", "endcannot", "aware"];
+        loop (local j: int = 0; j < 9; j = j + 1) {
             if (strcmp(unsupported[j], name) == 0) {
                 return true;
             }
@@ -1336,6 +1832,20 @@ struct TemplateParser {
             if (startsAt(this.source, p, "{{")) {
                 this.expressionNode(NODE_ECHO, "}}", 2);
                 continue;
+            }
+            if ((ch == '<') && (startsAt(this.source, p, "<x-") || startsAt(this.source, p, "</x-"))) {
+                local nameAt: int = p + 3;
+                if (this.source[p + 1] == '/') {
+                    nameAt = p + 4;
+                }
+                if (identifierStart(this.source[nameAt])) {
+                    this.flushText();
+                    this.componentTag();
+                    # Component tags compile to PHP blocks, which consume
+                    # the newline that follows them.
+                    this.skipNewline();
+                    continue;
+                }
             }
             if ((ch == '@') && (this.source[p + 1] == '@')) {
                 this.addText('@');
@@ -1445,6 +1955,61 @@ struct SectionContent {
     content: String,
 }
 
+struct StackEntry {
+    name: string,
+    content: String,
+    prepend: bool,
+}
+
+# A component's attributes. `raw` values become props and variables; `safe`
+# values are escaped for output unless the template wrote them literally.
+struct AttributeBag {
+    names: Array<string>,
+    raw: Array<Value>,
+    safe: Array<Value>,
+}
+
+# user-name and user_name -> userName. Returns a null String for names that
+# cannot be variables, such as wire:model.
+frame camelName(name: string) ret String {
+    if ((name == nullptr) || !identifierStart(name[0])) {
+        return String.new(nullptr);
+    }
+    local out: StringBuilder = StringBuilder.new(16);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    local upper: bool = false;
+    local i: int = 0;
+    loop (name[i] != 0) {
+        local ch: char = name[i];
+        if ((ch == '-') || (ch == '_')) {
+            upper = out.len() > 0;
+        } else if (!identifierPart(ch)) {
+            return String.new(nullptr);
+        } else if (upper && (ch >= 'a') && (ch <= 'z')) {
+            out.appendChar(cast<char>(ch - 32));
+            upper = false;
+        } else {
+            out.appendChar(ch);
+            upper = false;
+        }
+        i = i + 1;
+    }
+    return String.new(out.toString());
+}
+
+frame trimmedCopy(text: string) ret String {
+    local first: int = 0;
+    loop (isBlank(text[first])) {
+        first = first + 1;
+    }
+    local last: int = cast<int>(strlen(text));
+    loop ((last > first) && isBlank(text[last - 1])) {
+        last = last - 1;
+    }
+    return copyRange(text, first, last);
+}
+
 struct RenderContext {
     views: *Views,
     request: *Request,
@@ -1458,10 +2023,29 @@ struct RenderContext {
     depth: int,
     template: *Template,
     line: int,
+    # A component sees bindings and loops from these indices onward.
+    scopeBase: int,
+    loopBase: int,
+    switches: int,
+    bags: Array<AttributeBag>,
+    stacks: Array<StackEntry>,
+    onces: Array<ulong>,
 
     frame destroy(this: *RenderContext) {
         this.scope.destroy();
         this.loops.destroy();
+        loop (local b: int = 0; b < this.bags.len(); b = b + 1) {
+            local bag: *AttributeBag = this.bags.getRef(b);
+            bag.names.destroy();
+            bag.raw.destroy();
+            bag.safe.destroy();
+        }
+        this.bags.destroy();
+        loop (local s: int = 0; s < this.stacks.len(); s = s + 1) {
+            this.stacks.getRef(s).content.destroy();
+        }
+        this.stacks.destroy();
+        this.onces.destroy();
         loop (local i: int = 0; i < this.sections.len(); i = i + 1) {
             this.sections.getRef(i).content.destroy();
         }
@@ -1478,6 +2062,21 @@ struct RenderContext {
         return stringValue(this.temps.getRef(this.temps.len() - 1).data);
     }
 
+    # Trimmed rendered markup, as Blade stores component slots.
+    frame html(this: *RenderContext, text: string) ret Value {
+        this.temps.push(trimmedCopy(text));
+        return htmlValue(this.temps.getRef(this.temps.len() - 1).data);
+    }
+
+    # A camelCase variable name kept for the render, or nullptr.
+    frame keepName(this: *RenderContext, name: string) ret string {
+        local camel: String = camelName(name);
+        if (camel.data == nullptr) {
+            return nullptr;
+        }
+        return this.keep(camel).text;
+    }
+
     frame fail(this: *RenderContext, message: string) {
         this.views.record(this.template, this.line, message);
         throw message;
@@ -1485,14 +2084,14 @@ struct RenderContext {
 
     frame lookup(this: *RenderContext, name: string, soft: bool) ret Value {
         local i: int = this.scope.len() - 1;
-        loop (i >= 0) {
+        loop (i >= this.scopeBase) {
             local binding: *Binding = this.scope.getRef(i);
             if (strcmp(binding.name, name) == 0) {
                 return binding.value;
             }
             i = i - 1;
         }
-        if ((strcmp(name, "loop") == 0) && (this.loops.len() > 0)) {
+        if ((strcmp(name, "loop") == 0) && (this.loops.len() > this.loopBase)) {
             local current: Value = nullValue();
             current.kind = VALUE_LOOP;
             current.number = cast<long>(this.loops.len() - 1);
@@ -1541,10 +2140,10 @@ struct RenderContext {
                 return boolValue(((state.index + 1) % 2) == 1);
             }
             if (strcmp(name, "depth") == 0) {
-                return intValue(target.number + 1);
+                return intValue((target.number - cast<long>(this.loopBase)) + 1);
             }
             if (strcmp(name, "parent") == 0) {
-                if (target.number == 0) {
+                if (target.number <= cast<long>(this.loopBase)) {
                     return nullValue();
                 }
                 local parent: Value = target;
@@ -1564,8 +2163,10 @@ struct RenderContext {
     }
 
     frame display(this: *RenderContext, value: Value, out: *StringBuilder) {
-        if (value.kind == VALUE_STRING) {
+        if ((value.kind == VALUE_STRING) || (value.kind == VALUE_HTML)) {
             out.append(value.text);
+        } else if (value.kind == VALUE_BAG) {
+            this.renderBag(cast<int>(value.number), out);
         } else if (value.kind == VALUE_INT) {
             out.appendLong(value.number);
         } else if (value.kind == VALUE_BOOL) {
@@ -1584,6 +2185,9 @@ struct RenderContext {
     frame stringify(this: *RenderContext, value: Value) ret Value {
         if ((value.kind == VALUE_STRING) || (value.kind == VALUE_NULL)) {
             return value;
+        }
+        if (value.kind == VALUE_HTML) {
+            return stringValue(value.text);
         }
         local out: StringBuilder = StringBuilder.new(24);
         local owner: *StringBuilder = &out;
@@ -1628,7 +2232,15 @@ struct RenderContext {
         return 0;
     }
 
-    frame equal(this: *RenderContext, left: Value, right: Value, strict: bool) ret bool {
+    frame equal(this: *RenderContext, leftValue: Value, rightValue: Value, strict: bool) ret bool {
+        local left: Value = leftValue;
+        local right: Value = rightValue;
+        if (left.kind == VALUE_HTML) {
+            left.kind = VALUE_STRING;
+        }
+        if (right.kind == VALUE_HTML) {
+            right.kind = VALUE_STRING;
+        }
         if (strict && (left.kind != right.kind)) {
             return false;
         }
@@ -1638,7 +2250,7 @@ struct RenderContext {
             }
             return truthy(left) == truthy(right);
         }
-        if ((left.kind == VALUE_REF) || (right.kind == VALUE_REF) || (left.kind == VALUE_LOOP) || (right.kind == VALUE_LOOP)) {
+        if ((left.kind == VALUE_REF) || (right.kind == VALUE_REF) || (left.kind == VALUE_LOOP) || (right.kind == VALUE_LOOP) || (left.kind == VALUE_BAG) || (right.kind == VALUE_BAG)) {
             return (left.kind == right.kind) && (left.address == right.address) && (left.number == right.number);
         }
         if ((left.kind == VALUE_STRING) != (right.kind == VALUE_STRING)) {
@@ -1727,6 +2339,28 @@ struct RenderContext {
         }
         if (expr.kind == EXPR_CALL) {
             return this.call(expr);
+        }
+        if (expr.kind == EXPR_METHOD) {
+            return this.method(expr);
+        }
+        if (expr.kind == EXPR_ESCAPE) {
+            local escaped: StringBuilder = StringBuilder.new(32);
+            local escapedOwner: *StringBuilder = &escaped;
+            defer escapedOwner.destroy();
+            this.echo(this.evaluate(expr.left), &escaped, true);
+            return this.keep(String.new(escaped.toString()));
+        }
+        if (expr.kind == EXPR_INTERPOLATE) {
+            local joined: StringBuilder = StringBuilder.new(32);
+            local joinedOwner: *StringBuilder = &joined;
+            defer joinedOwner.destroy();
+            loop (local i: int = 0; i < expr.args.len(); i = i + 1) {
+                this.display(this.evaluate(expr.args.get(i)), &joined);
+            }
+            return this.keep(String.new(joined.toString()));
+        }
+        if (expr.kind == EXPR_ARRAY) {
+            this.fail("Array literals are only supported as directive and attribute method arguments");
         }
         local op: int = expr.op;
         if (op == OP_COALESCE) {
@@ -1885,7 +2519,7 @@ struct RenderContext {
     }
 
     frame echo(this: *RenderContext, value: Value, out: *StringBuilder, escape: bool) {
-        if (!escape) {
+        if (!escape || (value.kind == VALUE_HTML) || (value.kind == VALUE_BAG)) {
             this.display(value, out);
             return;
         }
@@ -1895,7 +2529,11 @@ struct RenderContext {
         }
     }
 
-    frame encodeJson(this: *RenderContext, value: Value, out: *StringBuilder, depth: int) {
+    frame encodeJson(this: *RenderContext, input: Value, out: *StringBuilder, depth: int) {
+        local value: Value = input;
+        if (value.kind == VALUE_HTML) {
+            value.kind = VALUE_STRING;
+        }
         if (depth > 32) {
             this.fail("View data is nested too deeply for @json");
         }
@@ -2004,16 +2642,25 @@ struct RenderContext {
                 this.echo(this.evaluate(node.expr), out, true);
             }
         } else if (kind == NODE_INCLUDE) {
-            local included: *Template = this.views.load(node.text.data);
-            if (included.parent.data != nullptr) {
-                this.fail("An included view cannot use @extends");
+            this.renderInclude(node, out);
+        } else if (kind == NODE_COMPONENT) {
+            this.renderComponent(node, out);
+        } else if (kind == NODE_PUSH) {
+            this.renderPush(node);
+        } else if (kind == NODE_STACK) {
+            this.renderStack(node.text.data, out);
+        } else if (kind == NODE_ONCE) {
+            if (this.once(node)) {
+                this.renderNodes(&node.children, out);
             }
-            this.enterTemplate();
-            local previous: *Template = this.template;
-            this.template = included;
-            this.renderNodes(&included.nodes, out);
-            this.template = previous;
-            this.depth = this.depth - 1;
+        } else if (kind == NODE_SWITCH) {
+            this.renderSwitch(node, out);
+        } else if (kind == NODE_CLASS) {
+            this.renderClass(node, out);
+        } else if (kind == NODE_FLAG) {
+            if (truthy(this.evaluate(node.expr))) {
+                out.append(node.text.data);
+            }
         } else if (kind == NODE_CSRF) {
             local token: Value = this.keep(csrfToken(this.requireRequest()));
             out.append("<input type=\"hidden\" name=\"_token\" value=\"");
@@ -2028,7 +2675,7 @@ struct RenderContext {
         } else if (kind == NODE_ERROR) {
             this.renderError(node, out);
         } else if ((kind == NODE_BREAK) || (kind == NODE_CONTINUE)) {
-            if (this.loops.len() == 0) {
+            if ((this.loops.len() == this.loopBase) && ((kind == NODE_CONTINUE) || (this.switches == 0))) {
                 this.fail("@break and @continue must be inside a loop");
             }
             if ((node.expr == nullptr) || truthy(this.evaluate(node.expr))) {
@@ -2039,6 +2686,586 @@ struct RenderContext {
                 }
             }
         }
+    }
+
+    frame renderInclude(this: *RenderContext, node: *Node, out: *StringBuilder) {
+        local included: *Template = nullptr;
+        if (node.special) {
+            included = this.views.find(node.text.data);
+            if (included == nullptr) {
+                return;
+            }
+        } else {
+            included = this.views.load(node.text.data);
+        }
+        if (included.parent.data != nullptr) {
+            this.fail("An included view cannot use @extends");
+        }
+        # Included views share the caller's variables, plus the given data.
+        local bindings: int = this.scope.len();
+        if (node.expr != nullptr) {
+            local values: Array<Value> = Array<Value>.new(4);
+            local valuesOwner: *Array<Value> = &values;
+            defer valuesOwner.destroy();
+            loop (local i: int = 0; i < node.expr.args.len(); i = i + 1) {
+                values.push(this.evaluate(node.expr.args.get(i)));
+            }
+            loop (local j: int = 0; j < values.len(); j = j + 1) {
+                this.scope.push(Binding { name: node.expr.keys.get(j).literal.text, value: values.get(j) });
+            }
+        }
+        this.enterTemplate();
+        local previous: *Template = this.template;
+        this.template = included;
+        this.renderNodes(&included.nodes, out);
+        this.template = previous;
+        this.depth = this.depth - 1;
+        loop (this.scope.len() > bindings) {
+            this.scope.pop();
+        }
+    }
+
+    frame newBag(this: *RenderContext) ret int {
+        this.bags.push(AttributeBag { names: Array<string>.new(4), raw: Array<Value>.new(4), safe: Array<Value>.new(4) });
+        return this.bags.len() - 1;
+    }
+
+    frame bagAdd(this: *RenderContext, index: int, name: string, raw: Value, safe: Value) {
+        local bag: *AttributeBag = this.bags.getRef(index);
+        bag.names.push(name);
+        bag.raw.push(raw);
+        bag.safe.push(safe);
+    }
+
+    frame bagSize(this: *RenderContext, index: int) ret int {
+        return this.bags.getRef(index).names.len();
+    }
+
+    frame bagName(this: *RenderContext, index: int, entry: int) ret string {
+        return this.bags.getRef(index).names.get(entry);
+    }
+
+    # Finds an attribute by name, or by its camelCase form for props.
+    frame bagFind(this: *RenderContext, index: int, name: string, camel: bool) ret int {
+        loop (local i: int = 0; i < this.bagSize(index); i = i + 1) {
+            local candidate: string = this.bagName(index, i);
+            if (strcmp(candidate, name) == 0) {
+                return i;
+            }
+            if (camel) {
+                local converted: String = camelName(candidate);
+                local matches: bool = (converted.data != nullptr) && (strcmp(converted.data, name) == 0);
+                converted.destroy();
+                if (matches) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    # Bound attribute values are escaped for the attribute bag, as Laravel
+    # sanitizes component attributes.
+    frame safeAttribute(this: *RenderContext, raw: Value) ret Value {
+        if ((raw.kind == VALUE_NULL) || (raw.kind == VALUE_BOOL) || (raw.kind == VALUE_REF) || (raw.kind == VALUE_HTML) || (raw.kind == VALUE_BAG)) {
+            return raw;
+        }
+        local out: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &out;
+        defer owner.destroy();
+        this.echo(raw, &out, true);
+        return this.keep(String.new(out.toString()));
+    }
+
+    # Renders key="value" pairs. false and null are omitted and true renders
+    # as the attribute name.
+    frame renderBag(this: *RenderContext, index: int, out: *StringBuilder) {
+        local first: bool = true;
+        loop (local i: int = 0; i < this.bagSize(index); i = i + 1) {
+            local name: string = this.bagName(index, i);
+            local value: Value = this.bags.getRef(index).safe.get(i);
+            if ((value.kind == VALUE_NULL) || ((value.kind == VALUE_BOOL) && (value.number == 0))) {
+                continue;
+            }
+            if (!first) {
+                out.appendChar(' ');
+            }
+            first = false;
+            out.append(name);
+            out.append("=\"");
+            if (value.kind == VALUE_BOOL) {
+                if ((strcmp(name, "x-data") != 0) && (strncmp(name, "wire:", 5) != 0)) {
+                    out.append(name);
+                }
+            } else {
+                local text: Value = this.stringify(value);
+                local trimmed: String = trimmedCopy(text.text);
+                local k: int = 0;
+                loop (trimmed.data[k] != 0) {
+                    if (trimmed.data[k] == '"') {
+                        out.appendChar('\\');
+                    }
+                    out.appendChar(trimmed.data[k]);
+                    k = k + 1;
+                }
+                trimmed.destroy();
+            }
+            out.appendChar('"');
+        }
+    }
+
+    frame componentTemplate(this: *RenderContext, node: *Node) ret *Template {
+        if (node.keyName.data != nullptr) {
+            return this.views.load(node.keyName.data);
+        }
+        # <x-card> uses components/card, then components/card/index, then
+        # components/card/card.
+        local last: int = 0;
+        local i: int = 0;
+        loop (node.text.data[i] != 0) {
+            if (node.text.data[i] == '.') {
+                last = i + 1;
+            }
+            i = i + 1;
+        }
+        loop (local attempt: int = 0; attempt < 3; attempt = attempt + 1) {
+            local name: StringBuilder = StringBuilder.new(48);
+            local nameOwner: *StringBuilder = &name;
+            defer nameOwner.destroy();
+            name.append("components.");
+            name.append(node.text.data);
+            if (attempt == 1) {
+                name.append(".index");
+            } else if (attempt == 2) {
+                name.appendChar('.');
+                name.append(&node.text.data[last]);
+            }
+            local found: *Template = this.views.find(name.toString());
+            if (found != nullptr) {
+                node.keyName = String.new(name.toString());
+                return found;
+            }
+        }
+        this.fail("Unknown Blade component");
+        return nullptr;
+    }
+
+    # Binds @props from the attributes, applying defaults, and returns the
+    # bag of the remaining attributes.
+    frame applyProps(this: *RenderContext, props: *Node, bag: int) ret int {
+        local taken: Array<bool> = Array<bool>.new(4);
+        local takenOwner: *Array<bool> = &taken;
+        defer takenOwner.destroy();
+        loop (local i: int = 0; i < this.bagSize(bag); i = i + 1) {
+            taken.push(false);
+        }
+        local entries: *Expr = props.expr;
+        loop (local j: int = 0; j < entries.args.len(); j = j + 1) {
+            local fallback: *Expr = nullptr;
+            local name: string = nullptr;
+            if (entries.keys.get(j) != nullptr) {
+                name = entries.keys.get(j).literal.text;
+                fallback = entries.args.get(j);
+            } else {
+                name = entries.args.get(j).literal.text;
+            }
+            local found: int = this.bagFind(bag, name, true);
+            if (found >= 0) {
+                taken.set(found, true);
+                this.scope.push(Binding { name: name, value: this.bags.getRef(bag).raw.get(found) });
+            } else if (fallback != nullptr) {
+                local value: Value = this.evaluate(fallback);
+                this.scope.push(Binding { name: name, value: value });
+            }
+        }
+        local rest: int = this.newBag();
+        loop (local k: int = 0; k < taken.len(); k = k + 1) {
+            if (!taken.get(k)) {
+                local source: *AttributeBag = this.bags.getRef(bag);
+                local name: string = source.names.get(k);
+                local raw: Value = source.raw.get(k);
+                local safe: Value = source.safe.get(k);
+                this.bagAdd(rest, name, raw, safe);
+            }
+        }
+        return rest;
+    }
+
+    # Renders an anonymous component from resources/views/components. The
+    # component sees only its attributes, props, slots and $attributes.
+    frame renderComponent(this: *RenderContext, node: *Node, out: *StringBuilder) {
+        local template: *Template = this.componentTemplate(node);
+        if (template.parent.data != nullptr) {
+            this.fail("A component view cannot use @extends");
+        }
+        local bag: int = this.newBag();
+        loop (local i: int = 0; i < node.alternate.len(); i = i + 1) {
+            local attribute: *Node = node.alternate.get(i);
+            this.line = attribute.line;
+            local raw: Value = this.evaluate(attribute.expr);
+            local safe: Value = raw;
+            if (attribute.special) {
+                safe = this.safeAttribute(raw);
+            }
+            this.bagAdd(bag, attribute.text.data, raw, safe);
+        }
+        local slots: Array<Binding> = Array<Binding>.new(4);
+        local slotsOwner: *Array<Binding> = &slots;
+        defer slotsOwner.destroy();
+        local content: StringBuilder = StringBuilder.new(128);
+        local contentOwner: *StringBuilder = &content;
+        defer contentOwner.destroy();
+        loop (local j: int = 0; j < node.children.len(); j = j + 1) {
+            local child: *Node = node.children.get(j);
+            if (child.kind == NODE_SLOT) {
+                local slot: StringBuilder = StringBuilder.new(64);
+                this.renderNodes(&child.children, &slot);
+                local value: Value = this.html(slot.toString());
+                slot.destroy();
+                local slotName: string = this.keepName(child.text.data);
+                if (slotName == nullptr) {
+                    this.fail("Invalid Blade slot name");
+                }
+                slots.push(Binding { name: slotName, value: value });
+            } else {
+                this.renderNode(child, &content);
+            }
+            if (this.jump != 0) {
+                this.fail("@break and @continue cannot leave a component");
+            }
+        }
+        slots.push(Binding { name: "slot", value: this.html(content.toString()) });
+        local savedScope: int = this.scope.len();
+        local savedScopeBase: int = this.scopeBase;
+        local savedLoopBase: int = this.loopBase;
+        local savedSwitches: int = this.switches;
+        local savedRoot: ulong = this.root;
+        local savedRootInfo: *TypeInfo = this.rootInfo;
+        local savedTemplate: *Template = this.template;
+        this.scopeBase = savedScope;
+        this.loopBase = this.loops.len();
+        this.switches = 0;
+        this.root = 0;
+        this.rootInfo = nullptr;
+        this.template = template;
+        local props: *Node = nullptr;
+        loop (local k: int = 0; (k < template.nodes.len()) && (props == nullptr); k = k + 1) {
+            if (template.nodes.get(k).kind == NODE_PROPS) {
+                props = template.nodes.get(k);
+            }
+        }
+        if (props != nullptr) {
+            this.line = props.line;
+            bag = this.applyProps(props, bag);
+        } else {
+            # Without @props every attribute is also a variable.
+            loop (local a: int = 0; a < this.bagSize(bag); a = a + 1) {
+                local variable: string = this.keepName(this.bagName(bag, a));
+                if (variable != nullptr) {
+                    this.scope.push(Binding { name: variable, value: this.bags.getRef(bag).raw.get(a) });
+                }
+            }
+        }
+        this.scope.push(Binding { name: "attributes", value: bagValue(bag) });
+        loop (local b: int = 0; b < slots.len(); b = b + 1) {
+            this.scope.push(slots.get(b));
+        }
+        this.enterTemplate();
+        this.renderNodes(&template.nodes, out);
+        this.depth = this.depth - 1;
+        this.template = savedTemplate;
+        this.root = savedRoot;
+        this.rootInfo = savedRootInfo;
+        this.switches = savedSwitches;
+        this.loopBase = savedLoopBase;
+        this.scopeBase = savedScopeBase;
+        loop (this.scope.len() > savedScope) {
+            this.scope.pop();
+        }
+    }
+
+    frame once(this: *RenderContext, node: *Node) ret bool {
+        local key: ulong = cast<ulong>(node);
+        loop (local i: int = 0; i < this.onces.len(); i = i + 1) {
+            if (this.onces.get(i) == key) {
+                return false;
+            }
+        }
+        this.onces.push(key);
+        return true;
+    }
+
+    frame renderPush(this: *RenderContext, node: *Node) {
+        if (node.chained && !this.once(node)) {
+            return;
+        }
+        local content: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &content;
+        defer owner.destroy();
+        this.renderNodes(&node.children, &content);
+        this.stacks.push(StackEntry { name: node.text.data, content: String.new(content.toString()), prepend: node.special });
+    }
+
+    # Prepended content comes first, latest first, then pushes in order.
+    frame renderStack(this: *RenderContext, name: string, out: *StringBuilder) {
+        local i: int = this.stacks.len() - 1;
+        loop (i >= 0) {
+            local entry: *StackEntry = this.stacks.getRef(i);
+            if (entry.prepend && (strcmp(entry.name, name) == 0)) {
+                out.append(entry.content.data);
+            }
+            i = i - 1;
+        }
+        loop (local j: int = 0; j < this.stacks.len(); j = j + 1) {
+            local pushed: *StackEntry = this.stacks.getRef(j);
+            if (!pushed.prepend && (strcmp(pushed.name, name) == 0)) {
+                out.append(pushed.content.data);
+            }
+        }
+    }
+
+    # Runs from the first case equal (==) to the subject, or @default, and
+    # falls through until @break.
+    frame renderSwitch(this: *RenderContext, node: *Node, out: *StringBuilder) {
+        local subject: Value = this.evaluate(node.expr);
+        local start: int = -1;
+        local fallback: int = -1;
+        loop (local i: int = 0; (i < node.children.len()) && (start < 0); i = i + 1) {
+            local branch: *Node = node.children.get(i);
+            this.line = branch.line;
+            if (branch.special) {
+                if (fallback < 0) {
+                    fallback = i;
+                }
+            } else if (this.equal(subject, this.evaluate(branch.expr), false)) {
+                start = i;
+            }
+        }
+        if (start < 0) {
+            start = fallback;
+        }
+        if (start < 0) {
+            return;
+        }
+        this.switches = this.switches + 1;
+        loop (local j: int = start; (j < node.children.len()) && (this.jump == 0); j = j + 1) {
+            this.renderNodes(&node.children.get(j).children, out);
+        }
+        this.switches = this.switches - 1;
+        if (this.jump == 1) {
+            this.jump = 0;
+        }
+    }
+
+    # Arr::toCssClasses and Arr::toCssStyles: positional entries are kept and
+    # keyed entries are kept when their value is truthy.
+    frame cssList(this: *RenderContext, list: *Expr, style: bool, out: *StringBuilder) {
+        loop (local i: int = 0; i < list.args.len(); i = i + 1) {
+            local key: *Expr = list.keys.get(i);
+            local item: Value = nullValue();
+            if (key == nullptr) {
+                item = this.stringify(this.evaluate(list.args.get(i)));
+            } else if (truthy(this.evaluate(list.args.get(i)))) {
+                item = this.stringify(this.evaluate(key));
+            }
+            if ((item.kind != VALUE_STRING) || (item.text[0] == 0)) {
+                continue;
+            }
+            if (out.len() > 0) {
+                out.appendChar(' ');
+            }
+            out.append(item.text);
+            if (style && (item.text[strlen(item.text) - 1] != ';')) {
+                out.appendChar(';');
+            }
+        }
+    }
+
+    frame renderClass(this: *RenderContext, node: *Node, out: *StringBuilder) {
+        local list: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &list;
+        defer owner.destroy();
+        this.cssList(node.expr, node.special, &list);
+        if (node.special) {
+            out.append("style=\"");
+        } else {
+            out.append("class=\"");
+        }
+        this.escaped(list.toString(), out);
+        out.appendChar('"');
+    }
+
+    frame stringArgument(this: *RenderContext, expr: *Expr, message: string) ret string {
+        local value: Value = this.evaluate(expr);
+        if (value.kind != VALUE_STRING) {
+            this.fail(message);
+        }
+        return value.text;
+    }
+
+    # Joins a default class or style with the attribute's value.
+    frame appendAttribute(this: *RenderContext, key: string, defaults: Value, current: Value) ret Value {
+        local first: Value = this.stringify(defaults);
+        local second: Value = this.stringify(current);
+        local out: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &out;
+        defer owner.destroy();
+        if ((first.kind == VALUE_STRING) && (first.text[0] != 0)) {
+            out.append(first.text);
+        }
+        if ((second.kind == VALUE_STRING) && (second.text[0] != 0) && ((first.kind != VALUE_STRING) || (strcmp(first.text, second.text) != 0))) {
+            if (out.len() > 0) {
+                out.appendChar(' ');
+            }
+            out.append(second.text);
+            if ((strcmp(key, "style") == 0) && (second.text[strlen(second.text) - 1] != ';')) {
+                out.appendChar(';');
+            }
+        }
+        return this.keep(String.new(out.toString()));
+    }
+
+    # $attributes->merge(): defaults first, class and style appended, other
+    # attributes override their defaults.
+    frame mergeBag(this: *RenderContext, bag: int, keys: *Array<string>, values: *Array<Value>) ret int {
+        local result: int = this.newBag();
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            local key: string = keys.get(i);
+            local value: Value = values.get(i);
+            local found: int = this.bagFind(bag, key, false);
+            if (found >= 0) {
+                local current: Value = this.bags.getRef(bag).safe.get(found);
+                if ((strcmp(key, "class") == 0) || (strcmp(key, "style") == 0)) {
+                    value = this.appendAttribute(key, value, current);
+                } else {
+                    value = current;
+                }
+            }
+            this.bagAdd(result, key, value, value);
+        }
+        loop (local k: int = 0; k < this.bagSize(bag); k = k + 1) {
+            local name: string = this.bagName(bag, k);
+            local listed: bool = false;
+            loop (local j: int = 0; j < keys.len(); j = j + 1) {
+                if (strcmp(keys.get(j), name) == 0) {
+                    listed = true;
+                }
+            }
+            if (!listed) {
+                local raw: Value = this.bags.getRef(bag).raw.get(k);
+                local safe: Value = this.bags.getRef(bag).safe.get(k);
+                this.bagAdd(result, name, raw, safe);
+            }
+        }
+        return result;
+    }
+
+    frame bagMethod(this: *RenderContext, bag: int, expr: *Expr) ret Value {
+        local name: string = expr.name.data;
+        if ((strcmp(name, "get") == 0) || (strcmp(name, "has") == 0)) {
+            this.argumentCount(expr, 1, 2);
+            local key: string = this.stringArgument(expr.args.get(0), "Attribute names must be strings");
+            local found: int = this.bagFind(bag, key, false);
+            if (strcmp(name, "has") == 0) {
+                return boolValue(found >= 0);
+            }
+            if (found >= 0) {
+                return this.bags.getRef(bag).safe.get(found);
+            }
+            if (expr.args.len() == 2) {
+                return this.evaluate(expr.args.get(1));
+            }
+            return nullValue();
+        }
+        if ((strcmp(name, "only") == 0) || (strcmp(name, "except") == 0)) {
+            this.argumentCount(expr, 1, 1);
+            local names: Array<string> = Array<string>.new(4);
+            local namesOwner: *Array<string> = &names;
+            defer namesOwner.destroy();
+            local list: *Expr = expr.args.get(0);
+            if (list.kind == EXPR_ARRAY) {
+                loop (local i: int = 0; i < list.args.len(); i = i + 1) {
+                    names.push(this.stringArgument(list.args.get(i), "Attribute names must be strings"));
+                }
+            } else {
+                names.push(this.stringArgument(list, "Attribute names must be strings"));
+            }
+            local only: bool = strcmp(name, "only") == 0;
+            local result: int = this.newBag();
+            loop (local k: int = 0; k < this.bagSize(bag); k = k + 1) {
+                local listed: bool = false;
+                loop (local j: int = 0; j < names.len(); j = j + 1) {
+                    if (strcmp(names.get(j), this.bagName(bag, k)) == 0) {
+                        listed = true;
+                    }
+                }
+                if (listed == only) {
+                    local entryName: string = this.bagName(bag, k);
+                    local raw: Value = this.bags.getRef(bag).raw.get(k);
+                    local safe: Value = this.bags.getRef(bag).safe.get(k);
+                    this.bagAdd(result, entryName, raw, safe);
+                }
+            }
+            return bagValue(result);
+        }
+        if ((strcmp(name, "merge") == 0) || (strcmp(name, "class") == 0)) {
+            this.argumentCount(expr, 1, 1);
+            local defaults: *Expr = expr.args.get(0);
+            if (defaults.kind != EXPR_ARRAY) {
+                this.fail("Attribute merge() and class() expect an array");
+            }
+            local keys: Array<string> = Array<string>.new(4);
+            local keysOwner: *Array<string> = &keys;
+            defer keysOwner.destroy();
+            local values: Array<Value> = Array<Value>.new(4);
+            local valuesOwner: *Array<Value> = &values;
+            defer valuesOwner.destroy();
+            if (strcmp(name, "class") == 0) {
+                local classes: StringBuilder = StringBuilder.new(32);
+                local classesOwner: *StringBuilder = &classes;
+                defer classesOwner.destroy();
+                this.cssList(defaults, false, &classes);
+                keys.push("class");
+                values.push(this.safeAttribute(this.keep(String.new(classes.toString()))));
+            } else {
+                loop (local i: int = 0; i < defaults.args.len(); i = i + 1) {
+                    if (defaults.keys.get(i) == nullptr) {
+                        this.fail("Attribute merge() expects name => value pairs");
+                    }
+                    keys.push(this.stringArgument(defaults.keys.get(i), "Attribute names must be strings"));
+                    values.push(this.safeAttribute(this.evaluate(defaults.args.get(i))));
+                }
+            }
+            return bagValue(this.mergeBag(bag, &keys, &values));
+        }
+        this.fail("Unknown attribute bag method");
+        return nullValue();
+    }
+
+    frame method(this: *RenderContext, expr: *Expr) ret Value {
+        local target: Value = this.evaluate(expr.left);
+        local name: string = expr.name.data;
+        if (target.kind == VALUE_NULL) {
+            return nullValue();
+        }
+        if (target.kind == VALUE_BAG) {
+            return this.bagMethod(cast<int>(target.number), expr);
+        }
+        if (target.kind == VALUE_HTML) {
+            this.argumentCount(expr, 0, 0);
+            if ((strcmp(name, "isEmpty") == 0) || (strcmp(name, "isNotEmpty") == 0) || (strcmp(name, "hasActualContent") == 0)) {
+                local empty: bool = target.text[0] == 0;
+                if (strcmp(name, "isEmpty") == 0) {
+                    return boolValue(empty);
+                }
+                return boolValue(!empty);
+            }
+            if (strcmp(name, "toHtml") == 0) {
+                return target;
+            }
+        }
+        this.fail("Unknown view method");
+        return nullValue();
     }
 
     frame renderLoop(this: *RenderContext, node: *Node, out: *StringBuilder) {
@@ -2345,6 +3572,16 @@ struct Views {
     }
 
     frame load(this: *Views, name: string) ret *Template {
+        local template: *Template = this.find(name);
+        if (template == nullptr) {
+            this.record(nullptr, 0, "View not found");
+            throw "View not found";
+        }
+        return template;
+    }
+
+    # Like load, but returns nullptr when the view file does not exist.
+    frame find(this: *Views, name: string) ret *Template {
         try {
             checkViewName(name);
         } catch (message: string) {
@@ -2363,8 +3600,7 @@ struct Views {
         local source: string = nullptr;
         local length: int = 0;
         if (__bpl_read_file(path.data, &source, &length) != 0) {
-            this.record(nullptr, 0, "View not found");
-            throw "View not found";
+            return nullptr;
         }
         local template: *Template = cast<*Template>(malloc(sizeof<Template>()));
         if (template == nullptr) {
@@ -2431,7 +3667,7 @@ struct Views {
 
     frame renderAny(this: *Views, request: *Request, name: string, data: ulong, info: *TypeInfo) ret String {
         local template: *Template = this.load(name);
-        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0 };
+        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2) };
         local contextOwner: *RenderContext = &context;
         defer contextOwner.destroy();
         local out: StringBuilder = StringBuilder.new(1024);

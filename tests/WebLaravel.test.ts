@@ -904,7 +904,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       const homePage = await home.text();
       expect(homePage).toContain("<title>Home · BPL Notes</title>");
       expect(homePage).toContain(
-        '<li><a href="/api/notes/1">First note — with quotes &quot;and emoji 😀&quot;</a></li>',
+        '<li class="latest"><a href="/api/notes/1">First note — with quotes &quot;and emoji 😀&quot;</a></li>',
       );
       const wrongVerb = await request(`${origin}/api/notes/1`, {
         method: "POST",
