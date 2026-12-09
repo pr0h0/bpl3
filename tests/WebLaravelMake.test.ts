@@ -1,0 +1,221 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const sqlitePath =
+  spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  }).stdout?.trim() ?? "";
+
+// Exercises every generated file: the model queries SQLite, the controller
+// actions bind as route handlers, the middleware is a Middleware value and
+// the request plugs into FormRequest.
+const probe = String.raw`
+import [Category], [Categories], decodeCategory, releaseCategory from "./app/models/category.bpl";
+import [PostController] from "./app/http/controllers/post_controller.bpl";
+import [ApiPhotoController] from "./app/http/controllers/api_photo_controller.bpl";
+import [StorePostRequest], validateStorePostRequest, decodeStorePostRequest from "./app/http/requests/store_post_request.bpl";
+import ensureTokenIsValid from "./app/http/middleware/ensure_token_is_valid.bpl";
+import [Middleware], [RouteHandler], [FormRequest], [Request], [Response], allowAnyone from "bpl-laravel";
+import [SQLite], [Statement] from "bpl-sqlite";
+import [ModelQuery] from "bpl-laravel/sqlite";
+import printf from "std/c.bpl";
+
+frame accept(_input: *StorePostRequest, _req: *Request, _res: *Response) {
+}
+
+frame main() ret int {
+    local db: SQLite = SQLite.open(":memory:");
+    db.exec("CREATE TABLE categories (id INTEGER PRIMARY KEY)");
+    db.exec("INSERT INTO categories DEFAULT VALUES");
+    local repo: Categories = Categories { database: &db };
+    local query: ModelQuery<Category> = repo.query();
+    printf("categories=%d\n", cast<int>(query.count()));
+    query.destroy();
+    local posts: PostController = PostController { status: 200 };
+    local _web: RouteHandler[7] = [posts.index, posts.create, posts.store, posts.show, posts.edit, posts.update, posts.destroy];
+    local photos: ApiPhotoController = ApiPhotoController { status: 200 };
+    local _api: RouteHandler[5] = [photos.index, photos.store, photos.show, photos.update, photos.destroy];
+    local _middleware: Middleware = ensureTokenIsValid;
+    local form: FormRequest<StorePostRequest> = FormRequest<StorePostRequest>.new(4096, allowAnyone, validateStorePostRequest, accept);
+    form.acceptForm(decodeStorePostRequest);
+    local _decode: Func<Category>(*Statement) = decodeCategory;
+    local _release: Func<void>(*Category) = releaseCategory;
+    db.close();
+    return 0;
+}
+`;
+
+test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
+  "Laravel make:* generators write files that build, format and migrate",
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "bpl-laravel-make-"));
+    const app = join(dir, "app");
+    try {
+      const create = spawnSync(
+        "bun",
+        [resolve("scripts/create_laravel_app.ts"), app],
+        { encoding: "utf8", timeout: 90_000 },
+      );
+      expect(create.status, create.stdout + create.stderr).toBe(0);
+      const build = () => {
+        const result = spawnSync(
+          "bun",
+          [
+            resolve("index.ts"),
+            "build",
+            "--project",
+            "--clang-flag=-l:libsqlite3.so.0",
+            "-o",
+            "notes",
+          ],
+          { cwd: app, encoding: "utf8", timeout: 90_000 },
+        );
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+      };
+      build();
+      const env = { ...process.env, DB_DATABASE: join(dir, "db.sqlite") };
+      const run = (...args: string[]) =>
+        spawnSync(join(app, "notes"), args, {
+          cwd: app,
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+      const ok = (...args: string[]) => {
+        const result = run(...args);
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        return result.stdout;
+      };
+
+      expect(ok("--help")).toContain("make:migration");
+      const registry = join(app, "database", "migrations.bpl");
+      const starterRegistry = readFileSync(registry, "utf8");
+
+      const model = ok("make:model", "Category", "-m");
+      expect(model).toContain(
+        "Model [app/models/category.bpl] created successfully.",
+      );
+      expect(model).toMatch(
+        /Migration \[database\/migrations\/\d{4}_\d{2}_\d{2}_\d{6}_create_categories_table\.bpl\] created successfully\./,
+      );
+      expect(ok("make:controller", "PostController", "--resource")).toContain(
+        "Controller [app/http/controllers/post_controller.bpl] created successfully.",
+      );
+      ok("make:controller", "ApiPhotoController", "--api");
+      ok("make:request", "StorePostRequest");
+      expect(ok("make:middleware", "EnsureTokenIsValid")).toContain(
+        "app/http/middleware/ensure_token_is_valid.bpl",
+      );
+      expect(ok("make:view", "posts.index")).toContain(
+        "View [resources/views/posts/index.blade.html] created successfully.",
+      );
+      ok("make:migration", "add_flag_to_notes_table");
+
+      // Existing files and repeated migration names are refused.
+      const again = run("make:controller", "PostController");
+      expect(again.status).toBe(1);
+      expect(again.stdout).toContain("already exists.");
+      const repeated = run("make:migration", "add_flag_to_notes_table");
+      expect(repeated.status).toBe(1);
+      expect(repeated.stdout).toContain(
+        "A add_flag_to_notes_table migration already exists.",
+      );
+      for (const bad of [
+        ["make:model", "category"],
+        ["make:migration", "Bad"],
+        ["make:migration", "trailing_"],
+        ["make:view", "../escape"],
+        ["make:controller", "X", "--other"],
+      ]) {
+        const result = run(...bad);
+        expect(result.status, bad.join(" ")).toBe(2);
+        expect(result.stdout).toContain("Usage: ");
+      }
+
+      const migrations = readdirSync(join(app, "database", "migrations"));
+      const created = migrations.find((name) =>
+        name.endsWith("_create_categories_table.bpl"),
+      )!;
+      expect(
+        readFileSync(join(app, "database", "migrations", created), "utf8"),
+      ).toContain('schema.create("categories", columns);');
+      const changed = migrations.find((name) =>
+        name.endsWith("_add_flag_to_notes_table.bpl"),
+      )!;
+      expect(
+        readFileSync(join(app, "database", "migrations", changed), "utf8"),
+      ).toContain('schema.table("notes", change);');
+
+      // The registry keeps the starter entry and adds the new files in
+      // file-name order.
+      const regenerated = readFileSync(registry, "utf8");
+      expect(
+        regenerated.startsWith(
+          starterRegistry.split("\n").slice(0, 4).join("\n"),
+        ),
+      ).toBe(true);
+      const order = [...regenerated.matchAll(/migrator\.add\("([^"]+)"/g)].map(
+        (match) => match[1],
+      );
+      expect(order).toEqual(migrations.map((name) => name.slice(0, -4)).sort());
+      expect(
+        existsSync(
+          join(app, "resources", "views", "posts", "index.blade.html"),
+        ),
+      ).toBe(true);
+
+      // Generated BPL is already in formatter style.
+      const generated = [
+        registry,
+        join(app, "database", "migrations", created),
+        join(app, "database", "migrations", changed),
+        join(app, "app", "models", "category.bpl"),
+        join(app, "app", "http", "controllers", "post_controller.bpl"),
+        join(app, "app", "http", "controllers", "api_photo_controller.bpl"),
+        join(app, "app", "http", "requests", "store_post_request.bpl"),
+        join(app, "app", "http", "middleware", "ensure_token_is_valid.bpl"),
+      ];
+      const format = spawnSync(
+        "bun",
+        [resolve("index.ts"), "format", "--check", ...generated],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+      expect(format.status, format.stdout + format.stderr).toBe(0);
+
+      // The regenerated registry builds and runs every migration.
+      build();
+      const migrated = ok("migrate");
+      expect(migrated).toContain(created.slice(0, -4));
+      expect(migrated).toContain(changed.slice(0, -4));
+      expect(ok("migrate:status")).toContain(created.slice(0, -4));
+
+      writeFileSync(join(app, "probe.bpl"), probe);
+      const probeBuild = spawnSync(
+        "bun",
+        [resolve("index.ts"), "probe.bpl", "--clang-flag=-l:libsqlite3.so.0"],
+        { cwd: app, encoding: "utf8", timeout: 90_000 },
+      );
+      expect(probeBuild.status, probeBuild.stdout + probeBuild.stderr).toBe(0);
+      const probeRun = spawnSync(join(app, "probe"), [], {
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(probeRun.status, probeRun.stderr).toBe(0);
+      expect(probeRun.stdout).toBe("categories=1\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  300_000,
+);

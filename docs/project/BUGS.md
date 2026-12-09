@@ -132,6 +132,26 @@ Responses now use the RFC 9110 phrase for common codes (`200 OK`,
 `tests/WebPackages.test.ts` and `tests/WebCompression.test.ts` assert the
 new 304 and 406 status lines.
 
+### BUG-838: A namespaced function used as a value loaded an undefined global
+
+**Status**: Fixed
+
+With `import * as m from "./handlers.bpl";`, a direct call `m.up(1)` worked,
+but passing `m.up` as an argument or storing it in a `Func` or `Lambda` made
+the backend emit `load void (i32)*, void (i32)** @up`. Clang rejected the IR
+with "use of undefined value '@down'", since functions are emitted under
+their mangled names (`@up_i32`) and no such global exists. It surfaced when
+the generated Laravel migration registry passed `migration1.up` and
+`migration1.down` to `Migrator.add`.
+
+The checker recorded a declaration for namespaced variables only, so the
+backend fell back to the member's bare name. It now records the function or
+extern declaration on the member expression, and the backend lowers such a
+member to the function's mangled symbol, as it does for an imported function
+identifier. A local with the same name as the member does not shadow it.
+`tests/NamespaceFunctionValues.test.ts` covers calls, `Func` and `Lambda`
+arguments, stored values, and a shadowing local.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

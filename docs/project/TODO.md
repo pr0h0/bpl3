@@ -210,6 +210,11 @@ describes shipped APIs.
       requiring table rebuilds, and Eloquent-style models remain open.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.
+      `make:migration`, `make:model` (`-m`), `make:controller`
+      (`--resource`, `--api`), `make:request`, `make:middleware`, and
+      `make:view` generate starter-layout files that build unchanged;
+      `make:migration` regenerates the ordered migration registry. Other
+      generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows.
 

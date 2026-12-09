@@ -365,7 +365,10 @@ frames that take a `*Schema`:
 ```bpl
 import [Schema], [Blueprint] from "bpl-laravel/database";
 
-frame postsTable(table: *Blueprint) {
+export up;
+export down;
+
+frame columns(table: *Blueprint) {
     table.id();
     table.foreignId("user_id").constrained("users").cascadeOnDelete();
     table.string("title", 120).index();
@@ -374,12 +377,12 @@ frame postsTable(table: *Blueprint) {
     table.timestamps();
 }
 
-frame createPostsTable(schema: *Schema) {
-    schema.create("posts", postsTable);
+frame up(schema: *Schema) {
+    schema.create("posts", columns);
 }
 
-frame dropPostsTable(schema: *Schema) {
-    schema.drop("posts");
+frame down(schema: *Schema) {
+    schema.dropIfExists("posts");
 }
 ```
 
@@ -432,7 +435,8 @@ Unlike Laravel PHP, the migrator refuses to run or roll back when the
 `Console` through `commands.register(&console)`. `connect` opens the
 application database for each command, and `define` registers the migrations
 on a new `Migrator`. Keep the commands value alive while the console runs.
-The Notes starter registers its migrations in `database/migrations.bpl`.
+The Notes starter registers its migrations in `database/migrations.bpl`,
+which `make:migration` regenerates.
 
 ## Views and Blade templates
 
@@ -546,6 +550,43 @@ captured handler state for its lifetime.
 The Notes starter declares its commands in `routes/console.bpl`. Run
 `./notes --help` to see them.
 
+## Generators
+
+`MakeCommands.new(basePath)` adds Artisan's `make:*` generators to a
+`Console` through `generators.register(&console)`. The paths follow the Notes
+starter layout under `basePath`:
+
+| Command                                              | Writes                                                                 |
+| ---------------------------------------------------- | ---------------------------------------------------------------------- |
+| `make:migration add_votes_to_users_table`            | `database/migrations/<YYYY_MM_DD_HHMMSS>_add_votes_to_users_table.bpl` |
+| `make:model Post [-m]`                               | `app/models/post.bpl`, plus a `create_posts_table` migration with `-m` |
+| `make:controller PostController [--resource\|--api]` | `app/http/controllers/post_controller.bpl`                             |
+| `make:request StorePostRequest`                      | `app/http/requests/store_post_request.bpl`                             |
+| `make:middleware EnsureTokenIsValid`                 | `app/http/middleware/ensure_token_is_valid.bpl`                        |
+| `make:view posts.index`                              | `resources/views/posts/index.blade.html`                               |
+
+Class names are StudlyCase and file names are their snake_case form.
+Migration names are snake_case. As in Laravel, `create_<table>_table` gets a
+`schema.create` stub and `..._to_<table>_table`, `..._from_<table>_table`
+and `..._in_<table>_table` get `schema.table` stubs. Migration timestamps use
+UTC. A model gets a struct with an `id`, a decoder and release frame for
+`ModelQuery`, and a repository named after its table (`Posts`) whose `query()`
+targets the regular English plural of the model name. `--resource` adds the
+seven browser actions and `--api` the five API actions. Each action is a
+bound frame taking `(*Request, *Response)`, ready for a route file. A request
+gets a struct, a validation frame, and a form decoder for `FormRequest`.
+
+Generators never overwrite a file. They exit with 1 when the file, or a
+migration with the same name, already exists, and with 2 and a usage line
+when an argument is invalid.
+
+BPL cannot discover modules at run time, so `make:migration` also rewrites
+`database/migrations.bpl`. That file imports every migration in
+`database/migrations/` under a namespace, ordered by file name, and registers
+its exported `up` and `down` frames. Rebuild the application to pick up new
+migrations. Do not edit the registry by hand; rename or delete a migration
+file and run `make:migration` again to rewrite it.
+
 ## Design sources and scope
 
 The provider ordering and directory layout come from Laravel PHP. First-party
@@ -561,6 +602,5 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes Blade components, model relationships, implicit model binding, browser form handling,
-sessions and authentication integration, queues, and broader
-Artisan command support.
+includes Blade components, model relationships, queues, events, cache, mail,
+and the remaining Artisan generators.

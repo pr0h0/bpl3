@@ -37,3 +37,6 @@ export [Form];
 
 import [Environment] from "./src/environment.bpl";
 export [Environment];
+
+import [MakeCommands] from "./src/make.bpl";
+export [MakeCommands];

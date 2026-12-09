@@ -962,7 +962,9 @@ export { variable };
   accesses only exported symbols. An exported enum is used through the
   namespace in values, patterns and `switch` case labels:
   `ns.Shape.Circle { radius: 1 }`, `ns.Shade.Dark(n) => ...`,
-  `case ns.Shade.Light:`.
+  `case ns.Shade.Light:`. An exported function named without a call,
+  `ns.handler`, is a function value usable as a `Func` or `Lambda`, as an
+  imported function identifier is.
 - **[R-MOD-6]** `import "path";` loads the module and binds all of its
   exported symbols.
 - **[R-MOD-7]** A relative path such as `"./utils.bpl"` resolves against the

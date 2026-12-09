@@ -824,6 +824,25 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       return this.generateBoundMethod(expr, boundDeclaration);
     }
 
+    // A namespaced function used as a value is its symbol, like an imported
+    // function identifier; a same-named local must not shadow it (BUG-838).
+    const moduleDeclaration = expr.resolvedDeclaration;
+    if (
+      (expr.object.resolvedType as { kind: string } | undefined)?.kind ===
+        "ModuleType" &&
+      expr.resolvedType?.kind === "FunctionType" &&
+      (moduleDeclaration?.kind === "FunctionDecl" ||
+        moduleDeclaration?.kind === "Extern")
+    ) {
+      if (moduleDeclaration.kind === "Extern") {
+        return `@${this.getCAbiExternWrapper(moduleDeclaration) ?? moduleDeclaration.name}`;
+      }
+      return `@${this.getMangledName(
+        moduleDeclaration.name,
+        expr.resolvedType as AST.FunctionTypeNode,
+      )}`;
+    }
+
     // Handle tuple element access (e.g., tuple.0, tuple.1)
     if (expr.object.resolvedType?.kind === "TupleType") {
       const tupleIndex = Number.parseInt(expr.property, 10);

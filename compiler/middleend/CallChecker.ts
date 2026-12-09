@@ -902,6 +902,16 @@ export function checkMember(
       );
     }
 
+    if (
+      symbol.kind === "Function" &&
+      (symbol.declaration?.kind === "FunctionDecl" ||
+        symbol.declaration?.kind === "Extern")
+    ) {
+      // A namespaced function used as a value needs its declaration to
+      // produce the mangled symbol (BUG-838).
+      expr.resolvedDeclaration = symbol.declaration;
+    }
+
     if (symbol.kind === "Variable") {
       expr.resolvedDeclaration = symbol.declaration as AST.VariableDecl;
       if (symbol.isConst && symbol.type?.kind === "BasicType") {

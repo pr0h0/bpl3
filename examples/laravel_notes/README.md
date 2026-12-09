@@ -33,6 +33,16 @@ environment take precedence. The scaffolder creates `.env` from
 and `migrate:fresh` to drop every table and migrate again. Run
 `./notes --help` for the complete list.
 
+Generate application files with the `make:*` commands, then rebuild:
+
+```sh
+./notes make:model Post -m
+./notes make:controller PostController --resource
+./notes make:view posts.index
+bpl build --project --clang-flag=-l:libsqlite3.so.0 -o notes
+./notes migrate
+```
+
 ```sh
 curl -i http://127.0.0.1:8080/
 curl -i -H 'Content-Type: application/json' \
@@ -63,4 +73,5 @@ from the `notes.show` route. A title is required and must fit in 120 bytes.
 - `app/http/requests/store_note.bpl` defines the typed input and validation rules for note creation.
 - `app/models/note.bpl` uses the typed query builder for reads and writes.
 - `database/migrations/` defines reversible schema changes with the schema
-  builder, and `database/migrations.bpl` registers them in order.
+  builder. Each file exports `up` and `down`. `make:migration` regenerates
+  `database/migrations.bpl`, which registers them in file-name order.

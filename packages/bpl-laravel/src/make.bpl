@@ -1,0 +1,749 @@
+import [Console] from "./console.bpl";
+import [FS] from "std/fs.bpl";
+import [DateTime] from "std/date.bpl";
+import [Array] from "std/array.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import printf, strcmp, strlen, strncmp from "std/c.bpl";
+
+export [MakeCommands];
+
+frame isUpper(ch: char) ret bool {
+    return (ch >= 'A') && (ch <= 'Z');
+}
+
+frame isLower(ch: char) ret bool {
+    return (ch >= 'a') && (ch <= 'z');
+}
+
+frame isDigitChar(ch: char) ret bool {
+    return (ch >= '0') && (ch <= '9');
+}
+
+# StudlyCase class names such as PostController.
+frame validStudly(name: string) ret bool {
+    if ((name == nullptr) || !isUpper(name[0]) || (strlen(name) > 64)) {
+        return false;
+    }
+    local i: int = 1;
+    loop (name[i] != 0) {
+        if (!isUpper(name[i]) && !isLower(name[i]) && !isDigitChar(name[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+# snake_case names such as create_posts_table.
+frame validSnake(name: string) ret bool {
+    if ((name == nullptr) || !isLower(name[0]) || (strlen(name) > 100)) {
+        return false;
+    }
+    local i: int = 1;
+    loop (name[i] != 0) {
+        if (!isLower(name[i]) && !isDigitChar(name[i]) && (name[i] != '_')) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return name[i - 1] != '_';
+}
+
+frame validViewName(name: string) ret bool {
+    if ((name == nullptr) || !isLower(name[0]) || (strlen(name) > 100)) {
+        return false;
+    }
+    local i: int = 0;
+    loop (name[i] != 0) {
+        local ch: char = name[i];
+        if (ch == '.') {
+            if ((name[i + 1] == '.') || (name[i + 1] == 0)) {
+                return false;
+            }
+        } else if (!isLower(ch) && !isDigitChar(ch) && (ch != '_') && (ch != '-')) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+# PostController -> post_controller
+frame appendSnake(out: *StringBuilder, studly: string) {
+    local i: int = 0;
+    loop (studly[i] != 0) {
+        local ch: char = studly[i];
+        if (isUpper(ch)) {
+            if ((i > 0) && (isLower(studly[i - 1]) || isDigitChar(studly[i - 1]) || isLower(studly[i + 1]))) {
+                out.appendChar('_');
+            }
+            out.appendChar(cast<char>(ch + 32));
+        } else {
+            out.appendChar(ch);
+        }
+        i = i + 1;
+    }
+}
+
+# PostController -> postController
+frame appendCamel(out: *StringBuilder, studly: string) {
+    out.appendChar(cast<char>(studly[0] + 32));
+    out.append(&studly[1]);
+}
+
+# English plural of a lower-case word, following the common Laravel cases.
+frame appendPlural(out: *StringBuilder, word: string) {
+    local length: int = cast<int>(strlen(word));
+    local last: char = word[length - 1];
+    local previous: char = cast<char>(0);
+    if (length > 1) {
+        previous = word[length - 2];
+    }
+    local vowel: bool = (previous == 'a') || (previous == 'e') || (previous == 'i') || (previous == 'o') || (previous == 'u');
+    if ((last == 'y') && !vowel && (length > 1)) {
+        loop (local i: int = 0; i < (length - 1); i = i + 1) {
+            out.appendChar(word[i]);
+        }
+        out.append("ies");
+        return;
+    }
+    out.append(word);
+    if ((last == 's') || (last == 'x') || (last == 'z') || (((last == 'h') && ((previous == 'c') || (previous == 's'))))) {
+        out.append("es");
+    } else {
+        out.appendChar('s');
+    }
+}
+
+frame startsWith(text: string, prefix: string) ret bool {
+    return strncmp(text, prefix, strlen(prefix)) == 0;
+}
+
+frame endsWith(text: string, suffix: string) ret bool {
+    local length: long = strlen(text);
+    local suffixLength: long = strlen(suffix);
+    return (length >= suffixLength) && (strcmp(&text[length - suffixLength], suffix) == 0);
+}
+
+# The table a migration name refers to: create_posts_table -> posts,
+# add_votes_to_users_table -> users. Returns false when no table is implied.
+frame migrationTable(name: string, out: *StringBuilder, creating: *bool) ret bool {
+    if (!endsWith(name, "_table")) {
+        return false;
+    }
+    local end: int = cast<int>(strlen(name)) - 6;
+    local start: int = -1;
+    if (startsWith(name, "create_")) {
+        start = 7;
+        creating[0] = true;
+    } else {
+        local i: int = end - 4;
+        loop (i > 0) {
+            if ((strncmp(&name[i], "_to_", 4) == 0) || (strncmp(&name[i], "_in_", 4) == 0)) {
+                start = i + 4;
+                break;
+            }
+            i = i - 1;
+        }
+        local fromStart: int = end - 6;
+        loop ((start < 0) && (fromStart > 0)) {
+            if (strncmp(&name[fromStart], "_from_", 6) == 0) {
+                start = fromStart + 6;
+            }
+            fromStart = fromStart - 1;
+        }
+        creating[0] = false;
+    }
+    if ((start < 0) || (start >= end)) {
+        return false;
+    }
+    loop (local j: int = start; j < end; j = j + 1) {
+        out.appendChar(name[j]);
+    }
+    return true;
+}
+
+frame line(out: *StringBuilder, text: string) {
+    out.append(text);
+    out.appendChar('\n');
+}
+
+# Artisan `make:*` generators for a Laravel-style BPL project rooted at
+# `base`. Generated files follow the Notes starter layout. Existing files
+# are never overwritten. The console borrows this value.
+struct MakeCommands {
+    base: string,
+
+    frame new(base: string) ret MakeCommands {
+        if ((base == nullptr) || (base[0] == 0)) {
+            throw "Missing project directory";
+        }
+        return MakeCommands { base: base };
+    }
+
+    frame register(this: *MakeCommands, console: *Console) {
+        console.register("make:migration", "Create a migration file <name>", this.makeMigration);
+        console.register("make:model", "Create a model <Name> [-m]", this.makeModel);
+        console.register("make:controller", "Create a controller <Name> [--resource|--api]", this.makeController);
+        console.register("make:request", "Create a form request <Name>", this.makeRequest);
+        console.register("make:middleware", "Create a middleware <Name>", this.makeMiddleware);
+        console.register("make:view", "Create a Blade view <name.path>", this.makeView);
+    }
+
+    frame path(this: *MakeCommands, out: *StringBuilder, directory: string) {
+        out.append(this.base);
+        out.appendChar('/');
+        out.append(directory);
+    }
+
+    # Writes a new file, creating parent directories. Returns false and
+    # prints a message when the file already exists or cannot be written.
+    frame create(this: *MakeCommands, directory: string, file: *StringBuilder, contents: *StringBuilder, kind: string) ret bool {
+        local folder: StringBuilder = StringBuilder.new(64);
+        local folderOwner: *StringBuilder = &folder;
+        defer folderOwner.destroy();
+        this.path(&folder, directory);
+        local target: StringBuilder = StringBuilder.new(96);
+        local targetOwner: *StringBuilder = &target;
+        defer targetOwner.destroy();
+        target.append(folder.toString());
+        target.appendChar('/');
+        target.append(file.toString());
+        if (FS.exists(target.toString())) {
+            printf("%s [%s/%s] already exists.\n", kind, directory, file.toString());
+            return false;
+        }
+        # The parent of a nested view may be deeper than `directory`.
+        local parent: StringBuilder = StringBuilder.new(96);
+        local parentOwner: *StringBuilder = &parent;
+        defer parentOwner.destroy();
+        local text: string = target.toString();
+        local slash: int = -1;
+        local i: int = 0;
+        loop (text[i] != 0) {
+            if (text[i] == '/') {
+                slash = i;
+            }
+            i = i + 1;
+        }
+        loop (local j: int = 0; j < slash; j = j + 1) {
+            parent.appendChar(text[j]);
+        }
+        if (!FS.mkdirp(parent.toString()) || !FS.writeFile(text, contents.toString())) {
+            printf("Cannot write %s\n", text);
+            return false;
+        }
+        printf("%s [%s/%s] created successfully.\n", kind, directory, file.toString());
+        return true;
+    }
+
+    frame usage(this: *MakeCommands, text: string) ret int {
+        printf("Usage: %s\n", text);
+        return 2;
+    }
+
+    # -------------------------------------------------------------------
+    # Migrations
+    # -------------------------------------------------------------------
+
+    frame migration(this: *MakeCommands, name: string) ret bool {
+        local now: DateTime = DateTime.now();
+        local stamp: String = now.formatPattern("%Y_%m_%d_%H%M%S");
+        local stampOwner: *String = &stamp;
+        defer stampOwner.destroy();
+        # Refuse a second migration with the same name, like Laravel.
+        local folder: StringBuilder = StringBuilder.new(64);
+        local folderOwner: *StringBuilder = &folder;
+        defer folderOwner.destroy();
+        this.path(&folder, "database/migrations");
+        local existing: Array<String> = FS.listDir(folder.toString());
+        local suffix: StringBuilder = StringBuilder.new(64);
+        suffix.appendChar('_');
+        suffix.append(name);
+        suffix.append(".bpl");
+        local duplicate: bool = false;
+        loop (local i: int = 0; i < existing.len(); i = i + 1) {
+            if (endsWith(existing.getRef(i).data, suffix.toString()) && (strlen(existing.getRef(i).data) == (strlen(name) + 22))) {
+                duplicate = true;
+            }
+            existing.getRef(i).destroy();
+        }
+        existing.destroy();
+        suffix.destroy();
+        if (duplicate) {
+            printf("A %s migration already exists.\n", name);
+            return false;
+        }
+        local file: StringBuilder = StringBuilder.new(64);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        file.append(stamp.data);
+        file.appendChar('_');
+        file.append(name);
+        file.append(".bpl");
+        local table: StringBuilder = StringBuilder.new(32);
+        local tableOwner: *StringBuilder = &table;
+        defer tableOwner.destroy();
+        local creating: bool = false;
+        local known: bool = migrationTable(name, &table, &creating);
+        local out: StringBuilder = StringBuilder.new(512);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [Schema], [Blueprint] from \"bpl-laravel/database\";");
+        line(&out, "");
+        line(&out, "export up;");
+        line(&out, "export down;");
+        line(&out, "");
+        if (known && creating) {
+            line(&out, "frame columns(table: *Blueprint) {");
+            line(&out, "    table.id();");
+            line(&out, "    table.timestamps();");
+            line(&out, "}");
+            line(&out, "");
+            line(&out, "frame up(schema: *Schema) {");
+            out.append("    schema.create(\"");
+            out.append(table.toString());
+            line(&out, "\", columns);");
+            line(&out, "}");
+            line(&out, "");
+            line(&out, "frame down(schema: *Schema) {");
+            out.append("    schema.dropIfExists(\"");
+            out.append(table.toString());
+            line(&out, "\");");
+            line(&out, "}");
+        } else if (known) {
+            line(&out, "frame change(_table: *Blueprint) {");
+            line(&out, "}");
+            line(&out, "");
+            line(&out, "frame revert(_table: *Blueprint) {");
+            line(&out, "}");
+            line(&out, "");
+            line(&out, "frame up(schema: *Schema) {");
+            out.append("    schema.table(\"");
+            out.append(table.toString());
+            line(&out, "\", change);");
+            line(&out, "}");
+            line(&out, "");
+            line(&out, "frame down(schema: *Schema) {");
+            out.append("    schema.table(\"");
+            out.append(table.toString());
+            line(&out, "\", revert);");
+            line(&out, "}");
+        } else {
+            line(&out, "frame up(_schema: *Schema) {");
+            line(&out, "}");
+            line(&out, "");
+            line(&out, "frame down(_schema: *Schema) {");
+            line(&out, "}");
+        }
+        if (!this.create("database/migrations", &file, &out, "Migration")) {
+            return false;
+        }
+        return this.writeRegistry();
+    }
+
+    # Regenerates database/migrations.bpl from the migration files, ordered by
+    # file name, so the timestamp prefixes give the run order.
+    frame writeRegistry(this: *MakeCommands) ret bool {
+        local folder: StringBuilder = StringBuilder.new(64);
+        local folderOwner: *StringBuilder = &folder;
+        defer folderOwner.destroy();
+        this.path(&folder, "database/migrations");
+        local names: Array<String> = FS.listDir(folder.toString());
+        local namesOwner: *Array<String> = &names;
+        defer {
+            loop (local k: int = 0; k < namesOwner.len(); k = k + 1) {
+                namesOwner.getRef(k).destroy();
+            }
+            namesOwner.destroy();
+        }
+        # Insertion sort keeps this dependency-free; directories are small.
+        loop (local i: int = 1; i < names.len(); i = i + 1) {
+            local j: int = i;
+            loop ((j > 0) && (strcmp(names.getRef(j - 1).data, names.getRef(j).data) > 0)) {
+                names.swap(j - 1, j);
+                j = j - 1;
+            }
+        }
+        local imports: StringBuilder = StringBuilder.new(512);
+        local importsOwner: *StringBuilder = &imports;
+        defer importsOwner.destroy();
+        local body: StringBuilder = StringBuilder.new(512);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        local count: int = 0;
+        loop (local i: int = 0; i < names.len(); i = i + 1) {
+            local file: string = names.getRef(i).data;
+            if (!endsWith(file, ".bpl") || (file[0] == '.')) {
+                continue;
+            }
+            count = count + 1;
+            imports.append("import * as migration");
+            imports.appendInt(count);
+            imports.append(" from \"./migrations/");
+            imports.append(file);
+            line(&imports, "\";");
+            body.append("    migrator.add(\"");
+            loop (local c: int = 0; c < (cast<int>(strlen(file)) - 4); c = c + 1) {
+                body.appendChar(file[c]);
+            }
+            body.append("\", migration");
+            body.appendInt(count);
+            body.append(".up, migration");
+            body.appendInt(count);
+            line(&body, ".down);");
+        }
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "# Generated by `make:migration` from database/migrations/. Each migration");
+        line(&out, "# exports `up` and `down`; the file names give the run order.");
+        line(&out, "import [Migrator] from \"bpl-laravel/database\";");
+        out.append(imports.toString());
+        line(&out, "");
+        line(&out, "export defineMigrations;");
+        line(&out, "");
+        if (count == 0) {
+            line(&out, "frame defineMigrations(_migrator: *Migrator) {");
+        } else {
+            line(&out, "frame defineMigrations(migrator: *Migrator) {");
+        }
+        out.append(body.toString());
+        line(&out, "}");
+        local target: StringBuilder = StringBuilder.new(64);
+        local targetOwner: *StringBuilder = &target;
+        defer targetOwner.destroy();
+        this.path(&target, "database/migrations.bpl");
+        if (!FS.writeFile(target.toString(), out.toString())) {
+            printf("Cannot write %s\n", target.toString());
+            return false;
+        }
+        return true;
+    }
+
+    frame makeMigration(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validSnake(argv[0])) {
+            return this.usage("make:migration <snake_case_name>");
+        }
+        if (this.migration(argv[0])) {
+            return 0;
+        }
+        return 1;
+    }
+
+    # -------------------------------------------------------------------
+    # Models
+    # -------------------------------------------------------------------
+
+    frame makeModel(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local withMigration: bool = (argc == 2) && ((strcmp(argv[1], "-m") == 0) || (strcmp(argv[1], "--migration") == 0));
+        if (((argc != 1) && !withMigration) || !validStudly(argv[0])) {
+            return this.usage("make:model <StudlyName> [-m]");
+        }
+        local model: string = argv[0];
+        local snake: StringBuilder = StringBuilder.new(32);
+        local snakeOwner: *StringBuilder = &snake;
+        defer snakeOwner.destroy();
+        appendSnake(&snake, model);
+        local table: StringBuilder = StringBuilder.new(32);
+        local tableOwner: *StringBuilder = &table;
+        defer tableOwner.destroy();
+        appendPlural(&table, snake.toString());
+        local collection: StringBuilder = StringBuilder.new(32);
+        local collectionOwner: *StringBuilder = &collection;
+        defer collectionOwner.destroy();
+        # The repository type is the plural model name, e.g. Posts.
+        local i: int = 0;
+        local pluralSnake: string = table.toString();
+        local upper: bool = true;
+        loop (pluralSnake[i] != 0) {
+            if (pluralSnake[i] == '_') {
+                upper = true;
+            } else if (upper) {
+                collection.appendChar(cast<char>(pluralSnake[i] - 32));
+                upper = false;
+            } else {
+                collection.appendChar(pluralSnake[i]);
+            }
+            i = i + 1;
+        }
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        file.append(snake.toString());
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [SQLite], [Statement] from \"bpl-sqlite\";");
+        line(&out, "import [ModelQuery] from \"bpl-laravel/sqlite\";");
+        line(&out, "");
+        out.append("export [");
+        out.append(model);
+        line(&out, "];");
+        out.append("export [");
+        out.append(collection.toString());
+        line(&out, "];");
+        out.append("export decode");
+        out.append(model);
+        line(&out, ";");
+        out.append("export release");
+        out.append(model);
+        line(&out, ";");
+        line(&out, "");
+        out.append("struct ");
+        out.append(model);
+        line(&out, " {");
+        line(&out, "    id: long,");
+        line(&out, "}");
+        line(&out, "");
+        line(&out, "# Column indices follow the projection passed to ModelQuery.");
+        out.append("frame decode");
+        out.append(model);
+        out.append("(row: *Statement) ret ");
+        out.append(model);
+        line(&out, " {");
+        out.append("    return ");
+        out.append(model);
+        line(&out, " { id: row.integer(0) };");
+        line(&out, "}");
+        line(&out, "");
+        line(&out, "# Free any strings the decoder copied.");
+        out.append("frame release");
+        out.append(model);
+        out.append("(_model: *");
+        out.append(model);
+        line(&out, ") {");
+        line(&out, "}");
+        line(&out, "");
+        out.append("struct ");
+        out.append(collection.toString());
+        line(&out, " {");
+        line(&out, "    database: *SQLite,");
+        line(&out, "");
+        out.append("    frame query(this: *");
+        out.append(collection.toString());
+        out.append(") ret ModelQuery<");
+        out.append(model);
+        line(&out, "> {");
+        out.append("        return ModelQuery<");
+        out.append(model);
+        out.append(">.new(this.database, \"");
+        out.append(table.toString());
+        out.append("\", \"id\", decode");
+        out.append(model);
+        out.append(", release");
+        out.append(model);
+        line(&out, ");");
+        line(&out, "    }");
+        line(&out, "}");
+        if (!this.create("app/models", &file, &out, "Model")) {
+            return 1;
+        }
+        if (withMigration) {
+            local migration: StringBuilder = StringBuilder.new(48);
+            local migrationOwner: *StringBuilder = &migration;
+            defer migrationOwner.destroy();
+            migration.append("create_");
+            migration.append(table.toString());
+            migration.append("_table");
+            if (!this.migration(migration.toString())) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    # -------------------------------------------------------------------
+    # Controllers, requests, middleware and views
+    # -------------------------------------------------------------------
+
+    frame action(this: *MakeCommands, out: *StringBuilder, controller: string, name: string) {
+        out.append("\n    frame ");
+        out.append(name);
+        out.append("(this: *");
+        out.append(controller);
+        line(out, ", _req: *Request, res: *Response) {");
+        out.append("        res.status(this.status).text(\"");
+        out.append(controller);
+        out.appendChar('.');
+        out.append(name);
+        line(out, "\");");
+        line(out, "    }");
+    }
+
+    frame makeController(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local resource: bool = (argc == 2) && (strcmp(argv[1], "--resource") == 0);
+        local api: bool = (argc == 2) && (strcmp(argv[1], "--api") == 0);
+        if (((argc != 1) && !resource && !api) || !validStudly(argv[0])) {
+            return this.usage("make:controller <StudlyName> [--resource|--api]");
+        }
+        local controller: string = argv[0];
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, controller);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [Request], [Response] from \"bpl-laravel\";");
+        line(&out, "");
+        out.append("export [");
+        out.append(controller);
+        line(&out, "];");
+        line(&out, "");
+        line(&out, "# Register bound actions in a route file, for example");
+        out.append("# `web.get(\"/path\", \"name\", controller.");
+        if (resource || api) {
+            line(&out, "index)`.");
+        } else {
+            line(&out, "show)`.");
+        }
+        out.append("struct ");
+        out.append(controller);
+        line(&out, " {");
+        line(&out, "    status: int,");
+        if (resource || api) {
+            this.action(&out, controller, "index");
+            if (resource) {
+                this.action(&out, controller, "create");
+            }
+            this.action(&out, controller, "store");
+            this.action(&out, controller, "show");
+            if (resource) {
+                this.action(&out, controller, "edit");
+            }
+            this.action(&out, controller, "update");
+            this.action(&out, controller, "destroy");
+        } else {
+            this.action(&out, controller, "show");
+        }
+        line(&out, "}");
+        if (this.create("app/http/controllers", &file, &out, "Controller")) {
+            return 0;
+        }
+        return 1;
+    }
+
+    frame makeRequest(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:request <StudlyName>");
+        }
+        local request: string = argv[0];
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, request);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [Form] from \"bpl-laravel\";");
+        line(&out, "import [Validator] from \"bpl-validation\";");
+        line(&out, "");
+        out.append("export [");
+        out.append(request);
+        line(&out, "];");
+        out.append("export validate");
+        out.append(request);
+        line(&out, ";");
+        out.append("export decode");
+        out.append(request);
+        line(&out, ";");
+        line(&out, "");
+        line(&out, "# Pass these to FormRequest.new and acceptForm.");
+        out.append("struct ");
+        out.append(request);
+        line(&out, " {");
+        line(&out, "    name: string,");
+        line(&out, "}");
+        line(&out, "");
+        out.append("frame validate");
+        out.append(request);
+        out.append("(input: *");
+        out.append(request);
+        line(&out, ", validator: *Validator) {");
+        line(&out, "    validator.required(\"name\", input.name);");
+        line(&out, "}");
+        line(&out, "");
+        out.append("frame decode");
+        out.append(request);
+        out.append("(form: *Form) ret ");
+        out.append(request);
+        line(&out, " {");
+        out.append("    return ");
+        out.append(request);
+        line(&out, " { name: form.get(\"name\").unwrapOr(nullptr) };");
+        line(&out, "}");
+        if (this.create("app/http/requests", &file, &out, "Request")) {
+            return 0;
+        }
+        return 1;
+    }
+
+    frame makeMiddleware(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:middleware <StudlyName>");
+        }
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, argv[0]);
+        file.append(".bpl");
+        local handler: StringBuilder = StringBuilder.new(32);
+        local handlerOwner: *StringBuilder = &handler;
+        defer handlerOwner.destroy();
+        appendCamel(&handler, argv[0]);
+        local out: StringBuilder = StringBuilder.new(512);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [Request], [Response], [MiddlewareNext] from \"bpl-laravel\";");
+        line(&out, "");
+        out.append("export ");
+        out.append(handler.toString());
+        line(&out, ";");
+        line(&out, "");
+        line(&out, "# Attach with group.appendMiddleware(...) or app.aliasMiddleware(...).");
+        line(&out, "# Call next() to continue, or send a response to stop the request.");
+        out.append("frame ");
+        out.append(handler.toString());
+        line(&out, "(_req: *Request, _res: *Response, next: MiddlewareNext) {");
+        line(&out, "    next();");
+        line(&out, "}");
+        if (this.create("app/http/middleware", &file, &out, "Middleware")) {
+            return 0;
+        }
+        return 1;
+    }
+
+    frame makeView(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validViewName(argv[0])) {
+            return this.usage("make:view <name.path>");
+        }
+        local file: StringBuilder = StringBuilder.new(48);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        local i: int = 0;
+        loop (argv[0][i] != 0) {
+            if (argv[0][i] == '.') {
+                file.appendChar('/');
+            } else {
+                file.appendChar(argv[0][i]);
+            }
+            i = i + 1;
+        }
+        file.append(".blade.html");
+        local out: StringBuilder = StringBuilder.new(64);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "<div>");
+        line(&out, "    {{-- Render this view with views.respond<T>(req, res, name, &data). --}}");
+        line(&out, "</div>");
+        if (this.create("resources/views", &file, &out, "View")) {
+            return 0;
+        }
+        return 1;
+    }
+}

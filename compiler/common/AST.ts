@@ -184,8 +184,8 @@ export interface MemberExpr extends ASTNode {
   kind: "Member";
   object: Expression;
   property: string;
-  /** Defining global for namespace member access, including re-exports. */
-  resolvedDeclaration?: VariableDecl;
+  /** Defining global or function for namespace member access, including re-exports. */
+  resolvedDeclaration?: VariableDecl | FunctionDecl | ExternDecl;
 }
 
 export interface IndexExpr extends ASTNode {
