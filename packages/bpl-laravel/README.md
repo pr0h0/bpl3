@@ -1583,9 +1583,28 @@ path, and skip symbolic links. Deleting a missing file or directory counts
 as success, as Flysystem's local adapter does. A disk without a URL throws
 `This driver does not support retrieving URLs.`.
 
+Visibility follows Flysystem's local adapter:
+
+- **Permissions:** public files are 0644 and private files 0600. Public
+  directories are 0755 and private ones 0700.
+- **Reading and changing:** `setVisibility(path, "public"|"private")` and
+  `getVisibility(path)` (`private` for 0600 files and 0700 directories,
+  otherwise `public`). `putWithVisibility(path, contents, visibility)` is
+  `Storage::put($path, $contents, 'public')`.
+- **Disk options:** `withVisibility(visibility)` and
+  `withDirectoryVisibility(visibility)` are the disk's `visibility` and
+  `directory_visibility` options. The `public` disk has
+  `visibility: public`.
+- **New files:** with a visibility option set, every file written gets its
+  permissions. Otherwise files keep the umask's.
+- **New directories:** they get the directory visibility, else the
+  visibility, else private, so the `local` disk creates 0700 directories
+  as Laravel does.
+- **Copies:** `copy` keeps the source's visibility.
+
 `storage.fake("public")` swaps the disk for an emptied
-`storage/framework/testing/disks/public` directory and keeps its URL, as
-`Storage::fake()` does. `assertExists`, `assertExistsWith(path, content)`,
+`storage/framework/testing/disks/public` directory and keeps its URL and
+visibility options, as `Storage::fake()` does. `assertExists`, `assertExistsWith(path, content)`,
 `assertMissing`, `assertCount(path, count, recursive)`, and
 `assertDirectoryEmpty` throw Laravel's messages.
 
@@ -1593,8 +1612,8 @@ as success, as Flysystem's local adapter does. A disk without a URL throws
 (`--force` replaces an existing link). It creates the relative
 `public/storage` link to `storage/app/public` and prints Laravel's
 messages. `storage:unlink` removes it. The Notes starter registers both.
-Cloud disks (S3, FTP, SFTP), visibility, streams, and temporary URLs are
-not implemented yet.
+Cloud disks (S3, FTP, SFTP), streams, and temporary URLs are not
+implemented yet.
 
 ## HTTP client
 

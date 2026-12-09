@@ -15,11 +15,51 @@ extern open(path: string, flags: int) ret int;
 extern close(fd: int) ret int;
 extern symlink(target: string, path: string) ret int;
 extern unlink(path: string) ret int;
+extern mkdir(path: string, mode: int) ret int;
+
+# Flysystem's PortableVisibilityConverter permissions.
+global FILE_PUBLIC: int = 420;
+global FILE_PRIVATE: int = 384;
+global DIRECTORY_PUBLIC: int = 493;
+global DIRECTORY_PRIVATE: int = 448;
 extern __bpl_file_modified(fd: int, seconds: *long) ret int;
 
 export [Disk];
 export [Storage];
 export [StorageCommands];
+
+frame validVisibility(visibility: string) ret bool {
+    return (visibility != nullptr) && ((strcmp(visibility, "public") == 0) || (strcmp(visibility, "private") == 0));
+}
+
+# Creates every missing directory of `full` with `mode` (subject to the
+# umask, as PHP's mkdir). False when a component is a file or cannot be
+# created.
+frame makeTree(full: string, mode: int) ret bool {
+    local prefix: StringBuilder = StringBuilder.new(128);
+    local owner: *StringBuilder = &prefix;
+    defer owner.destroy();
+    local i: int = 0;
+    loop {
+        local c: char = full[i];
+        if (((c == '/') || (c == 0)) && (i > 0)) {
+            local kind: int = kindOf(prefix.toString());
+            if (kind == 0) {
+                if ((mkdir(prefix.toString(), mode) != 0) && (kindOf(prefix.toString()) != 2)) {
+                    return false;
+                }
+            } else if (kind == 1) {
+                return false;
+            }
+        }
+        if (c == 0) {
+            break;
+        }
+        prefix.appendChar(c);
+        i = i + 1;
+    }
+    return true;
+}
 
 frame storageFail(prefix: string, path: string, suffix: string) {
     local message: StringBuilder = StringBuilder.new(96);
@@ -145,6 +185,11 @@ struct Disk {
     name: String,
     root: String,
     baseUrl: String,
+    # The disk's `visibility` option ("" when unset: files keep the umask's
+    # permissions) and `directory_visibility` ("" follows `visibility`,
+    # else private), as config/filesystems.php.
+    visibility: String,
+    directoryVisibility: String,
 
     frame create(name: string, root: string, url: string) ret Disk {
         if ((root == nullptr) || (root[0] == 0)) {
@@ -162,7 +207,7 @@ struct Disk {
             rootText.appendChar(text[i]);
         }
         trimmed.destroy();
-        local disk: Disk = Disk { name: String.new(name), root: String.new(rootText.toString()), baseUrl: String.new(nullptr) };
+        local disk: Disk = Disk { name: String.new(name), root: String.new(rootText.toString()), baseUrl: String.new(nullptr), visibility: String.new(""), directoryVisibility: String.new("") };
         rootText.destroy();
         if ((url != nullptr) && (url[0] != 0)) {
             local base: StringBuilder = StringBuilder.new(64);
@@ -192,6 +237,89 @@ struct Disk {
         this.name.destroy();
         this.root.destroy();
         this.baseUrl.destroy();
+        this.visibility.destroy();
+        this.directoryVisibility.destroy();
+    }
+
+    # The disk's `visibility` option: files it writes get these
+    # permissions (public 0644, private 0600), and so do new directories
+    # unless `directory_visibility` is set (public 0755, private 0700).
+    frame withVisibility(this: *Disk, visibility: string) ret *Disk {
+        if (!validVisibility(visibility)) {
+            throw "Invalid visibility";
+        }
+        this.visibility.destroy();
+        this.visibility = String.new(visibility);
+        return this;
+    }
+
+    # The disk's `directory_visibility` option.
+    frame withDirectoryVisibility(this: *Disk, visibility: string) ret *Disk {
+        if (!validVisibility(visibility)) {
+            throw "Invalid visibility";
+        }
+        this.directoryVisibility.destroy();
+        this.directoryVisibility = String.new(visibility);
+        return this;
+    }
+
+    # Permissions for new directories: directory_visibility, else
+    # visibility, else private (0700), as FilesystemManager configures
+    # Flysystem's local adapter.
+    frame directoryMode(this: *Disk) ret int {
+        local visibility: string = this.directoryVisibility.toString();
+        if (this.directoryVisibility.length == 0) {
+            visibility = this.visibility.toString();
+        }
+        if ((visibility != nullptr) && (strcmp(visibility, "public") == 0)) {
+            return DIRECTORY_PUBLIC;
+        }
+        return DIRECTORY_PRIVATE;
+    }
+
+    # Storage::setVisibility(): "public" or "private" (0644/0600 for files,
+    # 0755/0700 for directories). False when the path is missing or its
+    # permissions cannot be changed.
+    frame setVisibility(this: *Disk, path: string, visibility: string) ret bool {
+        if (!validVisibility(visibility)) {
+            throw "Invalid visibility";
+        }
+        local full: String = this.path(path);
+        local owner: *String = &full;
+        defer owner.destroy();
+        local kind: int = kindOf(full.data);
+        local publicMode: bool = strcmp(visibility, "public") == 0;
+        if (kind == 1) {
+            if (publicMode) {
+                return FS.chmod(full.data, FILE_PUBLIC);
+            }
+            return FS.chmod(full.data, FILE_PRIVATE);
+        }
+        if (kind == 2) {
+            if (publicMode) {
+                return FS.chmod(full.data, DIRECTORY_PUBLIC);
+            }
+            return FS.chmod(full.data, DIRECTORY_PRIVATE);
+        }
+        return false;
+    }
+
+    # Storage::getVisibility(): "private" for 0600 files and 0700
+    # directories, otherwise "public", as Flysystem's inverseForFile and
+    # inverseForDirectory. Throws Flysystem's message when it is missing.
+    frame getVisibility(this: *Disk, path: string) ret string {
+        local full: String = this.path(path);
+        local owner: *String = &full;
+        defer owner.destroy();
+        local kind: int = kindOf(full.data);
+        if ((kind != 1) && (kind != 2)) {
+            storageFail("Unable to retrieve the visibility for file at location: ", path, ".");
+        }
+        local mode: int = FS.mode(full.data) & 511;
+        if (((kind == 1) && (mode == FILE_PRIVATE)) || ((kind == 2) && (mode == DIRECTORY_PRIVATE))) {
+            return "private";
+        }
+        return "public";
     }
 
     frame getRoot(this: *Disk) ret string {
@@ -227,7 +355,7 @@ struct Disk {
         loop (local i: int = 0; i < slash; i = i + 1) {
             folder.appendChar(full[i]);
         }
-        FS.mkdirp(folder.toString());
+        makeTree(folder.toString(), this.directoryMode());
         folder.destroy();
     }
 
@@ -265,6 +393,16 @@ struct Disk {
         return this.putBytes(path, cast<*u8>(contents), cast<int>(strlen(contents)));
     }
 
+    # Storage::put($path, $contents, 'public'|'private').
+    frame putWithVisibility(this: *Disk, path: string, contents: string, visibility: string) ret bool {
+        if (!validVisibility(visibility)) {
+            throw "Invalid visibility";
+        }
+        return this.put(path, contents) && this.setVisibility(path, visibility);
+    }
+
+    # Writes the bytes; with the disk's visibility option set, the file
+    # then gets its permissions.
     frame putBytes(this: *Disk, path: string, data: *u8, length: int) ret bool {
         local full: String = this.path(path);
         local owner: *String = &full;
@@ -273,7 +411,13 @@ struct Disk {
             return false;
         }
         this.ensureParent(full.data);
-        return FS.writeBytes(full.data, data, length);
+        if (!FS.writeBytes(full.data, data, length)) {
+            return false;
+        }
+        if (this.visibility.length > 0) {
+            return this.setVisibility(path, this.visibility.toString());
+        }
+        return true;
     }
 
     # The file's text, or a String with null data when it is missing, as
@@ -369,7 +513,12 @@ struct Disk {
             return false;
         }
         this.ensureParent(target.data);
-        return FS.copyFile(source.data, target.data);
+        if (!FS.copyFile(source.data, target.data)) {
+            return false;
+        }
+        # The copy keeps the source's visibility (Flysystem's
+        # retain_visibility).
+        return this.setVisibility(toPath, this.getVisibility(fromPath));
     }
 
     frame move(this: *Disk, fromPath: string, toPath: string) ret bool {
@@ -437,7 +586,7 @@ struct Disk {
 
     frame makeDirectory(this: *Disk, path: string) ret bool {
         local full: String = this.path(path);
-        local ok: bool = FS.mkdirp(full.data);
+        local ok: bool = makeTree(full.data, this.directoryMode());
         full.destroy();
         return ok;
     }
@@ -627,7 +776,7 @@ struct Storage {
             trimmed.appendChar(text[i]);
         }
         trimmed.append("/storage");
-        storage.addDisk("public", root.toString(), trimmed.toString());
+        storage.addDisk("public", root.toString(), trimmed.toString()).withVisibility("public");
         trimmed.destroy();
         local name: string = Env.get("FILESYSTEM_DISK");
         if ((name != nullptr) && (name[0] != 0)) {
@@ -731,12 +880,22 @@ struct Storage {
         removeTree(root.toString());
         FS.mkdirp(root.toString());
         local url: String = String.new(nullptr);
+        local visibility: String = String.new("");
+        local directoryVisibility: String = String.new("");
         local index: int = this.find(name);
         if (index >= 0) {
+            local current: *Disk = this.disks.get(index);
             url.destroy();
-            url = String.new(this.disks.get(index).baseUrl.data);
+            url = String.new(current.baseUrl.data);
+            visibility.assign(current.visibility.toString());
+            directoryVisibility.assign(current.directoryVisibility.toString());
         }
         local disk: *Disk = this.addDisk(name, root.toString(), url.data);
+        # The fake keeps the disk's visibility options.
+        disk.visibility.destroy();
+        disk.visibility = visibility;
+        disk.directoryVisibility.destroy();
+        disk.directoryVisibility = directoryVisibility;
         url.destroy();
         return disk;
     }

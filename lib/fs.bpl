@@ -22,6 +22,8 @@ extern mkdir(path: string, mode: int) ret int;
 extern __bpl_mkdirp(path: string) ret int;
 extern __bpl_path_exists(path: string) ret int;
 extern __bpl_file_info(path: string, followLinks: int, size: *long, kind: *int) ret int;
+extern __bpl_file_mode(path: string, mode: *int) ret int;
+extern __bpl_set_file_mode(path: string, mode: int) ret int;
 extern remove(path: string) ret int;
 extern rename(oldPath: string, newPath: string) ret int;
 extern fread(buffer: *void, size: long, count: long, stream: *void) ret long;
@@ -114,6 +116,23 @@ struct FS {
     # Inspect the final symlink itself using native lstat semantics.
     frame lstat(path: string) ret FileInfo {
         return readFileInfo(path, 0);
+    }
+
+    # The permission bits (0 to 07777, as 0o644 = 420) of `path`, following
+    # symlinks. Throws IOError when they cannot be read.
+    frame mode(path: string) ret int {
+        local bits: int = 0;
+        local error: int = __bpl_file_mode(path, &bits);
+        if (error != 0) {
+            throw IOError { code: error, message: "Cannot read file permissions" };
+        }
+        return bits;
+    }
+
+    # Sets the permission bits (0 to 07777) of `path`, as chmod. Returns
+    # false when they cannot be changed.
+    frame chmod(path: string, mode: int) ret bool {
+        return __bpl_set_file_mode(path, mode) == 0;
     }
 
     frame writeFile(path: string, data: string) ret bool {

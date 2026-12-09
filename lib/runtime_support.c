@@ -471,6 +471,24 @@ int32_t __bpl_file_info(const char *path, int32_t follow_links,
     return 0;
 }
 
+/* Permission bits (07777) of path, following symlinks. */
+int32_t __bpl_file_mode(const char *path, int32_t *mode) {
+    if (!mode) return EINVAL;
+    *mode = 0;
+    if (!path) return EINVAL;
+    struct stat info;
+    if (stat(path, &info) != 0) return errno ? errno : EIO;
+    *mode = (int32_t)(info.st_mode & 07777);
+    return 0;
+}
+
+/* chmod(path, mode) for permission bits 0..07777. */
+int32_t __bpl_set_file_mode(const char *path, int32_t mode) {
+    if (!path || mode < 0 || mode > 07777) return EINVAL;
+    if (chmod(path, (mode_t)mode) != 0) return errno ? errno : EIO;
+    return 0;
+}
+
 /* Read modification time from the already opened file, never a second path lookup. */
 int32_t __bpl_file_modified(int32_t fd, int64_t *seconds) {
     if (!seconds) return EINVAL;

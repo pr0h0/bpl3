@@ -1674,6 +1674,8 @@ struct FS
 frame exists(path: string) ret bool
 frame stat(path: string) ret FileInfo
 frame lstat(path: string) ret FileInfo
+frame mode(path: string) ret int
+frame chmod(path: string, mode: int) ret bool
 frame writeFile(path: string, data: string) ret bool
 frame writeBytes(path: string, data: *u8, length: int) ret bool
 frame readBytes(path: string) ret Array<u8>
