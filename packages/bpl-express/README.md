@@ -109,6 +109,15 @@ manual framing headers are rejected. Header strings are copied and owned by the 
 headers it ends the existing response. Requests own parsed allocations and are
 cleaned up after handling; do not retain their pointers in application state.
 
+`res.beforeHeaders(req, hook)` registers a `Lambda<void>(*Request, *Response)`
+that runs with the borrowed request just before the status line and headers
+are written, whether `send`, `json`,
+`write` or `end` writes them. The hook can still change the status and
+headers. Hooks run once, most recently registered first, so middleware sees
+the response in the reverse of the order it saw the request. An exception
+from a hook stops the write and propagates. Captured state must outlive the
+response.
+
 `res.onComplete(handler)` registers a callback for the current response.
 The server runs completion callbacks once in registration order after
 finalizing the response, before the application's `afterRequest` observers.

@@ -13,6 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildNative } from "./helpers/webPackages";
@@ -139,6 +140,8 @@ function laravelDecrypt(appKey: string, cipher: string, payload: string) {
     decryptor.final(),
   ]).toString("utf8");
 }
+
+const randomKey = () => `base64:${randomBytes(32).toString("base64")}`;
 
 const reencode = (payload: string, change: (fields: any) => void) => {
   const fields = JSON.parse(Buffer.from(payload, "base64").toString());
@@ -350,6 +353,306 @@ test.skipIf(process.platform !== "linux")(
       ).toBe("base64:".length + 24);
       expect(existsSync(join(dir, ".env.production"))).toBe(false);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  180_000,
+);
+
+const sqlitePath =
+  spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  }).stdout?.trim() ?? "";
+
+const cookieServer = String.raw`
+import [Application], [RouteGroup], [Request], [Response] from "bpl-laravel";
+import [Encrypter], [EncryptCookies] from "bpl-laravel/encryption";
+import [Session], [SessionStore], [VerifyCsrfToken], session, csrfToken from "bpl-laravel/session";
+import [Cookies], [CookieOptions] from "bpl-express";
+import [SQLite] from "bpl-sqlite";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import atoi from "std/c.bpl";
+
+frame health(_req: *Request, res: *Response) {
+    res.text("ready");
+}
+
+frame setCookies(_req: *Request, res: *Response) {
+    local options: CookieOptions = CookieOptions.defaults();
+    Cookies.set(res, "theme", "dark", &options);
+    Cookies.set(res, "plain", "raw", &options);
+    Cookies.clear(res, "gone", &options);
+    res.text("set");
+}
+
+frame streamCookie(_req: *Request, res: *Response) {
+    local options: CookieOptions = CookieOptions.defaults();
+    Cookies.set(res, "streamed", "yes", &options);
+    res.write("part");
+    res.end();
+}
+
+frame appendCookie(out: *StringBuilder, req: *Request, name: string) {
+    local value: Option<String> = Cookies.get(req, name);
+    out.append(name);
+    out.appendChar('=');
+    if (value.isSome()) {
+        local text: String = value.unwrap();
+        out.append(text.toString());
+        text.destroy();
+    } else {
+        out.append("-");
+    }
+    out.appendChar(';');
+}
+
+frame echoCookies(req: *Request, res: *Response) {
+    local out: StringBuilder = StringBuilder.new(64);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    appendCookie(&out, req, "theme");
+    appendCookie(&out, req, "plain");
+    appendCookie(&out, req, "other");
+    res.text(out.toString());
+}
+
+frame count(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    local current: Option<String> = data.get("count");
+    local next: int = 1;
+    if (current.isSome()) {
+        local text: String = current.unwrap();
+        next = atoi(text.toString()) + 1;
+        text.destroy();
+    }
+    local value: String = String.fromInt(cast<long>(next));
+    data.put("count", value.toString());
+    res.text(value.toString());
+    value.destroy();
+}
+
+frame token(req: *Request, res: *Response) {
+    local value: String = csrfToken(req);
+    res.text(value.toString());
+    value.destroy();
+}
+
+frame submit(_req: *Request, res: *Response) {
+    res.text("accepted");
+}
+
+frame main(argc: int, argv: *string) ret int {
+    if (argc != 3) {
+        return 1;
+    }
+    local encrypter: Encrypter = Encrypter.fromEnvironment();
+    local encrypterOwner: *Encrypter = &encrypter;
+    defer encrypterOwner.destroy();
+    local cookies: EncryptCookies = EncryptCookies.new(&encrypter);
+    local cookiesOwner: *EncryptCookies = &cookies;
+    defer cookiesOwner.destroy();
+    cookies.except("plain");
+    local db: SQLite = SQLite.open(argv[1]);
+    local dbOwner: *SQLite = &db;
+    defer dbOwner.close();
+    SessionStore.install(&db);
+    local store: SessionStore = SessionStore.new(&db, "laravel_session", 3600, false);
+    local app: Application = Application.new();
+    local owner: *Application = &app;
+    defer owner.destroy();
+    local routes: RouteGroup = app.group("");
+    routes.get("/health", "health", health);
+    routes.appendMiddleware(cookies.handle);
+    routes.get("/set", "set", setCookies);
+    routes.get("/stream", "stream", streamCookie);
+    routes.get("/echo", "echo", echoCookies);
+    routes.appendMiddleware(store.handle);
+    routes.get("/count", "count", count);
+    local csrf: VerifyCsrfToken = VerifyCsrfToken.new(&encrypter, &store);
+    routes.appendMiddleware(csrf.handle);
+    routes.get("/token", "token", token);
+    routes.post("/submit", "submit", submit);
+    app.listen("127.0.0.1", atoi(argv[2]));
+    return 0;
+}
+`;
+
+// CookieValuePrefix::create
+const cookiePrefix = (appKey: string, name: string) =>
+  createHmac("sha1", keyOf(appKey))
+    .update(name + "v2")
+    .digest("hex") + "|";
+// Symfony writes cookie values with rawurlencode.
+const phpCookie = (appKey: string, name: string, value: string) =>
+  encodeURIComponent(
+    laravelEncrypt(appKey, "AES-256-CBC", cookiePrefix(appKey, name) + value),
+  );
+
+test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
+  "EncryptCookies encrypts responses and decrypts requests like Laravel",
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bpl-laravel-cookies-"));
+    let server: ReturnType<typeof Bun.spawn> | undefined;
+    try {
+      const exe = buildNative(cookieServer, dir, [
+        "--clang-flag=-l:libsqlite3.so.0",
+      ]);
+      const probe = createServer();
+      await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+      const addr = probe.address();
+      await new Promise<void>((done) => probe.close(() => done()));
+      if (!addr || typeof addr === "string") throw new Error("No test port");
+      const port = String(addr.port);
+      const origin = `http://127.0.0.1:${port}`;
+      const appKey = randomKey();
+      const oldKey = randomKey();
+      const request = (path: string, cookie?: string) =>
+        fetch(origin + path, {
+          keepalive: false,
+          headers: cookie ? { Cookie: cookie } : {},
+          signal: AbortSignal.timeout(3000),
+        });
+      const child = Bun.spawn([exe, join(dir, "db.sqlite"), port], {
+        env: { ...process.env, APP_KEY: appKey, APP_PREVIOUS_KEYS: oldKey },
+        stdout: "ignore",
+        stderr: "inherit",
+      });
+      server = child;
+      let ready = false;
+      for (let attempt = 0; attempt < 100 && !ready; attempt++) {
+        const health = await request("/health").catch(() => undefined);
+        if (health?.ok) {
+          await health.text();
+          ready = true;
+        } else {
+          if (child.exitCode !== null) break;
+          await Bun.sleep(20);
+        }
+      }
+      expect(ready).toBe(true);
+
+      const valueOf = (headers: string[], name: string) => {
+        const line = headers.find((h) => h.startsWith(name + "="));
+        expect(line, headers.join("\n")).toBeDefined();
+        return line!.slice(name.length + 1).split(";")[0] ?? "";
+      };
+      const set = await request("/set");
+      expect(await set.text()).toBe("set");
+      const headers = set.headers.getSetCookie();
+      expect(headers).toHaveLength(3);
+      const theme = valueOf(headers, "theme");
+      expect(theme).toMatch(/^[A-Za-z0-9%]+$/);
+      expect(headers.find((h) => h.startsWith("theme="))).toEndWith(
+        "; Path=/; HttpOnly; SameSite=Lax",
+      );
+      expect(
+        laravelDecrypt(appKey, "AES-256-CBC", decodeURIComponent(theme)),
+      ).toBe(cookiePrefix(appKey, "theme") + "dark");
+      expect(valueOf(headers, "plain")).toBe("raw");
+      expect(headers.find((h) => h.startsWith("gone="))).toContain(
+        "gone=; Path=/; Max-Age=0",
+      );
+
+      const stream = await request("/stream");
+      expect(await stream.text()).toBe("part");
+      const streamed = valueOf(stream.headers.getSetCookie(), "streamed");
+      expect(
+        laravelDecrypt(appKey, "AES-256-CBC", decodeURIComponent(streamed)),
+      ).toBe(cookiePrefix(appKey, "streamed") + "yes");
+
+      const echo = async (cookie: string) =>
+        (await request("/echo", cookie)).text();
+      expect(await echo(`theme=${theme}; plain=raw`)).toBe(
+        "theme=dark;plain=raw;other=-;",
+      );
+      // Cookies a PHP application made with the same key, and with a
+      // previous key, are read.
+      expect(await echo(`theme=${phpCookie(appKey, "theme", "light")}`)).toBe(
+        "theme=light;plain=-;other=-;",
+      );
+      expect(await echo(`theme=${phpCookie(oldKey, "theme", "old")}`)).toBe(
+        "theme=old;plain=-;other=-;",
+      );
+      // A value moved to another cookie name, a tampered value and an
+      // unencrypted value are all dropped; excepted cookies stay raw.
+      expect(await echo(`other=${theme}; plain=x`)).toBe(
+        "theme=-;plain=x;other=-;",
+      );
+      expect(await echo(`theme=${theme.slice(0, -6)}; other=plain`)).toBe(
+        "theme=-;plain=-;other=-;",
+      );
+      expect(await echo(`theme=${phpCookie(randomKey(), "theme", "x")}`)).toBe(
+        "theme=-;plain=-;other=-;",
+      );
+
+      // The session cookie is encrypted and still identifies the session.
+      const first = await request("/count");
+      expect(await first.text()).toBe("1");
+      const sessionCookie = valueOf(
+        first.headers.getSetCookie(),
+        "laravel_session",
+      );
+      expect(
+        laravelDecrypt(
+          appKey,
+          "AES-256-CBC",
+          decodeURIComponent(sessionCookie),
+        ),
+      ).toStartWith(cookiePrefix(appKey, "laravel_session"));
+      const second = await request(
+        "/count",
+        `laravel_session=${sessionCookie}`,
+      );
+      expect(await second.text()).toBe("2");
+
+      // VerifyCsrfToken sends the session token in an encrypted, script-
+      // readable XSRF-TOKEN cookie and accepts it back as X-XSRF-TOKEN.
+      const tokenResponse = await request("/token");
+      const csrf = await tokenResponse.text();
+      expect(csrf).toMatch(/^[0-9a-f]{64}$/);
+      const tokenCookies = tokenResponse.headers.getSetCookie();
+      const xsrfLine = tokenCookies.find((h) => h.startsWith("XSRF-TOKEN="));
+      expect(xsrfLine).toEndWith("; Path=/; Max-Age=3600; SameSite=Lax");
+      const xsrf = decodeURIComponent(valueOf(tokenCookies, "XSRF-TOKEN"));
+      expect(laravelDecrypt(appKey, "AES-256-CBC", xsrf)).toBe(
+        cookiePrefix(appKey, "XSRF-TOKEN") + csrf,
+      );
+      const browser = `laravel_session=${valueOf(tokenCookies, "laravel_session")}`;
+      const post = (headers: Record<string, string>) =>
+        fetch(origin + "/submit", {
+          method: "POST",
+          keepalive: false,
+          headers: { Cookie: browser, ...headers },
+          signal: AbortSignal.timeout(3000),
+        });
+      const accepted = await post({ "X-XSRF-TOKEN": xsrf });
+      expect(accepted.status).toBe(200);
+      expect(await accepted.text()).toBe("accepted");
+      // A PHP-encrypted header (with Laravel's prefix) works too.
+      const php = laravelEncrypt(
+        appKey,
+        "AES-256-CBC",
+        cookiePrefix(appKey, "XSRF-TOKEN") + csrf,
+      );
+      expect((await post({ "X-XSRF-TOKEN": php })).status).toBe(200);
+      expect((await post({ "X-CSRF-TOKEN": csrf })).status).toBe(200);
+      const rejections: Record<string, string>[] = [
+        {},
+        { "X-XSRF-TOKEN": "garbage" },
+        { "X-XSRF-TOKEN": laravelEncrypt(appKey, "AES-256-CBC", csrf) },
+        { "X-XSRF-TOKEN": laravelEncrypt(randomKey(), "AES-256-CBC", csrf) },
+      ];
+      for (const rejected of rejections) {
+        const denied = await post(rejected);
+        expect(denied.status).toBe(419);
+        await denied.text();
+      }
+    } finally {
+      server?.kill();
+      await server?.exited;
       rmSync(dir, { recursive: true, force: true });
     }
   },

@@ -146,6 +146,10 @@ type SendTransform = Func<bool>(*void, *Response, string, long);
 struct CompletionCallback {
     run: Lambda<void>(*Request, *Response),
 }
+struct HeaderCallback {
+    request: *Request,
+    run: Lambda<void>(*Request, *Response),
+}
 frame clearTransforming(res: *Response) {
     res.transforming = false;
 }
@@ -214,6 +218,8 @@ struct Response {
     keep_alive: bool,
     completions: Array<CompletionCallback>,
     completed: bool,
+    header_hooks: Array<HeaderCallback>,
+    headers_finalized: bool,
     frame new(fd: int) ret Response {
         local res: Response;
         res.client_fd = fd;
@@ -233,6 +239,8 @@ struct Response {
         res.keep_alive = false;
         res.completions = Array<CompletionCallback>.new(0);
         res.completed = false;
+        res.header_hooks = Array<HeaderCallback>.new(0);
+        res.headers_finalized = false;
         return res;
     }
     frame status(this: *Response, code: int) ret *Response {
@@ -317,6 +325,7 @@ struct Response {
         if (this.headers_sent) {
             return;
         }
+        this.finalizeHeaders();
         local sb: StringBuilder = StringBuilder.new(256);
         local number: char[32];
         sprintf(cast<string>(&number[0]), "%d", this.status_code);
@@ -432,6 +441,31 @@ struct Response {
     frame redirect(this: *Response, location: string) {
         this.status(302).setHeader("Location", location).end();
     }
+    # Registers a hook that may change the status and headers just before
+    # they are written, whichever of send, json, write or end writes them.
+    # The hook receives `req`, which it borrows, and this response. Hooks run
+    # once, most recently registered first, so middleware sees the response
+    # in the reverse of the order it saw the request. A hook that throws
+    # stops the write and propagates the exception. State a hook captures
+    # must outlive the response.
+    frame beforeHeaders(this: *Response, req: *Request, hook: Lambda<void>(*Request, *Response)) {
+        if (this.headers_sent || this.headers_finalized) {
+            throw "Response headers already sent";
+        }
+        this.header_hooks.push(HeaderCallback { request: req, run: hook });
+    }
+    frame finalizeHeaders(this: *Response) {
+        if (this.headers_finalized) {
+            return;
+        }
+        this.headers_finalized = true;
+        local i: int = this.header_hooks.len() - 1;
+        loop (i >= 0) {
+            local hook: HeaderCallback = this.header_hooks.get(i);
+            hook.run(hook.request, this);
+            i = i - 1;
+        }
+    }
     # Callbacks borrow the request and response after the final write attempt.
     frame onComplete(this: *Response, handler: Lambda<void>(*Request, *Response)) {
         if (this.completed) {
@@ -458,6 +492,7 @@ struct Response {
     frame destroy(this: *Response) {
         this.headers.destroy();
         this.completions.destroy();
+        this.header_hooks.destroy();
     }
 }
 

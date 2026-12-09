@@ -11,6 +11,7 @@ import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Url], [ParsedUrl] from "std/url.bpl";
+import [Encrypter] from "./encryption.bpl";
 import strcmp, strlen, free from "std/c.bpl";
 
 extern time(out: *long) ret long;
@@ -20,6 +21,7 @@ export [SessionStore];
 export session;
 export csrfToken;
 export verifyCsrf;
+export [VerifyCsrfToken];
 export [ValidationRedirect];
 export oldInput;
 export previousUrl;
@@ -250,10 +252,30 @@ frame csrfToken(req: *Request) ret String {
     return current.get("_token").unwrap();
 }
 
-frame matchesCsrf(req: *Request, token: string) ret bool {
+# Laravel's getTokenFromRequest: the `_token` field, else X-CSRF-TOKEN, else
+# (with an encrypter) the decrypted X-XSRF-TOKEN header that JavaScript
+# copies from the XSRF-TOKEN cookie, minus its 41-character cookie prefix.
+frame matchesCsrf(req: *Request, token: string, encrypter: *Encrypter) ret bool {
     local proposed: string = token;
     if ((proposed == nullptr) || (proposed[0] == 0)) {
         proposed = req.header("x-csrf-token").unwrapOr(nullptr);
+    }
+    local decrypted: String = String.new(nullptr);
+    local decryptedOwner: *String = &decrypted;
+    defer decryptedOwner.destroy();
+    if (((proposed == nullptr) || (proposed[0] == 0)) && (encrypter != nullptr)) {
+        local header: string = req.header("x-xsrf-token").unwrapOr(nullptr);
+        if (header != nullptr) {
+            try {
+                decrypted.destroy();
+                decrypted = encrypter.decryptString(header);
+            } catch {
+                decrypted = String.new(nullptr);
+            }
+            if ((decrypted.data != nullptr) && (decrypted.length > 41)) {
+                proposed = cast<string>(cast<*u8>(decrypted.data) + 41);
+            }
+        }
     }
     if ((proposed == nullptr) || (strlen(proposed) != 64)) {
         return false;
@@ -269,25 +291,82 @@ frame matchesCsrf(req: *Request, token: string) ret bool {
     return (expected.length == 64) && Hmac.equal(cast<*u8>(expected.data), cast<*u8>(proposed), 64);
 }
 
-frame requestMatchesCsrf(req: *Request) ret bool {
+frame requestMatchesCsrf(req: *Request, encrypter: *Encrypter) ret bool {
     if (hasMediaType(req, "application/x-www-form-urlencoded")) {
         local parsed: Option<Form> = Form.tryParse(req.body, req.body_length);
         if (parsed.isSome()) {
             local form: Form = parsed.unwrap();
             local owner: *Form = &form;
             defer owner.destroy();
-            return matchesCsrf(req, form.get("_token").unwrapOr(nullptr));
+            return matchesCsrf(req, form.get("_token").unwrapOr(nullptr), encrypter);
         }
     }
-    return matchesCsrf(req, nullptr);
+    return matchesCsrf(req, nullptr, encrypter);
 }
 
+frame readingRequest(req: *Request) ret bool {
+    return (req.method == HttpMethod.GET) || (req.method == HttpMethod.HEAD) || (req.method == HttpMethod.OPTIONS);
+}
+
+# CSRF protection without the XSRF-TOKEN cookie: `_token` or X-CSRF-TOKEN.
 frame verifyCsrf(req: *Request, res: *Response, next: MiddlewareNext) {
-    if ((req.method == HttpMethod.GET) || (req.method == HttpMethod.HEAD) || (req.method == HttpMethod.OPTIONS) || requestMatchesCsrf(req)) {
+    if (readingRequest(req) || requestMatchesCsrf(req, nullptr)) {
         next();
         return;
     }
     res.status(419).json("{\"error\":\"CSRF token mismatch\"}");
+}
+
+# Laravel's VerifyCsrfToken. Writes are checked against the session token
+# from `_token`, X-CSRF-TOKEN or the encrypted X-XSRF-TOKEN header, and
+# every response carries the token in an XSRF-TOKEN cookie that scripts can
+# read (not HttpOnly) for the session lifetime, for EncryptCookies to
+# encrypt. Register it after the session middleware; it borrows the
+# encrypter and must outlive the application.
+struct VerifyCsrfToken {
+    encrypter: *Encrypter,
+    addHttpCookie: bool,
+    options: CookieOptions,
+
+    # `store` supplies the cookie lifetime, path and Secure flag.
+    frame new(encrypter: *Encrypter, store: *SessionStore) ret VerifyCsrfToken {
+        if ((encrypter == nullptr) || (store == nullptr)) {
+            throw "VerifyCsrfToken requires an encrypter and a session store";
+        }
+        local options: CookieOptions = store.options;
+        options.http_only = false;
+        options.max_age = cast<long>(store.lifetime);
+        return VerifyCsrfToken { encrypter: encrypter, addHttpCookie: true, options: options };
+    }
+
+    # Stops adding the XSRF-TOKEN cookie ($addHttpCookie = false).
+    frame withoutCookie(this: *VerifyCsrfToken) ret *VerifyCsrfToken {
+        this.addHttpCookie = false;
+        return this;
+    }
+
+    frame handle(this: *VerifyCsrfToken, req: *Request, res: *Response, next: MiddlewareNext) {
+        if (readingRequest(req) || requestMatchesCsrf(req, this.encrypter)) {
+            if (this.addHttpCookie) {
+                res.beforeHeaders(req, this.addCookie);
+            }
+            next();
+            return;
+        }
+        res.status(419).json("{\"error\":\"CSRF token mismatch\"}");
+    }
+
+    # Runs as the headers are written, so a token regenerated by the handler
+    # is the one sent. Skipped once the session has closed.
+    frame addCookie(this: *VerifyCsrfToken, req: *Request, res: *Response) {
+        if (req.session_context == nullptr) {
+            return;
+        }
+        local token: String = csrfToken(req);
+        local owner: *String = &token;
+        defer owner.destroy();
+        Cookies.set(res, "XSRF-TOKEN", token.toString(), &this.options);
+    }
 }
 
 frame oldInputKey(key: *StringBuilder, field: string) {

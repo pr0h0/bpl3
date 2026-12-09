@@ -12,7 +12,10 @@ import [Env] from "std/env.bpl";
 import [Hmac], [HmacSha1] from "std/hmac.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import free, malloc, memcpy, memset, strlen, strncmp from "std/c.bpl";
+import [Option] from "std/option.bpl";
+import [Request], [Response], [Cookies] from "bpl-express";
+import [MiddlewareNext] from "./src/routes.bpl";
+import free, malloc, memcpy, memset, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern dlopen(path: string, flags: int) ret *void;
 extern dlsym(handle: *void, name: string) ret *void;
@@ -20,6 +23,7 @@ extern dlclose(handle: *void) ret int;
 
 export [Encrypter];
 export [Crypt];
+export [EncryptCookies];
 
 global CIPHER_AES_128_CBC: int = 0;
 global CIPHER_AES_256_CBC: int = 1;
@@ -752,5 +756,312 @@ struct Crypt {
         local encrypter: Encrypter = Encrypter.fromEnvironment();
         defer encrypter.destroy();
         return encrypter.decrypt(payload);
+    }
+}
+
+frame hexValue(ch: char) ret int {
+    if ((ch >= '0') && (ch <= '9')) {
+        return cast<int>(ch) - 48;
+    }
+    if ((ch >= 'a') && (ch <= 'f')) {
+        return (cast<int>(ch) - 97) + 10;
+    }
+    if ((ch >= 'A') && (ch <= 'F')) {
+        return (cast<int>(ch) - 65) + 10;
+    }
+    return -1;
+}
+
+# Decodes %XX escapes in `text[start..end)` (PHP decodes cookie values).
+frame appendPercentDecoded(out: *StringBuilder, text: string, start: int, end: int) {
+    local i: int = start;
+    loop (i < end) {
+        if ((text[i] == '%') && ((i + 2) < end) && (hexValue(text[i + 1]) >= 0) && (hexValue(text[i + 2]) >= 0)) {
+            local byte: int = (hexValue(text[i + 1]) * 16) + hexValue(text[i + 2]);
+            if (byte == 0) {
+                out.append("%00");
+            } else {
+                out.appendChar(cast<char>(byte));
+            }
+            i = i + 3;
+        } else {
+            out.appendChar(text[i]);
+            i = i + 1;
+        }
+    }
+}
+
+# PHP's rawurlencode, as Symfony writes cookie values: everything except
+# letters, digits and -_.~ becomes %XX.
+frame appendRawUrlEncoded(out: *StringBuilder, text: string) {
+    local digits: string = "0123456789ABCDEF";
+    local i: int = 0;
+    loop (text[i] != 0) {
+        local ch: char = text[i];
+        local plain: bool = ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '-') || (ch == '_') || (ch == '.') || (ch == '~');
+        if (plain) {
+            out.appendChar(ch);
+        } else {
+            local byte: int = cast<int>(cast<u8>(ch));
+            out.appendChar('%');
+            out.appendChar(digits[byte >> 4]);
+            out.appendChar(digits[byte & 15]);
+        }
+        i = i + 1;
+    }
+}
+
+# RFC 6265 cookie-octets, which bpl-express requires of cookie values.
+frame cookieOctets(text: string) ret bool {
+    local i: int = 0;
+    loop (text[i] != 0) {
+        local code: int = cast<int>(cast<u8>(text[i]));
+        if ((code <= 32) || (code >= 127) || (code == 34) || (code == 44) || (code == 59) || (code == 92)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+frame cookieSpace(ch: char) ret bool {
+    return (ch == ' ') || (ch == '\t');
+}
+
+# Laravel's EncryptCookies middleware. Incoming cookies are decrypted (a
+# cookie that does not decrypt, or whose name prefix does not match, is
+# dropped) before later middleware read them; outgoing Set-Cookie values
+# are encrypted just before the headers are written. Values carry
+# Laravel's CookieValuePrefix and are rawurlencoded as Symfony writes them,
+# so a PHP application sharing APP_KEY reads these cookies and BPL reads
+# PHP's. The middleware borrows the encrypter and excepted names and must
+# outlive every response it handles. Register it before the session.
+struct EncryptCookies {
+    encrypter: *Encrypter,
+    excepted: Array<string>,
+
+    frame new(encrypter: *Encrypter) ret EncryptCookies {
+        if (encrypter == nullptr) {
+            throw "Missing encrypter";
+        }
+        return EncryptCookies { encrypter: encrypter, excepted: Array<string>.new(0) };
+    }
+
+    frame destroy(this: *EncryptCookies) {
+        this.excepted.destroy();
+    }
+
+    # Leaves the named cookie unencrypted, like `$except` and
+    # encryptCookies(except: [...]). The name is borrowed.
+    frame except(this: *EncryptCookies, name: string) ret *EncryptCookies {
+        if ((name == nullptr) || (name[0] == 0)) {
+            throw "Invalid cookie name";
+        }
+        this.excepted.push(name);
+        return this;
+    }
+
+    frame isDisabled(this: *EncryptCookies, name: string) ret bool {
+        loop (local i: int = 0; i < this.excepted.len(); i = i + 1) {
+            if (strcmp(this.excepted.get(i), name) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    frame handle(this: *EncryptCookies, req: *Request, res: *Response, next: MiddlewareNext) {
+        this.decryptRequest(req);
+        res.beforeHeaders(req, this.encryptResponse);
+        next();
+    }
+
+    # The plaintext of one cookie value, or None. Previous keys decrypt too,
+    # and the prefix may have been made with any of the keys.
+    frame decryptCookie(this: *EncryptCookies, name: string, value: string) ret Option<String> {
+        local decoded: StringBuilder = StringBuilder.new(cast<int>(strlen(value)));
+        local decodedOwner: *StringBuilder = &decoded;
+        defer decodedOwner.destroy();
+        appendPercentDecoded(&decoded, value, 0, cast<int>(strlen(value)));
+        local plain: String = String.new("");
+        try {
+            plain.destroy();
+            plain = this.encrypter.decryptString(decoded.toString());
+        } catch {
+            return Option<String>.None;
+        }
+        local plainOwner: *String = &plain;
+        defer plainOwner.destroy();
+        local prefix: StringBuilder = StringBuilder.new(48);
+        local prefixOwner: *StringBuilder = &prefix;
+        defer prefixOwner.destroy();
+        local count: int = this.encrypter.previous.len() + 1;
+        loop (local k: int = 0; k < count; k = k + 1) {
+            local key: *u8 = this.encrypter.key;
+            if (k > 0) {
+                key = this.encrypter.previous.get(k - 1);
+            }
+            cookiePrefixFor(key, this.encrypter.keyLength, name, &prefix);
+            if ((plain.length >= prefix.len()) && (strncmp(plain.toString(), prefix.toString(), cast<long>(prefix.len())) == 0)) {
+                local rest: String = plain.substring(prefix.len(), plain.length - prefix.len());
+                if (!cookieOctets(rest.toString())) {
+                    rest.destroy();
+                    return Option<String>.None;
+                }
+                return Option<String>.Some(rest);
+            }
+        }
+        return Option<String>.None;
+    }
+
+    # Rewrites the request's Cookie header with decrypted values.
+    frame decryptRequest(this: *EncryptCookies, req: *Request) {
+        local header: Option<string> = req.header("cookie");
+        if (!header.isSome()) {
+            return;
+        }
+        local text: string = header.unwrap();
+        local rebuilt: StringBuilder = StringBuilder.new(cast<int>(strlen(text)));
+        local rebuiltOwner: *StringBuilder = &rebuilt;
+        defer rebuiltOwner.destroy();
+        local name: StringBuilder = StringBuilder.new(32);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        local value: StringBuilder = StringBuilder.new(64);
+        local valueOwner: *StringBuilder = &value;
+        defer valueOwner.destroy();
+        local size: int = cast<int>(strlen(text));
+        local pos: int = 0;
+        loop (pos < size) {
+            loop ((pos < size) && (cookieSpace(text[pos]) || (text[pos] == ';'))) {
+                pos = pos + 1;
+            }
+            local end: int = pos;
+            loop ((end < size) && (text[end] != ';')) {
+                end = end + 1;
+            }
+            local equals: int = pos;
+            loop ((equals < end) && (text[equals] != '=')) {
+                equals = equals + 1;
+            }
+            if ((equals < end) && (equals > pos)) {
+                local nameEnd: int = equals;
+                loop ((nameEnd > pos) && cookieSpace(text[nameEnd - 1])) {
+                    nameEnd = nameEnd - 1;
+                }
+                local valueStart: int = equals + 1;
+                loop ((valueStart < end) && cookieSpace(text[valueStart])) {
+                    valueStart = valueStart + 1;
+                }
+                local valueEnd: int = end;
+                loop ((valueEnd > valueStart) && cookieSpace(text[valueEnd - 1])) {
+                    valueEnd = valueEnd - 1;
+                }
+                name.clear();
+                value.clear();
+                loop (local i: int = pos; i < nameEnd; i = i + 1) {
+                    name.appendChar(text[i]);
+                }
+                loop (local j: int = valueStart; j < valueEnd; j = j + 1) {
+                    value.appendChar(text[j]);
+                }
+                if (this.isDisabled(name.toString())) {
+                    this.appendPair(&rebuilt, name.toString(), value.toString());
+                } else {
+                    local plain: Option<String> = this.decryptCookie(name.toString(), value.toString());
+                    if (plain.isSome()) {
+                        local decrypted: String = plain.unwrap();
+                        this.appendPair(&rebuilt, name.toString(), decrypted.toString());
+                        decrypted.destroy();
+                    }
+                }
+            }
+            pos = end + 1;
+        }
+        if (rebuilt.len() == 0) {
+            req.headers.remove("cookie");
+        } else {
+            req.headers.set("cookie", rebuilt.toString());
+        }
+    }
+
+    frame appendPair(this: *EncryptCookies, out: *StringBuilder, name: string, value: string) {
+        if (out.len() > 0) {
+            out.append("; ");
+        }
+        out.append(name);
+        out.appendChar('=');
+        out.append(value);
+    }
+
+    # Encrypts the value of each queued Set-Cookie header in place. Empty
+    # values (cookies being cleared) and excepted names are left as set.
+    frame encryptResponse(this: *EncryptCookies, _req: *Request, res: *Response) {
+        local queued: Array<string> = res.headers.getAll("set-cookie");
+        local originals: Array<String> = Array<String>.new(queued.len());
+        loop (local i: int = 0; i < queued.len(); i = i + 1) {
+            originals.push(String.new(queued.get(i)));
+        }
+        queued.destroy();
+        local failure: string = nullptr;
+        loop (local k: int = 0; k < originals.len(); k = k + 1) {
+            local original: String = originals.get(k);
+            if (failure == nullptr) {
+                try {
+                    this.encryptHeader(res, original.toString());
+                } catch (message: string) {
+                    failure = message;
+                }
+            }
+            original.destroy();
+        }
+        originals.destroy();
+        if (failure != nullptr) {
+            throw failure;
+        }
+    }
+
+    frame encryptHeader(this: *EncryptCookies, res: *Response, header: string) {
+        local equals: int = 0;
+        loop ((header[equals] != 0) && (header[equals] != '=')) {
+            equals = equals + 1;
+        }
+        if (header[equals] != '=') {
+            return;
+        }
+        local valueEnd: int = equals + 1;
+        loop ((header[valueEnd] != 0) && (header[valueEnd] != ';')) {
+            valueEnd = valueEnd + 1;
+        }
+        if (valueEnd == (equals + 1)) {
+            return;
+        }
+        local name: StringBuilder = StringBuilder.new(32);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        loop (local i: int = 0; i < equals; i = i + 1) {
+            name.appendChar(header[i]);
+        }
+        if (this.isDisabled(name.toString())) {
+            return;
+        }
+        local plain: StringBuilder = StringBuilder.new(64);
+        local plainOwner: *StringBuilder = &plain;
+        defer plainOwner.destroy();
+        this.encrypter.cookiePrefix(name.toString(), &plain);
+        loop (local j: int = equals + 1; j < valueEnd; j = j + 1) {
+            plain.appendChar(header[j]);
+        }
+        local sealed: String = this.encrypter.encryptString(plain.toString());
+        local sealedOwner: *String = &sealed;
+        defer sealedOwner.destroy();
+        local replacement: StringBuilder = StringBuilder.new(sealed.length + 128);
+        local replacementOwner: *StringBuilder = &replacement;
+        defer replacementOwner.destroy();
+        replacement.append(name.toString());
+        replacement.appendChar('=');
+        appendRawUrlEncoded(&replacement, sealed.toString());
+        replacement.append(cast<string>(cast<*u8>(header) + valueEnd));
+        Cookies.queue(res, replacement.toString(), header);
     }
 }

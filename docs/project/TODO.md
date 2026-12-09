@@ -166,8 +166,8 @@ describes shipped APIs.
       overriding real variables, expands `${NAME}` like phpdotenv, and
       exposes `APP_ENV` and `APP_DEBUG`. `key:generate` writes `APP_KEY`,
       and the encrypter reads and writes Laravel's AES-CBC/GCM payloads
-      with previous-key rotation. Configuration caching and encrypted
-      cookies remain open.
+      with previous-key rotation. `EncryptCookies` encrypts and decrypts
+      cookies in Laravel's format. Configuration caching remains open.
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,
@@ -194,7 +194,8 @@ describes shipped APIs.
       CSRF token alone. Previous-page redirects use a local Referer, the
       last session page, or a configured fallback. Optional retention of the
       previous ID during regeneration, trusted-proxy URL handling, origin
-      verification, and encrypted XSRF cookies remain open.
+      verification remain open. `VerifyCsrfToken` issues the encrypted
+      XSRF-TOKEN cookie and accepts the X-XSRF-TOKEN header.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.
       Typed gates support named abilities, default denials, explicit guest
