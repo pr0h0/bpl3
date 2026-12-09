@@ -1994,7 +1994,39 @@ as `assertEquals` does. A null `json` only requires the key.
 rendered no view fails these assertions with "The response is not a
 view." Import `ViewRecorder` from `bpl-laravel/testing`.
 
-`assertJson` with closures (AssertableJson) is not available yet.
+### Fluent JSON
+
+`assertJsonWith(callback)` is `assertJson` with a closure. The callback
+receives an `AssertableJson` for the response JSON:
+
+```bpl
+frame user(json: *AssertableJson) {
+    json.whereType("id", "integer").where("name", "\"Ada\"").missing("password").etc();
+}
+
+frame users(json: *AssertableJson) {
+    json.hasWith("data", 2, user).where("meta.total", "2");
+}
+
+response.assertJsonWith(users);
+```
+
+- `has(key)`, `hasCount(key, n)`, and `hasWith(key, n, callback)`. The
+  last scopes into the first of `n` items, or into the property itself
+  when `n` is negative.
+- `count(key, n)` and `countItems(n)`.
+- `where(key, json)` and `whereNot(key, json)`, which compare identical
+  JSON with object keys sorted.
+- `whereType(key, "integer|null")`, with PHP's type names: string,
+  integer, double, boolean, array and null.
+- `missing(key)`.
+- `scope(key, callback)`, `first(callback)` and `each(callback)`.
+- `etc()`.
+
+As in Laravel, a scope fails when it ends with properties it never
+touched ("Unexpected properties were found in scope [data.0]."), unless
+it called `etc()`. A root list is not checked. `hasAll`, `missingAll`,
+`whereAll` and `whereContains` are not available yet.
 
 ## Localization
 

@@ -26,6 +26,7 @@ extern strstr(haystack: string, needle: string) ret string;
 export [TestClient];
 export [TestResponse];
 export [ViewRecorder];
+export [AssertableJson];
 
 global TEST_ROOT: string = "http://localhost";
 
@@ -743,6 +744,358 @@ frame jsonSubset(expected: *JsonValue, actual: *JsonValue) ret bool {
     return false;
 }
 
+# PHP's gettype() of a decoded JSON value, lowercased.
+frame jsonTypeName(value: *JsonValue) ret string {
+    if ((value == nullptr) || value.isNull()) {
+        return "null";
+    }
+    if (value.isBool()) {
+        return "boolean";
+    }
+    if (value.isNumber()) {
+        if (value.exact) {
+            return "integer";
+        }
+        return "double";
+    }
+    if (value.isString()) {
+        return "string";
+    }
+    return "array";
+}
+
+# Illuminate\Testing\Fluent\AssertableJson: assertJsonWith's fluent
+# assertions over one scope of the response JSON. Each property a method
+# touches counts as interacted; when a scope ends, every property of an
+# object or list must have been, unless etc() was called.
+struct AssertableJson {
+    value: *JsonValue,
+    path: String,
+    interactions: Array<String>,
+    owner: *TestResponse,
+    strict: bool,
+
+    frame scoped(value: *JsonValue, path: string, owner: *TestResponse) ret AssertableJson {
+        return AssertableJson { value: value, path: String.new(path), interactions: Array<String> { data: nullptr, capacity: 0, length: 0 }, owner: owner, strict: true };
+    }
+
+    frame destroy(this: *AssertableJson) {
+        this.path.destroy();
+        loop (local i: int = 0; i < this.interactions.len(); i = i + 1) {
+            this.interactions.getRef(i).destroy();
+        }
+        this.interactions.destroy();
+    }
+
+    frame dotPath(this: *AssertableJson, key: string, out: *StringBuilder) {
+        if (this.path.length > 0) {
+            out.append(this.path.data);
+            if (key != nullptr) {
+                out.appendChar('.');
+            }
+        }
+        if (key != nullptr) {
+            out.append(key);
+        }
+    }
+
+    frame failProperty(this: *AssertableJson, key: string, suffix: string) {
+        local message: StringBuilder = StringBuilder.new(80);
+        message.append("Property [");
+        this.dotPath(key, &message);
+        message.append("] ");
+        message.append(suffix);
+        this.owner.fail(&message);
+    }
+
+    frame prop(this: *AssertableJson, key: string) ret *JsonValue {
+        if ((key == nullptr) || (this.value == nullptr)) {
+            return this.value;
+        }
+        return this.value.path(key);
+    }
+
+    # The key of the i-th property: an object key or a list index.
+    frame keyOf(value: *JsonValue, index: int, out: *StringBuilder) {
+        out.clear();
+        if (value.isObject()) {
+            out.append(value.keyAt(index));
+        } else {
+            out.appendInt(index);
+        }
+    }
+
+    frame interactsWith(this: *AssertableJson, key: string) {
+        local prefix: StringBuilder = StringBuilder.new(16);
+        loop (local i: int = 0; (key[i] != 0) && (key[i] != '.'); i = i + 1) {
+            prefix.appendChar(key[i]);
+        }
+        loop (local i: int = 0; i < this.interactions.len(); i = i + 1) {
+            if (strcmp(this.interactions.getRef(i).data, prefix.toString()) == 0) {
+                prefix.destroy();
+                return;
+            }
+        }
+        this.interactions.push(String.new(prefix.toString()));
+        prefix.destroy();
+    }
+
+    frame hasInteracted(this: *AssertableJson, key: string) ret bool {
+        loop (local i: int = 0; i < this.interactions.len(); i = i + 1) {
+            if (strcmp(this.interactions.getRef(i).data, key) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # has($key): the dotted property exists.
+    frame has(this: *AssertableJson, key: string) ret *AssertableJson {
+        if (this.prop(key) == nullptr) {
+            this.failProperty(key, "does not exist.");
+        }
+        this.interactsWith(key);
+        return this;
+    }
+
+    # has($key, $length).
+    frame hasCount(this: *AssertableJson, key: string, length: int) ret *AssertableJson {
+        this.has(key);
+        return this.count(key, length);
+    }
+
+    # has($key, $callback) when `length` is negative: `callback` scopes
+    # into the property. has($key, $length, $callback) otherwise: the
+    # property has `length` items and `callback` scopes into the first.
+    frame hasWith(this: *AssertableJson, key: string, length: int, callback: Lambda<void>(*AssertableJson)) ret *AssertableJson {
+        this.has(key);
+        if (length < 0) {
+            return this.scope(key, callback);
+        }
+        local path: StringBuilder = StringBuilder.new(32);
+        this.dotPath(key, &path);
+        local child: AssertableJson = AssertableJson.scoped(this.prop(key), path.toString(), this.owner);
+        path.destroy();
+        local childOwner: *AssertableJson = &child;
+        defer childOwner.destroy();
+        child.countItems(length);
+        child.first(callback);
+        child.etc();
+        return this;
+    }
+
+    # count($key, $length): the property has `length` items.
+    frame count(this: *AssertableJson, key: string, length: int) ret *AssertableJson {
+        local target: *JsonValue = this.prop(key);
+        local size: int = 0;
+        if ((target != nullptr) && (target.isArray() || target.isObject())) {
+            size = target.len();
+        } else if ((target != nullptr) && !target.isNull()) {
+            size = -1;
+        }
+        if (size != length) {
+            this.failProperty(key, "does not have the expected size.");
+        }
+        return this;
+    }
+
+    # count($length): this scope has `length` items.
+    frame countItems(this: *AssertableJson, length: int) ret *AssertableJson {
+        local size: int = -1;
+        if ((this.value != nullptr) && (this.value.isArray() || this.value.isObject())) {
+            size = this.value.len();
+        }
+        if (size != length) {
+            if (this.path.length > 0) {
+                this.failProperty(nullptr, "does not have the expected size.");
+            }
+            local message: StringBuilder = StringBuilder.new(48);
+            message.append("Root level does not have the expected size.");
+            this.owner.fail(&message);
+        }
+        return this;
+    }
+
+    # where($key, $expected): the property is identical to `json`, with
+    # object keys compared in sorted order.
+    frame where(this: *AssertableJson, key: string, json: string) ret *AssertableJson {
+        this.has(key);
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local left: String = canonicalText(expected);
+        local right: String = canonicalText(this.prop(key));
+        expected.destroy();
+        local same: bool = strcmp(left.data, right.data) == 0;
+        left.destroy();
+        right.destroy();
+        if (!same) {
+            this.failProperty(key, "does not match the expected value.");
+        }
+        return this;
+    }
+
+    frame whereNot(this: *AssertableJson, key: string, json: string) ret *AssertableJson {
+        this.has(key);
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local left: String = canonicalText(expected);
+        local right: String = canonicalText(this.prop(key));
+        local same: bool = strcmp(left.data, right.data) == 0;
+        right.destroy();
+        if (same) {
+            local suffix: StringBuilder = StringBuilder.new(64);
+            suffix.append("contains a value that should be missing: [");
+            suffix.append(key);
+            suffix.append(", ");
+            if (expected.isString()) {
+                suffix.append(expected.asString(""));
+            } else {
+                suffix.append(left.data);
+            }
+            suffix.append("]");
+            local text: String = String.new(suffix.toString());
+            suffix.destroy();
+            left.destroy();
+            expected.destroy();
+            local textOwner: *String = &text;
+            defer textOwner.destroy();
+            this.failProperty(key, text.data);
+        }
+        left.destroy();
+        expected.destroy();
+        return this;
+    }
+
+    # whereType($key, $type): PHP type names ("string", "integer",
+    # "double", "boolean", "array", "null"), several joined with "|".
+    frame whereType(this: *AssertableJson, key: string, types: string) ret *AssertableJson {
+        this.has(key);
+        local actual: string = jsonTypeName(this.prop(key));
+        local length: ulong = strlen(actual);
+        local found: bool = false;
+        local start: int = 0;
+        loop (local i: int = 0; !found; i = i + 1) {
+            if ((types[i] == '|') || (types[i] == 0)) {
+                if ((cast<ulong>(i - start) == length) && (strncmp(cast<string>(&types[start]), actual, length) == 0)) {
+                    found = true;
+                }
+                if (types[i] == 0) {
+                    break;
+                }
+                start = i + 1;
+            }
+        }
+        if (!found) {
+            local suffix: StringBuilder = StringBuilder.new(48);
+            suffix.append("is not of expected type [");
+            suffix.append(types);
+            suffix.append("].");
+            local text: String = String.new(suffix.toString());
+            suffix.destroy();
+            local textOwner: *String = &text;
+            defer textOwner.destroy();
+            this.failProperty(key, text.data);
+        }
+        return this;
+    }
+
+    # missing($key): the dotted property does not exist.
+    frame missing(this: *AssertableJson, key: string) ret *AssertableJson {
+        if (this.prop(key) != nullptr) {
+            this.failProperty(key, "was found while it was expected to be missing.");
+        }
+        return this;
+    }
+
+    # scope($key, $callback): `callback` asserts on the property.
+    frame scope(this: *AssertableJson, key: string, callback: Lambda<void>(*AssertableJson)) ret *AssertableJson {
+        local target: *JsonValue = this.prop(key);
+        this.interactsWith(key);
+        local path: StringBuilder = StringBuilder.new(32);
+        this.dotPath(key, &path);
+        local child: AssertableJson = AssertableJson.scoped(target, path.toString(), this.owner);
+        path.destroy();
+        local childOwner: *AssertableJson = &child;
+        defer childOwner.destroy();
+        callback(&child);
+        child.interacted();
+        return this;
+    }
+
+    # first($callback): `callback` asserts on the first item.
+    frame first(this: *AssertableJson, callback: Lambda<void>(*AssertableJson)) ret *AssertableJson {
+        if ((this.value == nullptr) || !(this.value.isArray() || this.value.isObject()) || (this.value.len() == 0)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            if (this.path.length == 0) {
+                message.append("Cannot scope directly onto the first element of the root level because it is empty.");
+            } else {
+                message.append("Cannot scope directly onto the first element of property [");
+                message.append(this.path.data);
+                message.append("] because it is empty.");
+            }
+            this.owner.fail(&message);
+        }
+        local key: StringBuilder = StringBuilder.new(16);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        AssertableJson.keyOf(this.value, 0, &key);
+        this.interactsWith(key.toString());
+        return this.scope(key.toString(), callback);
+    }
+
+    # each($callback): `callback` asserts on every item.
+    frame each(this: *AssertableJson, callback: Lambda<void>(*AssertableJson)) ret *AssertableJson {
+        if ((this.value == nullptr) || !(this.value.isArray() || this.value.isObject()) || (this.value.len() == 0)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            if (this.path.length == 0) {
+                message.append("Cannot scope directly onto each element of the root level because it is empty.");
+            } else {
+                message.append("Cannot scope directly onto each element of property [");
+                message.append(this.path.data);
+                message.append("] because it is empty.");
+            }
+            this.owner.fail(&message);
+        }
+        local key: StringBuilder = StringBuilder.new(16);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        loop (local i: int = 0; i < this.value.len(); i = i + 1) {
+            AssertableJson.keyOf(this.value, i, &key);
+            this.interactsWith(key.toString());
+            this.scope(key.toString(), callback);
+        }
+        return this;
+    }
+
+    # etc(): properties this scope did not touch are allowed.
+    frame etc(this: *AssertableJson) ret *AssertableJson {
+        this.strict = false;
+        return this;
+    }
+
+    # interacted(): every property of the scope was touched (or etc()).
+    frame interacted(this: *AssertableJson) {
+        if (!this.strict || (this.value == nullptr) || !(this.value.isArray() || this.value.isObject())) {
+            return;
+        }
+        local key: StringBuilder = StringBuilder.new(16);
+        loop (local i: int = 0; i < this.value.len(); i = i + 1) {
+            AssertableJson.keyOf(this.value, i, &key);
+            if (!this.hasInteracted(key.toString())) {
+                key.destroy();
+                local message: StringBuilder = StringBuilder.new(64);
+                if (this.path.length == 0) {
+                    message.append("Unexpected properties were found on the root level.");
+                } else {
+                    message.append("Unexpected properties were found in scope [");
+                    message.append(this.path.data);
+                    message.append("].");
+                }
+                this.owner.fail(&message);
+            }
+        }
+        key.destroy();
+    }
+}
+
 # Illuminate\Testing\TestResponse over a captured response.
 struct TestResponse {
     response: ClientResponse,
@@ -1295,6 +1648,21 @@ struct TestResponse {
             this.fail(&message);
         }
         expected.destroy();
+        return this;
+    }
+
+    # assertJson(fn (AssertableJson $json) => ...): `callback` asserts on
+    # the response JSON fluently. For an object, every top-level property
+    # must be touched unless the callback calls etc().
+    frame assertJsonWith(this: *TestResponse, callback: Lambda<void>(*AssertableJson)) ret *TestResponse {
+        local root: *JsonValue = this.decoded();
+        local scope: AssertableJson = AssertableJson.scoped(root, "", this);
+        local scopeOwner: *AssertableJson = &scope;
+        defer scopeOwner.destroy();
+        callback(&scope);
+        if (root.isObject()) {
+            scope.interacted();
+        }
         return this;
     }
 

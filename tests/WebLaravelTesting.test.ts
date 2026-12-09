@@ -14,7 +14,7 @@ const skip =
 // encrypted cookies, followed redirects, exceptions as 500s), and
 // TestResponse's assertions pass silently or throw Laravel's messages.
 const source = String.raw`import [Application], [Request], [Response], [RouteGroup] from "bpl-laravel";
-import [TestClient], [TestResponse] from "bpl-laravel/testing";
+import [TestClient], [TestResponse], [AssertableJson] from "bpl-laravel/testing";
 import [HttpData] from "bpl-laravel/http";
 import [Encrypter], [EncryptCookies] from "bpl-laravel/encryption";
 import [Cookies], [CookieOptions] from "bpl-express";
@@ -77,6 +77,62 @@ frame boom(_req: *Request, _res: *Response) {
 
 frame empty(_req: *Request, res: *Response) {
     res.status(204).end();
+}
+
+frame userShape(json: *AssertableJson) {
+    json.whereType("id", "integer").whereType("name", "string").has("tags").etc();
+}
+
+frame eachUser(json: *AssertableJson) {
+    json.each(userShape);
+}
+
+frame listShape(json: *AssertableJson) {
+    json.hasWith("data", 2, userShape).hasWith("data", -1, eachUser).where("meta", "{\"total\":2}").where("data.0.name", "\"Ada\"").whereNot("data.1.name", "\"Ada\"").missing("links").hasCount("data.0.tags", 2);
+}
+
+frame onlyData(json: *AssertableJson) {
+    json.has("data");
+}
+
+frame firstId(json: *AssertableJson) {
+    json.where("id", "1");
+}
+
+frame unscoped(json: *AssertableJson) {
+    json.hasWith("data", 2, firstId).etc();
+}
+
+frame wrongTotal(json: *AssertableJson) {
+    json.where("meta.total", "3").etc();
+}
+
+frame noEmail(json: *AssertableJson) {
+    json.has("data.0.email");
+}
+
+frame threeUsers(json: *AssertableJson) {
+    json.hasCount("data", 3);
+}
+
+frame totalType(json: *AssertableJson) {
+    json.whereType("meta.total", "string|null");
+}
+
+frame noMeta(json: *AssertableJson) {
+    json.missing("meta");
+}
+
+frame notAda(json: *AssertableJson) {
+    json.whereNot("data.0.name", "\"Ada\"");
+}
+
+frame emptyFirst(json: *AssertableJson) {
+    json.first(firstId);
+}
+
+frame emptyTags(json: *AssertableJson) {
+    json.hasWith("data.1.tags", -1, emptyFirst).etc();
 }
 
 # Prints the assertion's message, or "pass".
@@ -147,6 +203,53 @@ frame main() ret int {
     local list: TestResponse = client.getJson("/users");
     list.assertOk().assertJson("{\"meta\":{\"total\":2}}").assertJson("{\"data\":[{\"name\":\"Ada\"}]}").assertJsonPath("data.1.name", "\"Bob\"").assertJsonPath("meta.total", "2").assertJsonCount(2, "data").assertJsonCount(2, "data.0.tags").assertJsonFragment("{\"name\":\"Bob\",\"id\":2}").assertJsonMissing("{\"name\":\"Eve\"}").assertJsonMissingPath("data.2").assertJsonStructure("{\"data\":{\"*\":[\"id\",\"name\",\"tags\"]},\"meta\":[\"total\"]}").assertExactJson("{\"meta\":{\"total\":2},\"data\":[{\"tags\":[\"a\",\"b\"],\"name\":\"Ada\",\"id\":1},{\"id\":2,\"name\":\"Bob\",\"tags\":[]}]}");
     report("json", nullptr);
+    list.assertJsonWith(listShape);
+    report("fluent", nullptr);
+    try {
+        list.assertJsonWith(onlyData);
+    } catch (e: string) {
+        report("fluent root", e);
+    }
+    try {
+        list.assertJsonWith(unscoped);
+    } catch (e: string) {
+        report("fluent scope", e);
+    }
+    try {
+        list.assertJsonWith(wrongTotal);
+    } catch (e: string) {
+        report("fluent where", e);
+    }
+    try {
+        list.assertJsonWith(noEmail);
+    } catch (e: string) {
+        report("fluent has", e);
+    }
+    try {
+        list.assertJsonWith(threeUsers);
+    } catch (e: string) {
+        report("fluent count", e);
+    }
+    try {
+        list.assertJsonWith(totalType);
+    } catch (e: string) {
+        report("fluent type", e);
+    }
+    try {
+        list.assertJsonWith(noMeta);
+    } catch (e: string) {
+        report("fluent missing", e);
+    }
+    try {
+        list.assertJsonWith(notAda);
+    } catch (e: string) {
+        report("fluent not", e);
+    }
+    try {
+        list.assertJsonWith(emptyTags);
+    } catch (e: string) {
+        report("fluent first", e);
+    }
     try {
         list.assertJsonPath("data.0.name", "\"Eve\"");
     } catch (e: string) {
@@ -305,6 +408,16 @@ test.skipIf(skip)(
           "header missing: Header [X-Missing] not present on response.",
           "client error: Expected response status code [>=400, < 500] but received 200.",
           "json: pass",
+          "fluent: pass",
+          "fluent root: Unexpected properties were found on the root level.",
+          "fluent scope: Unexpected properties were found in scope [data.0].",
+          "fluent where: Property [meta.total] does not match the expected value.",
+          "fluent has: Property [data.0.email] does not exist.",
+          "fluent count: Property [data] does not have the expected size.",
+          "fluent type: Property [meta.total] is not of expected type [string|null].",
+          "fluent missing: Property [meta] was found while it was expected to be missing.",
+          "fluent not: Property [data.0.name] contains a value that should be missing: [data.0.name, Ada]",
+          "fluent first: Cannot scope directly onto the first element of property [data.1.tags] because it is empty.",
           "path: Failed asserting that 'Ada' is identical to 'Eve'.",
           "count: Failed to assert that the response count matched the expected 3",
           'subset: Unable to find JSON: \n\n[{"meta":{"total":3}}]\n\nwithin response JSON:\n\n[{"data":[{"id":1,"name":"Ada","tags":["a","b"]},{"id":2,"name":"Bob","tags":[]}],"meta":{"total":2}}].\n\n',
