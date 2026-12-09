@@ -1077,6 +1077,37 @@ renders `components/alert.blade.html`, `<x-forms.input>` renders
   markup that `{{ }}` writes unescaped; `isEmpty()`, `isNotEmpty()`, and
   `hasActualContent()` test them.
 
+## Localization
+
+Import `Translator`, `Replacements`, and `Lang` from
+`bpl-laravel/translation`. As Laravel's JSON translation files, language
+lines live in `lang/<locale>.json`, keyed by the whole string, and in
+`lang/<locale>/<group>.json`, read with keys such as `messages.welcome` or
+nested `validation.custom.email.required`:
+
+```json
+{ "welcome": "Welcome, :name!", "apples": "{0} None|[1,19] Some|[20,*] Many" }
+```
+
+`Translator.new("lang", "en")` or `Translator.fromEnvironment("lang")`
+(`APP_LOCALE` and `APP_FALLBACK_LOCALE`, both `en` by default) loads files on
+first use. `get(key, &replace)` returns an owned `String`: the locale's JSON
+line, then its group line, then the fallback locale's group line, or the
+key itself. `Replacements.new().set("name", value)` fills `:name`, `:Name`
+(first letter uppercased), and `:NAME` (uppercased), preferring the
+longest name at each colon. `choice(key, count, &replace)` follows
+`trans_choice`: forms separated by `|`, explicit `{n}` and `[a,b]`
+conditions (with `*` for an open end), otherwise the locale's plural rule
+from Laravel's `MessageSelector`, with `:count` set to the number. `has`,
+`hasForLocale`, `setLocale`, `getLocale`, `setFallback`, and `flush`
+complete the API. `Lang.use(&translator)` installs it for `Lang.get`,
+`Lang.choice`, and the `__(key, &replace)` and `transChoice` helpers.
+
+In Blade, `views.useTranslator(&translator)` enables `{{ __('key') }}`,
+`{{ trans('key', ['name' => $user]) }}`, and
+`{{ trans_choice('key', $count) }}` (a collection counts its items), and
+the unescaped `@lang('key')` and `@choice('key', $count)` directives.
+
 ## Providers and ownership
 
 Define a typed services struct for the dependencies your application uses.

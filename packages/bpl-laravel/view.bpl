@@ -1,5 +1,6 @@
 import [Request], [Response], [Routes], [RouteInfo] from "./index.bpl";
 import session, csrfToken, oldInput from "./session.bpl";
+import [Translator], [Replacements] from "./translation.bpl";
 import [TypeInfo], [FieldInfo], {TYPE_KIND_PRIMITIVE}, {TYPE_KIND_STRUCT}, {TYPE_KIND_ARRAY}, {TYPE_KIND_POINTER}, {TYPE_KIND_ENUM} from "std/reflection.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
@@ -1528,6 +1529,33 @@ struct TemplateParser {
             method.text = literalArgument(this.source, argsStart, argsEnd);
             return;
         }
+        if ((strcmp(n, "lang") == 0) || (strcmp(n, "choice") == 0)) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            # Laravel echoes these without escaping.
+            local translated: *Node = newNode(NODE_RAW, line);
+            this.append(translated);
+            local call: *Expr = newExpr(EXPR_CALL);
+            translated.expr = call;
+            if (strcmp(n, "lang") == 0) {
+                call.name = String.new("__");
+            } else {
+                call.name = String.new("trans_choice");
+            }
+            local parser: ExprParser = ExprParser { text: this.source, position: argsStart, end: argsEnd, depth: 0 };
+            loop {
+                call.args.push(parser.parse());
+                parser.skip();
+                if (parser.position >= argsEnd) {
+                    break;
+                }
+                if (!parser.accept(",")) {
+                    throw "Invalid Blade expression";
+                }
+            }
+            return;
+        }
         if (strcmp(n, "json") == 0) {
             if (!hasArgs) {
                 throw "Blade directive expects arguments";
@@ -1980,8 +2008,8 @@ struct TemplateParser {
     }
 
     frame known(this: *TemplateParser, name: string) ret bool {
-        local directives: string[81] = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty", "foreach", "endforeach", "forelse", "endforelse", "break", "continue", "section", "endsection", "show", "stop", "yield", "extends", "include", "csrf", "method", "json", "error", "enderror", "hasSection", "verbatim", "endverbatim", "php", "endphp", "includeIf", "includeWhen", "includeUnless", "switch", "case", "default", "endswitch", "props", "push", "endpush", "prepend", "endprepend", "pushOnce", "endPushOnce", "prependOnce", "endPrependOnce", "stack", "once", "endonce", "class", "style", "checked", "selected", "disabled", "readonly", "required", "for", "endfor", "while", "endwhile", "component", "endcomponent", "parent", "auth", "elseauth", "endauth", "guest", "elseguest", "endguest", "can", "elsecan", "endcan", "cannot", "elsecannot", "endcannot", "canany", "elsecanany", "endcanany"];
-        loop (local i: int = 0; i < 81; i = i + 1) {
+        local directives: string[83] = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty", "foreach", "endforeach", "forelse", "endforelse", "break", "continue", "section", "endsection", "show", "stop", "yield", "extends", "include", "csrf", "method", "json", "error", "enderror", "hasSection", "verbatim", "endverbatim", "php", "endphp", "includeIf", "includeWhen", "includeUnless", "switch", "case", "default", "endswitch", "props", "push", "endpush", "prepend", "endprepend", "pushOnce", "endPushOnce", "prependOnce", "endPrependOnce", "stack", "once", "endonce", "class", "style", "checked", "selected", "disabled", "readonly", "required", "for", "endfor", "while", "endwhile", "component", "endcomponent", "parent", "auth", "elseauth", "endauth", "guest", "elseguest", "endguest", "can", "elsecan", "endcan", "cannot", "elsecannot", "endcannot", "canany", "elsecanany", "endcanany", "lang", "choice"];
+        loop (local i: int = 0; i < 83; i = i + 1) {
             if (strcmp(directives[i], name) == 0) {
                 return true;
             }
@@ -2698,6 +2726,9 @@ struct RenderContext {
             }
             return boolValue(false);
         }
+        if ((strcmp(name, "__") == 0) || (strcmp(name, "trans") == 0) || (strcmp(name, "trans_choice") == 0)) {
+            return this.translate(expr, strcmp(name, "trans_choice") == 0);
+        }
         if (strcmp(name, "csrf_token") == 0) {
             this.argumentCount(expr, 0, 0);
             return this.keep(csrfToken(this.requireRequest()));
@@ -2715,6 +2746,67 @@ struct RenderContext {
             return this.keep(this.views.routeUrl(route.text, expr.args.len() == 2, parameter.text));
         }
         this.fail("Unknown view helper");
+        return nullValue();
+    }
+
+    # __('key', ['name' => $value]) and trans_choice('key', $count, [...]).
+    frame translate(this: *RenderContext, expr: *Expr, choice: bool) ret Value {
+        local first: int = 1;
+        if (choice) {
+            first = 2;
+        }
+        this.argumentCount(expr, first, first + 1);
+        if (this.views.translator == nullptr) {
+            this.fail("Translation helpers require Views.useTranslator()");
+        }
+        local key: Value = this.stringify(this.evaluate(expr.args.get(0)));
+        local count: long = 0;
+        if (choice) {
+            local number: Value = this.evaluate(expr.args.get(1));
+            if (number.kind == VALUE_INT) {
+                count = number.number;
+            } else if (number.kind == VALUE_FLOAT) {
+                count = cast<long>(number.real);
+            } else {
+                local sequence: Sequence = sequenceOf(number);
+                if (!sequence.valid) {
+                    this.fail("trans_choice() expects a number or a countable value");
+                }
+                count = cast<long>(sequence.count);
+            }
+        }
+        local replace: Replacements = Replacements.new();
+        local replaceOwner: *Replacements = &replace;
+        defer replaceOwner.destroy();
+        if (expr.args.len() > first) {
+            local array: *Expr = expr.args.get(first);
+            if (array.kind != EXPR_ARRAY) {
+                this.fail("Translation replacements must be an array literal");
+            }
+            loop (local i: int = 0; i < array.args.len(); i = i + 1) {
+                if (array.keys.get(i) == nullptr) {
+                    this.fail("Translation replacements need string keys");
+                }
+                local name: Value = this.stringify(this.evaluate(array.keys.get(i)));
+                local value: Value = this.stringify(this.evaluate(array.args.get(i)));
+                if ((name.text == nullptr) || (name.text[0] == 0)) {
+                    this.fail("Translation replacements need string keys");
+                }
+                local text: string = value.text;
+                if (text == nullptr) {
+                    text = "";
+                }
+                replace.set(name.text, text);
+            }
+        }
+        try {
+            if (choice) {
+                return this.keep(this.views.translator.choice(key.text, count, &replace));
+            }
+            return this.keep(this.views.translator.get(key.text, &replace));
+        } catch (message: string) {
+            this.fail(message);
+        }
         return nullValue();
     }
 
@@ -3793,12 +3885,19 @@ struct Views {
     lastError: String,
     guards: Array<ViewGuard>,
     abilities: Array<ViewAbility>,
+    translator: *Translator,
 
     frame new(root: string) ret Views {
         if ((root == nullptr) || (root[0] == 0)) {
             throw "Missing views directory";
         }
-        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4) };
+        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr };
+    }
+
+    # The translator behind __(), trans(), trans_choice(), @lang and
+    # @choice; borrowed.
+    frame useTranslator(this: *Views, translator: *Translator) {
+        this.translator = translator;
     }
 
     frame destroy(this: *Views) {

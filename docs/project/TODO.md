@@ -250,7 +250,12 @@ describes shipped APIs.
       `schedule:test` and `schedule:work` (UTC only). Other
       generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
-      points, and first-party package workflows.
+      points, and first-party package workflows. The translator reads
+      Laravel-style JSON locale and group files with fallback locales,
+      :placeholder replacements, `trans_choice` conditions and plural
+      rules, and Blade's `__`, `trans`, `trans_choice`, `@lang` and
+      `@choice`; PHP language files, `lang:publish` and package namespaces
+      remain open.
 
 ### Near-term reliability
 

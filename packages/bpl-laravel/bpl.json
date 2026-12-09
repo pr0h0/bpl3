@@ -7,7 +7,8 @@
     "bpl-express": "file:../bpl-express/bpl-express-0.1.0.tgz",
     "bpl-validation": "file:../bpl-validation/bpl-validation-0.1.0.tgz",
     "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz",
-    "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz"
+    "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz",
+    "bpl-json": "file:../bpl-json/bpl-json-0.1.0.tgz"
   },
   "exports": [
     "index.bpl",
@@ -22,6 +23,7 @@
     "events.bpl",
     "queue.bpl",
     "factory.bpl",
-    "schedule.bpl"
+    "schedule.bpl",
+    "translation.bpl"
   ]
 }
