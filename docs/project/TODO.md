@@ -181,7 +181,9 @@ describes shipped APIs.
       `whereAlphaNumeric`, `whereUuid`, `whereUlid`, `whereIn`, group
       `where` and `Route::pattern`) fall through to later routes when they
       fail. A slash-capable constraint makes the last parameter a catch-all.
-      Multi-segment parameters elsewhere in a route remain open.
+      Trailing optional parameters (`{name?}`) and `Route::defaults` are
+      supported. Multi-segment parameters elsewhere in a route, and
+      optional parameters before other segments, remain open.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
       Runtime Blade views render struct data through reflection with

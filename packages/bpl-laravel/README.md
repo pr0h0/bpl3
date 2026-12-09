@@ -205,6 +205,28 @@ matching uses registration order, with explicit HEAD routes taking priority
 over the GET fallback. Register specific paths before overlapping
 parameterized paths.
 
+### Optional parameters and defaults
+
+A trailing `{name?}` segment is optional, as in Laravel. The route matches
+with or without it. Several optional segments may follow each other, but
+none may precede a required or literal segment, which throws `Optional
+route parameters must be the last segments`. An absent optional parameter
+is missing from `req.getParam`, unless `defaults(name, value)` supplies
+it:
+
+```bpl
+web.get("/greet/{name?}", "greet", greet).defaults("name", "John");
+web.get("/archive/{year?}/{month?}", "archive", archive).whereNumber("year").whereNumber("month");
+web.get("/", "home", home).defaults("page", "home");
+```
+
+`defaults` is `Route::defaults`. It also works for parameters that are not
+in the path. Constraints skip absent optional parameters. When generating
+URLs, an omitted or empty optional parameter drops its segment:
+`archive` with only `year` is `/archive/2024`, and with neither it is
+`/archive`. `/spa/{any?}` with `where("any", ".*")` is Laravel's
+single-page-application catch-all.
+
 ### Route constraints
 
 The verb methods return a `RouteDefinition` for Laravel's fluent `where`

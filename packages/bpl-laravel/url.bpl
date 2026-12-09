@@ -253,13 +253,26 @@ struct UrlGenerator {
             }
             key.clear();
             i = i + 1;
-            loop ((pattern[i] != '}') && (pattern[i] != 0)) {
+            loop ((pattern[i] != '}') && (pattern[i] != '?') && (pattern[i] != 0)) {
                 key.appendChar(pattern[i]);
+                i = i + 1;
+            }
+            local optional: bool = pattern[i] == '?';
+            if (optional) {
                 i = i + 1;
             }
             local value: string = nullptr;
             if (parameters != nullptr) {
                 value = parameters.get(key.toString()).unwrapOr(nullptr);
+            }
+            # An omitted optional parameter drops its segment (Laravel
+            # removes the placeholder and collapses the slashes).
+            if (optional && ((value == nullptr) || (value[0] == 0))) {
+                if (value != nullptr) {
+                    used.push(String.new(key.toString()));
+                }
+                path.truncate(path.len() - 1);
+                continue;
             }
             if (value == nullptr) {
                 local message: StringBuilder = StringBuilder.new(96);

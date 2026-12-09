@@ -108,6 +108,13 @@ struct RouteConstraint {
     }
 }
 
+frame releaseStrings(strings: *Array<String>) {
+    loop (local i: int = 0; i < strings.len(); i = i + 1) {
+        strings.getRef(i).destroy();
+    }
+    strings.destroy();
+}
+
 frame releaseConstraints(constraints: *Array<RouteConstraint>) {
     loop (local i: int = 0; i < constraints.len(); i = i + 1) {
         constraints.getRef(i).destroy();
@@ -122,23 +129,35 @@ struct ConstraintLayer {
     constraint: RouteConstraint,
 }
 
-# Whether `pattern` has the {name} parameter.
+# Whether `pattern` has the {name} or optional {name?} parameter.
 frame patternHasParameter(pattern: string, name: string) ret bool {
     local length: int = cast<int>(strlen(name));
     loop (local i: int = 0; pattern[i] != 0; i = i + 1) {
-        if ((pattern[i] == '{') && (strncmp(&pattern[i + 1], name, cast<long>(length)) == 0) && (pattern[i + 1 + length] == '}')) {
-            return true;
+        if ((pattern[i] == '{') && (strncmp(&pattern[i + 1], name, cast<long>(length)) == 0)) {
+            local after: char = pattern[i + 1 + length];
+            if ((after == '}') || ((after == '?') && (pattern[i + 2 + length] == '}'))) {
+                return true;
+            }
         }
     }
     return false;
 }
 
-# Whether {name} is the pattern's whole last segment.
+# Whether {name} or {name?} is the pattern's whole last segment.
 frame lastSegmentIs(pattern: string, name: string) ret bool {
     local length: int = cast<int>(strlen(name));
     local total: int = cast<int>(strlen(pattern));
+    if ((total > 1) && (pattern[total - 2] == '?')) {
+        total = total - 1;
+    }
     local start: int = total - length - 3;
-    return (start >= 0) && (pattern[start] == '/') && (pattern[start + 1] == '{') && (strncmp(&pattern[start + 2], name, cast<long>(length)) == 0) && (pattern[total - 1] == '}');
+    return (start >= 0) && (pattern[start] == '/') && (pattern[start + 1] == '{') && (strncmp(&pattern[start + 2], name, cast<long>(length)) == 0) && (pattern[start + 2 + length] != 0) && (pattern[start + 2 + length] != '/') && ((pattern[start + 2 + length] == '}') || (pattern[start + 2 + length] == '?'));
+}
+
+# A Route::defaults() value, used when the request lacks the parameter.
+struct RouteDefault {
+    name: String,
+    value: String,
 }
 
 frame regexSpecial(ch: char) ret bool {
@@ -201,7 +220,10 @@ frame dotSegment(value: string) ret bool {
 
 # Compile complete {parameter} segments to Express patterns. The shape uses
 # anonymous segments so routes that differ only in parameter names collide.
-frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBuilder) {
+# Optional {parameter?} segments must come last; `cuts` (when not null)
+# receives the compiled length before each one, so every prefix is also a
+# router path.
+frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBuilder, cuts: *Array<int>) {
     if ((pattern == nullptr) || (pattern[0] != '/')) {
         throw "Route patterns must begin with /";
     }
@@ -219,13 +241,19 @@ frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBu
         namesOwner.destroy();
     }
     local i: int = 1;
+    local optionalSeen: bool = false;
     loop (pattern[i] != 0) {
         segment.clear();
         local parameter: bool = pattern[i] == '{';
+        local optional: bool = false;
         if (parameter) {
             i = i + 1;
             loop ((pattern[i] != '}') && unreserved(pattern[i])) {
                 segment.appendChar(pattern[i]);
+                i = i + 1;
+            }
+            if (pattern[i] == '?') {
+                optional = true;
                 i = i + 1;
             }
             if ((segment.len() == 0) || (pattern[i] != '}')) {
@@ -238,9 +266,21 @@ frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBu
             names.reserve(names.len() + 1);
             local key: String = String.new(segment.toString());
             names.push(key.data);
+            if (optional) {
+                if (cuts != nullptr) {
+                    cuts.push(compiled.len() - 1);
+                }
+                shape.appendChar('?');
+            } else if (optionalSeen) {
+                throw "Optional route parameters must be the last segments";
+            }
+            optionalSeen = optionalSeen || optional;
             compiled.appendChar(':');
             shape.appendChar(':');
         } else {
+            if (optionalSeen) {
+                throw "Optional route parameters must be the last segments";
+            }
             loop (unreserved(pattern[i])) {
                 segment.appendChar(pattern[i]);
                 i = i + 1;
@@ -417,7 +457,9 @@ struct MiddlewareCall {
 
 struct RouteEntry {
     info: RouteInfo,
-    compiled: String,
+    # Router paths: one per optional-parameter prefix, then the full path.
+    compiled: Array<String>,
+    defaults: Array<RouteDefault>,
     shape: String,
     handler: RouteHandler,
     before: RouteHandler,
@@ -434,8 +476,9 @@ struct RouteEntry {
             if ((this.info.catchAll != nullptr) && (strcmp(key, this.info.catchAll) == 0)) {
                 key = "*";
             }
+            # An absent optional parameter is not checked.
             local value: string = params.get(key).unwrapOr(nullptr);
-            if ((value == nullptr) || (value[0] == 0) || !constraint.regex.matches(value)) {
+            if ((value != nullptr) && ((value[0] == 0) || !constraint.regex.matches(value))) {
                 return false;
             }
         }
@@ -487,7 +530,27 @@ struct RouteEntry {
         }
     }
 
-    # The router path: the Express form of the pattern, whose last
+    # The router paths for the compiled pattern: its prefixes before each
+    # optional parameter ("/" for an empty prefix), then routerPath().
+    frame routerPaths(this: *RouteEntry, compiled: string, cuts: *Array<int>) ret Array<String> {
+        local paths: Array<String> = Array<String>.new(cuts.len() + 1);
+        loop (local c: int = 0; c < cuts.len(); c = c + 1) {
+            local prefix: StringBuilder = StringBuilder.new(64);
+            local cut: int = cuts.get(c);
+            loop (local i: int = 0; i < cut; i = i + 1) {
+                prefix.appendChar(compiled[i]);
+            }
+            if (cut == 0) {
+                prefix.appendChar('/');
+            }
+            paths.push(String.new(prefix.toString()));
+            prefix.destroy();
+        }
+        paths.push(this.routerPath(compiled));
+        return paths;
+    }
+
+    # The full router path: the Express form of the pattern, whose last
     # parameter becomes a trailing "*" when its constraint spans segments.
     frame routerPath(this: *RouteEntry, compiled: string) ret String {
         this.info.catchAll = nullptr;
@@ -511,8 +574,8 @@ struct RouteEntry {
         return String.new(out.toString());
     }
 
-    # Recomputes the router path after a constraint change and updates this
-    # route's router registrations, which borrow the path.
+    # Recomputes the router paths after a constraint change and updates
+    # this route's router registrations, which borrow the paths.
     frame refresh(this: *RouteEntry) {
         local plain: StringBuilder = StringBuilder.new(64);
         local plainOwner: *StringBuilder = &plain;
@@ -520,15 +583,47 @@ struct RouteEntry {
         local shape: StringBuilder = StringBuilder.new(64);
         local shapeOwner: *StringBuilder = &shape;
         defer shapeOwner.destroy();
-        compilePattern(this.info.pattern, &plain, &shape);
-        local next: String = this.routerPath(plain.toString());
-        this.router.retarget(this.compiled.data, next.data, this.accepts);
-        this.compiled.destroy();
+        local cuts: Array<int> = Array<int>.new(2);
+        local cutsOwner: *Array<int> = &cuts;
+        defer cutsOwner.destroy();
+        compilePattern(this.info.pattern, &plain, &shape, &cuts);
+        local next: Array<String> = this.routerPaths(plain.toString(), &cuts);
+        loop (local i: int = 0; i < next.len(); i = i + 1) {
+            this.router.retarget(this.compiled.getRef(i).data, next.getRef(i).data, this.accepts);
+        }
+        releaseStrings(&this.compiled);
         this.compiled = next;
+    }
+
+    # Route::defaults(): stores `value` for `name`, replacing an earlier
+    # default.
+    frame setDefault(this: *RouteEntry, name: string, value: string) {
+        loop (local i: int = 0; i < this.defaults.len(); i = i + 1) {
+            local existing: *RouteDefault = this.defaults.getRef(i);
+            if (strcmp(existing.name.data, name) == 0) {
+                existing.value.destroy();
+                existing.value = String.new(value);
+                return;
+            }
+        }
+        this.defaults.push(RouteDefault { name: String.new(name), value: String.new(value) });
+    }
+
+    # Fills parameters the request lacks from the route's defaults.
+    frame applyDefaults(this: *RouteEntry, req: *Request) {
+        loop (local i: int = 0; i < this.defaults.len(); i = i + 1) {
+            local entry: *RouteDefault = this.defaults.getRef(i);
+            if (!req.params.has(entry.name.data)) {
+                local key: String = String.new(entry.name.data);
+                local value: String = String.new(entry.value.data);
+                req.params.set(key.data, value.data);
+            }
+        }
     }
 
     frame handle(this: *RouteEntry, req: *Request, res: *Response) {
         this.nameCatchAll(req);
+        this.applyDefaults(req);
         req.setState("route.name", this.info.name);
         # Register the matched route's entire completion stack, even when a
         # handler short-circuits the incoming middleware pipeline.
@@ -545,7 +640,12 @@ struct RouteEntry {
     frame destroy(this: *RouteEntry) {
         this.steps.destroy();
         releaseConstraints(&this.constraints);
-        this.compiled.destroy();
+        releaseStrings(&this.compiled);
+        loop (local i: int = 0; i < this.defaults.len(); i = i + 1) {
+            this.defaults.getRef(i).name.destroy();
+            this.defaults.getRef(i).value.destroy();
+        }
+        this.defaults.destroy();
         this.shape.destroy();
         free(this.info.pattern);
         free(this.info.name);
@@ -951,7 +1051,10 @@ struct Routes {
         local shape: StringBuilder = StringBuilder.new(64);
         local shapeOwner: *StringBuilder = &shape;
         defer shapeOwner.destroy();
-        compilePattern(pattern, &compiled, &shape);
+        local cuts: Array<int> = Array<int>.new(2);
+        local cutsOwner: *Array<int> = &cuts;
+        defer cutsOwner.destroy();
+        compilePattern(pattern, &compiled, &shape, &cuts);
         loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
             local route: *RouteEntry = this.entries.get(i);
             if (strcmp(name, route.info.name) == 0) {
@@ -969,7 +1072,7 @@ struct Routes {
             throw "Route allocation failed";
         }
         local info: RouteInfo = RouteInfo { method: methods.primary, pattern: nullptr, name: nullptr, methods: methods, catchAll: nullptr };
-        entry[0] = RouteEntry { info: info, compiled: String.new(nullptr), shape: String.new(nullptr), steps: Array<*MiddlewareLayer>.new(0), handler: handler, before: middleware, constraints: Array<RouteConstraint>.new(0), router: router };
+        entry[0] = RouteEntry { info: info, compiled: Array<String> { data: nullptr, capacity: 0, length: 0 }, defaults: Array<RouteDefault> { data: nullptr, capacity: 0, length: 0 }, shape: String.new(nullptr), steps: Array<*MiddlewareLayer>.new(0), handler: handler, before: middleware, constraints: Array<RouteConstraint>.new(0), router: router };
         local registered: bool = false;
         local completed: *bool = &registered;
         defer {
@@ -983,7 +1086,7 @@ struct Routes {
         entry.info.pattern = pathCopy.data;
         this.inheritConstraints(entry, constraints);
         entry.compiled.destroy();
-        entry.compiled = entry.routerPath(compiled.toString());
+        entry.compiled = entry.routerPaths(compiled.toString(), &cuts);
         local nameCopy: String = String.new(name);
         entry.info.name = nameCopy.data;
         local previous: int = router.routes.len();
@@ -997,10 +1100,13 @@ struct Routes {
             if (!methods.includes(known[i])) {
                 continue;
             }
-            if (entry.constraints.len() > 0) {
-                router.onGuarded(known[i], entry.compiled.data, entry.handle, entry.accepts);
-            } else {
-                router.on(known[i], entry.compiled.data, entry.handle);
+            loop (local v: int = 0; v < entry.compiled.len(); v = v + 1) {
+                local path: string = entry.compiled.getRef(v).data;
+                if (entry.constraints.len() > 0) {
+                    router.onGuarded(known[i], path, entry.handle, entry.accepts);
+                } else {
+                    router.on(known[i], path, entry.handle);
+                }
             }
         }
         this.entries.push(entry);
@@ -1023,14 +1129,30 @@ frame buildUrl(info: RouteInfo, parameters: *Map<string, string>) ret String {
         if (pattern[i] == '{') {
             key.clear();
             i = i + 1;
-            loop (pattern[i] != '}') {
+            loop ((pattern[i] != '}') && (pattern[i] != '?')) {
                 key.appendChar(pattern[i]);
                 i = i + 1;
+            }
+            local optional: bool = pattern[i] == '?';
+            if (optional) {
+                i = i + 1;
+            }
+            local value: string = nullptr;
+            if (parameters != nullptr) {
+                value = parameters.get(key.toString()).unwrapOr(nullptr);
+            }
+            # An omitted optional parameter drops its segment.
+            if (optional && ((value == nullptr) || (value[0] == 0))) {
+                if (value != nullptr) {
+                    used = used + 1;
+                }
+                result.truncate(result.len() - 1);
+                i = i + 1;
+                continue;
             }
             if (parameters == nullptr) {
                 throw "Missing route parameter";
             }
-            local value: string = parameters.get(key.toString()).unwrapOr(nullptr);
             appendEncoded(&result, value, (info.catchAll != nullptr) && (strcmp(info.catchAll, key.toString()) == 0));
             used = used + 1;
         } else {
@@ -1040,6 +1162,9 @@ frame buildUrl(info: RouteInfo, parameters: *Map<string, string>) ret String {
     }
     if ((parameters != nullptr) && (parameters.size() != used)) {
         throw "Unexpected route parameters";
+    }
+    if (result.len() == 0) {
+        result.appendChar('/');
     }
     return String.new(result.toString());
 }
@@ -1239,6 +1364,17 @@ struct RouteDefinition {
         }
         this.entry.constrain(RouteConstraint.create(name, source));
         this.entry.refresh();
+        return this;
+    }
+
+    # Route::defaults(): `value` stands in for `name` when the request does
+    # not supply it, such as an absent optional parameter or a parameter
+    # the route does not have.
+    frame defaults(this: RouteDefinition, name: string, value: string) ret RouteDefinition {
+        if ((name == nullptr) || (name[0] == 0) || (value == nullptr)) {
+            throw "A route default requires a parameter name and a value";
+        }
+        this.entry.setDefault(name, value);
         return this;
     }
 

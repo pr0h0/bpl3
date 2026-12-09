@@ -4360,6 +4360,7 @@ frame appendString(this: *StringBuilder, str: String)
 frame appendChar(this: *StringBuilder, ch: char)
 frame appendInt(this: *StringBuilder, value: int)
 frame clear(this: *StringBuilder)
+frame truncate(this: *StringBuilder, length: int)
 frame len(this: *StringBuilder) ret int
 frame appendLong(this: *StringBuilder, value: long)
 frame appendFloat(this: *StringBuilder, value: float)

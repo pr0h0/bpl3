@@ -233,6 +233,20 @@ struct StringBuilder {
     }
 
     /#
+        Shortens the contents to their first `length` bytes, keeping the
+        memory. Throws when `length` is negative or past the end.
+    #/
+    frame truncate(this: *StringBuilder, length: int) {
+        if ((length < 0) || (length > this.length)) {
+            throw "StringBuilder.truncate: length out of range";
+        }
+        this.length = length;
+        if (this.buffer != nullptr) {
+            this.buffer[length] = cast<char>(0);
+        }
+    }
+
+    /#
         Returns the current length
     #/
     frame len(this: *StringBuilder) ret int {
