@@ -327,7 +327,7 @@ describes shipped APIs.
       and the rendered view (assertViewIs/assertViewHas/
       assertViewMissing through a ViewRecorder) and fluent JSON
       (assertJsonWith/AssertableJson with scopes and the interaction
-      check); AssertableJson's hasAll/missingAll/whereAll/whereContains,
+      check, plus hasAll/hasAny/missingAll/whereAll/whereContains);
       Dusk-style browser tests and parallel testing remain open. The translator reads
       Laravel-style JSON locale and group files with fallback locales,
       :placeholder replacements, `trans_choice` conditions and plural

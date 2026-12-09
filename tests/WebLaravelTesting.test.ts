@@ -135,6 +135,53 @@ frame emptyTags(json: *AssertableJson) {
     json.hasWith("data.1.tags", -1, emptyFirst).etc();
 }
 
+frame collections(json: *AssertableJson) {
+    local keys: Array<string> = Array<string>.new(2);
+    local keysOwner: *Array<string> = &keys;
+    defer keysOwner.destroy();
+    keys.push("data");
+    keys.push("meta");
+    local gone: Array<string> = Array<string>.new(2);
+    local goneOwner: *Array<string> = &gone;
+    defer goneOwner.destroy();
+    gone.push("links");
+    gone.push("errors");
+    local some: Array<string> = Array<string>.new(2);
+    local someOwner: *Array<string> = &some;
+    defer someOwner.destroy();
+    some.push("links");
+    some.push("meta");
+    local pairs: Array<string> = Array<string>.new(4);
+    local pairsOwner: *Array<string> = &pairs;
+    defer pairsOwner.destroy();
+    pairs.push("meta.total");
+    pairs.push("2");
+    pairs.push("data.0.name");
+    pairs.push("\"Ada\"");
+    json.hasAll(&keys).missingAll(&gone).hasAny(&some).whereAll(&pairs).whereContains("data.0.tags", "\"b\"").whereContains("data.0.tags", "[\"a\",\"b\"]").whereContains("data", "{\"id\":2,\"name\":\"Bob\",\"tags\":[]}");
+}
+
+frame noneOf(json: *AssertableJson) {
+    local gone: Array<string> = Array<string>.new(2);
+    local goneOwner: *Array<string> = &gone;
+    defer goneOwner.destroy();
+    gone.push("links");
+    gone.push("errors");
+    json.hasAny(&gone);
+}
+
+frame tagsContain(json: *AssertableJson) {
+    json.whereContains("data.0.tags", "[\"a\",\"z\",true,null]").etc();
+}
+
+frame idsContain(json: *AssertableJson) {
+    json.scope("data", eachId).etc();
+}
+
+frame eachId(json: *AssertableJson) {
+    json.whereContains("id", "[1,2]").whereContains("id", "\"1\"");
+}
+
 # Prints the assertion's message, or "pass".
 frame report(label: string, message: string) {
     if (message == nullptr) {
@@ -249,6 +296,23 @@ frame main() ret int {
         list.assertJsonWith(emptyTags);
     } catch (e: string) {
         report("fluent first", e);
+    }
+    try {
+        list.assertJsonWith(collections);
+        report("fluent collections", nullptr);
+        list.assertJsonWith(noneOf);
+    } catch (e: string) {
+        report("fluent any", e);
+    }
+    try {
+        list.assertJsonWith(tagsContain);
+    } catch (e: string) {
+        report("fluent contains", e);
+    }
+    try {
+        list.assertJsonWith(idsContain);
+    } catch (e: string) {
+        report("fluent contains field", e);
     }
     try {
         list.assertJsonPath("data.0.name", "\"Eve\"");
@@ -418,6 +482,10 @@ test.skipIf(skip)(
           "fluent missing: Property [meta] was found while it was expected to be missing.",
           "fluent not: Property [data.0.name] contains a value that should be missing: [data.0.name, Ada]",
           "fluent first: Cannot scope directly onto the first element of property [data.1.tags] because it is empty.",
+          "fluent collections: pass",
+          "fluent any: None of properties [links, errors] exist.",
+          "fluent contains: Property [data.0.tags] does not contain [z, 1, ].",
+          "fluent contains field: Property [id] does not contain [1].",
           "path: Failed asserting that 'Ada' is identical to 'Eve'.",
           "count: Failed to assert that the response count matched the expected 3",
           'subset: Unable to find JSON: \n\n[{"meta":{"total":3}}]\n\nwithin response JSON:\n\n[{"data":[{"id":1,"name":"Ada","tags":["a","b"]},{"id":2,"name":"Bob","tags":[]}],"meta":{"total":2}}].\n\n',

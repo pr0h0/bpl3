@@ -2176,13 +2176,22 @@ response.assertJsonWith(users);
 - `whereType(key, "integer|null")`, with PHP's type names: string,
   integer, double, boolean, array and null.
 - `missing(key)`.
+- `hasAll(&keys)`, `hasAny(&keys)` and `missingAll(&keys)`, which take an
+  `Array<string>`. `hasAny` fails with "None of properties [a, b] exist.".
+- `whereAll(&bindings)`, where the array alternates keys and expected JSON
+  values.
+- `whereContains(key, json)`. Each expected value, either the items of a
+  JSON list or the value itself, must be strictly equal to one of the
+  property's items or to an item's `key` field. A scalar property counts
+  as one item, and a missing property searches the current scope. Failures
+  read "Property [tags] does not contain [z, 1].", with values converted to
+  strings as PHP does.
 - `scope(key, callback)`, `first(callback)` and `each(callback)`.
 - `etc()`.
 
 As in Laravel, a scope fails when it ends with properties it never
 touched ("Unexpected properties were found in scope [data.0]."), unless
-it called `etc()`. A root list is not checked. `hasAll`, `missingAll`,
-`whereAll` and `whereContains` are not available yet.
+it called `etc()`. A root list is not checked.
 
 ## Localization
 

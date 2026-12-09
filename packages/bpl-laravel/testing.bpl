@@ -764,6 +764,60 @@ frame jsonTypeName(value: *JsonValue) ret string {
     return "array";
 }
 
+# Whether two JSON values are identical (PHP's ===): same type and value,
+# object keys compared in sorted order.
+frame jsonIdentical(left: *JsonValue, right: *JsonValue) ret bool {
+    if ((left == nullptr) || (right == nullptr)) {
+        return left == right;
+    }
+    if (strcmp(jsonTypeName(left), jsonTypeName(right)) != 0) {
+        return false;
+    }
+    local a: String = canonicalText(left);
+    local b: String = canonicalText(right);
+    local same: bool = strcmp(a.data, b.data) == 0;
+    a.destroy();
+    b.destroy();
+    return same;
+}
+
+# Collection::containsStrict($key, $search) or containsStrict($search) over
+# the items of `actual` (a scalar is a one-item collection).
+frame jsonContainsStrict(actual: *JsonValue, search: *JsonValue, key: string) ret bool {
+    if ((actual == nullptr) || !(actual.isArray() || actual.isObject())) {
+        return jsonIdentical(actual, search);
+    }
+    loop (local i: int = 0; i < actual.len(); i = i + 1) {
+        local item: *JsonValue = actual.at(i);
+        if (jsonIdentical(item, search)) {
+            return true;
+        }
+        if ((item != nullptr) && item.isObject() && (item.path(key) != nullptr) && jsonIdentical(item.path(key), search)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# PHP's string conversion of a scalar, for implode(): strings as is,
+# true as "1", false and null as "".
+frame appendPhpString(out: *StringBuilder, value: *JsonValue) {
+    if ((value == nullptr) || value.isNull()) {
+        return;
+    }
+    if (value.isString()) {
+        out.append(value.asString(""));
+    } else if (value.isBool()) {
+        if (value.asBool(false)) {
+            out.appendChar('1');
+        }
+    } else {
+        local text: String = canonicalText(value);
+        out.append(text.data);
+        text.destroy();
+    }
+}
+
 # Illuminate\Testing\Fluent\AssertableJson: assertJsonWith's fluent
 # assertions over one scope of the response JSON. Each property a method
 # touches counts as interacted; when a scope ends, every property of an
@@ -994,6 +1048,107 @@ struct AssertableJson {
             defer textOwner.destroy();
             this.failProperty(key, text.data);
         }
+        return this;
+    }
+
+    # hasAll($keys): every property exists.
+    frame hasAll(this: *AssertableJson, keys: *Array<string>) ret *AssertableJson {
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            this.has(keys.get(i));
+        }
+        return this;
+    }
+
+    # hasAny($keys): at least one property exists. Every key counts as
+    # interacted with.
+    frame hasAny(this: *AssertableJson, keys: *Array<string>) ret *AssertableJson {
+        local found: bool = false;
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            if (this.prop(keys.get(i)) != nullptr) {
+                found = true;
+            }
+        }
+        if (!found) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("None of properties [");
+            loop (local i: int = 0; i < keys.len(); i = i + 1) {
+                if (i > 0) {
+                    message.append(", ");
+                }
+                message.append(keys.get(i));
+            }
+            message.append("] exist.");
+            this.owner.fail(&message);
+        }
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            this.interactsWith(keys.get(i));
+        }
+        return this;
+    }
+
+    # missingAll($keys): no property exists.
+    frame missingAll(this: *AssertableJson, keys: *Array<string>) ret *AssertableJson {
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            this.missing(keys.get(i));
+        }
+        return this;
+    }
+
+    # whereAll($bindings): `bindings` alternates keys and expected JSON
+    # values, each checked with where().
+    frame whereAll(this: *AssertableJson, bindings: *Array<string>) ret *AssertableJson {
+        if ((bindings.len() % 2) != 0) {
+            throw "whereAll takes key and JSON value pairs";
+        }
+        loop (local i: int = 0; i < bindings.len(); i = i + 2) {
+            this.where(bindings.get(i), bindings.get(i + 1));
+        }
+        return this;
+    }
+
+    # whereContains($key, $expected): every expected value (the items of a
+    # JSON list, else the value itself) is strictly equal to an item of the
+    # property, or to an item's `key` field. A missing property searches
+    # this scope.
+    frame whereContains(this: *AssertableJson, key: string, json: string) ret *AssertableJson {
+        local actual: *JsonValue = this.prop(key);
+        if ((actual == nullptr) || actual.isNull()) {
+            actual = this.value;
+        }
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local expectedOwner: *JsonValue = expected;
+        defer expectedOwner.destroy();
+        local missing: StringBuilder = StringBuilder.new(32);
+        local missingOwner: *StringBuilder = &missing;
+        defer missingOwner.destroy();
+        local count: int = 1;
+        if (expected.isArray()) {
+            count = expected.len();
+        }
+        local absent: int = 0;
+        loop (local i: int = 0; i < count; i = i + 1) {
+            local search: *JsonValue = expected;
+            if (expected.isArray()) {
+                search = expected.at(i);
+            }
+            if (!jsonContainsStrict(actual, search, key)) {
+                if (absent > 0) {
+                    missing.append(", ");
+                }
+                appendPhpString(&missing, search);
+                absent = absent + 1;
+            }
+        }
+        if (absent > 0) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Property [");
+            message.append(key);
+            message.append("] does not contain [");
+            message.append(missing.toString());
+            message.append("].");
+            this.owner.fail(&message);
+        }
+        this.interactsWith(key);
         return this;
     }
 
