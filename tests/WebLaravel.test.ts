@@ -833,6 +833,12 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(run("migrate:status")).toMatch(
         /0001_01_01_000000_create_notes_table\s+\[1\] Ran/,
       );
+      expect(run("schedule:list")).toMatch(
+        /^ {2}\* \* \* \* \* {2}notes queue:work --stop-when-empty {2}Next Due: /,
+      );
+      expect(run("schedule:run")).toContain(
+        "Running [notes queue:work --stop-when-empty]\n  DONE\n",
+      );
 
       const probe = createServer();
       await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));

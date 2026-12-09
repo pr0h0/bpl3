@@ -21,6 +21,7 @@
     "cache.bpl",
     "events.bpl",
     "queue.bpl",
-    "factory.bpl"
+    "factory.bpl",
+    "schedule.bpl"
   ]
 }

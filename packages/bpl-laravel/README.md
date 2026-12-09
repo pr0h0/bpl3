@@ -704,6 +704,56 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
 
 All commands print Laravel's messages.
 
+## Task scheduling
+
+Import `Schedule` and `ScheduleCommands` from `bpl-laravel/schedule`. As
+Laravel's `routes/console.php`, define the schedule with `command`, which
+runs a console command line in-process, and `call`, which runs a
+`Lambda<void>()`:
+
+```bpl
+frame defineSchedule(schedule: *Schedule) {
+    schedule.command("emails:send --force").dailyAt("13:00").weekdays();
+    schedule.call(pruneTokens).everyFiveMinutes().name("prune tokens");
+}
+```
+
+The frequency methods edit a five-field cron expression the way Laravel's
+`ManagesFrequencies` does, so they combine: `cron(expression)`,
+`everyMinute`, `everyTwoMinutes` through `everyThirtyMinutes`, `hourly`,
+`hourlyAt(minute)`, `everyOddHour`, `everyTwoHours`, `everyThreeHours`,
+`everyFourHours`, `everySixHours`, `daily`, `dailyAt("H:MM")`,
+`twiceDaily(first, second)`, `twiceDailyAt`, `weekdays`, `weekends`,
+`mondays` through `sundays`, `days("1,3")`, `weekly`, `weeklyOn(day, time)`,
+`monthly`, `monthlyOn(day, time)`, `twiceMonthly`, `lastDayOfMonth(time)`,
+`quarterly`, `quarterlyOn`, `yearly`, and `yearlyOn(month, day, time)`.
+`between(start, end)` and `unlessBetween` limit the time of day,
+`when(check)` and `skip(check)` take `Lambda<bool>()` filters, and
+`environments("staging, production")` limits `APP_ENV`. `before`, `after`,
+`onSuccess`, and `onFailure` add hooks. `withoutOverlapping(minutes)` skips a
+run while the previous one holds its lock; give the schedule a cache with
+`schedule.useCache(&cache)`. `name(label)` (or `description`) labels the
+task. Times are UTC, Laravel's default application timezone.
+
+`CronExpression.parse(expression)` accepts `*`, lists, ranges, steps, month
+and weekday names, `?`, 7 for Sunday, and `L` for the last day of the month;
+when both day fields are restricted, either matches. `matches(timestamp)`
+tests a minute and `next(timestamp)` finds the next due one. Invalid fields
+throw "Invalid CRON field value X at position N".
+
+`ScheduleCommands.new(&schedule)` registers:
+
+- `schedule:run` runs the tasks due this minute, printing
+  `  <time> Running [task]` and `DONE` or `FAIL`. It prints "No scheduled
+  commands are ready to run." when none is due and exits with 1 when a task
+  failed (a non-zero command exit or a thrown callback).
+- `schedule:list` prints each expression, task, and next due time.
+- `schedule:test [--name=Name]` runs one task now.
+- `schedule:work` runs `schedule:run` at the start of every minute.
+
+Run `schedule:run` from cron every minute (`* * * * * cd /app && ./notes
+schedule:run`) or keep `schedule:work` running.
+
 ## Schema builder and migrations
 
 Import `Schema`, `Blueprint`, `Migrator`, and `MigrationCommands` from

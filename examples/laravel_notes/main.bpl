@@ -2,8 +2,9 @@ import [Console], [Environment], [KeyCommands], [MakeCommands] from "bpl-laravel
 import [MigrationCommands] from "bpl-laravel/database";
 import [CacheCommands] from "bpl-laravel/cache";
 import [QueueCommands] from "bpl-laravel/queue";
+import [Schedule], [ScheduleCommands] from "bpl-laravel/schedule";
 import defineJobs from "./app/jobs.bpl";
-import registerCommands, openDatabase from "./routes/console.bpl";
+import registerCommands, defineSchedule, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
 import defineSeeders from "./database/seeders.bpl";
 import printf from "std/c.bpl";
@@ -29,6 +30,12 @@ frame main(argc: int, argv: *string) ret int {
     cache.register(&console);
     local queue: QueueCommands = QueueCommands.new(openDatabase, defineJobs);
     queue.register(&console);
+    local schedule: Schedule = Schedule.new();
+    local scheduleOwner: *Schedule = &schedule;
+    defer scheduleOwner.destroy();
+    defineSchedule(&schedule);
+    local scheduler: ScheduleCommands = ScheduleCommands.new(&schedule);
+    scheduler.register(&console);
     registerCommands(&console);
     return console.run(argc, argv);
 }

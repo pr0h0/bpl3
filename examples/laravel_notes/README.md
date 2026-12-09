@@ -40,7 +40,10 @@ the last batch, and `migrate:fresh` to drop every table and migrate again.
 `database/seeders/`, which adds a welcome note through the note factory in
 `database/factories/`; `./notes make:seeder
 UserSeeder` adds a seeder and rewrites `database/seeders.bpl`. Schema and
-seed commands need `--force` when `APP_ENV` is `production`. Run
+seed commands need `--force` when `APP_ENV` is `production`.
+`routes/console.bpl` defines the task schedule; run `./notes schedule:run`
+from cron every minute (or keep `./notes schedule:work` running) and list it
+with `./notes schedule:list`. Run
 `./notes --help` for the complete list.
 
 Generate application files with the `make:*` commands, then rebuild:

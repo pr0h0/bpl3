@@ -215,10 +215,8 @@ describes shipped APIs.
       Laravel's call, callSilent and callOnce. Model factories support
       count, state, sequence, set, has/for relations, afterCreating, raw and
       createOne with an en_US Faker subset and unique(), plus
-      `make:factory`. The typed query builder
-      supports comparison,
-      OR, null, and IN filters, multi-key ordering, limit and offset,
-      get, count, exists, simple and length-aware pagination, and
+      `make:factory`. The typed query builder supports comparison, OR,
+      null, and IN filters, multi-key ordering, limit and offset, get, count, exists, simple and length-aware pagination, and
       insert, update, and delete, with nested and negated filter groups,
       range and column comparisons, sum/avg/min/max, pluck and value
       reads, find/findOrFail, chunking, increment/decrement, inner, left,
@@ -245,7 +243,11 @@ describes shipped APIs.
       into `failed_jobs`; `queue:work`, `queue:failed`, `queue:retry`,
       `queue:forget`, `queue:flush`, `queue:clear`, `make:job`,
       `make:queue-table` and `make:queue-failed-table` are implemented.
-      Batches, chains, unique jobs and job middleware remain open. Other
+      Batches, chains, unique jobs and job middleware remain open. The
+      task scheduler runs commands and callbacks on cron expressions with
+      Laravel's frequency helpers, time windows, filters, environments,
+      hooks and overlap locks through `schedule:run`, `schedule:list`,
+      `schedule:test` and `schedule:work` (UTC only). Other
       generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows.

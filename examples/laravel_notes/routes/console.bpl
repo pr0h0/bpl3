@@ -5,9 +5,11 @@ import configure from "../bootstrap/app.bpl";
 import [Config] from "../config/app.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Views] from "bpl-laravel/view";
+import [Schedule] from "bpl-laravel/schedule";
 import printf from "std/c.bpl";
 
 export registerCommands;
+export defineSchedule;
 export openDatabase;
 
 frame runHttp(config: *Config, database: *SQLite) {
@@ -94,4 +96,10 @@ frame serveCommand(argc: int, _argv: *string) ret int {
 frame registerCommands(console: *Console) {
     console.register("serve", "Start the HTTP server", serveCommand);
     console.register("route:list", "List registered HTTP routes", routesCommand);
+}
+
+# The task schedule `notes schedule:run` checks every minute; run that from
+# cron (* * * * *) or keep `notes schedule:work` running.
+frame defineSchedule(schedule: *Schedule) {
+    schedule.command("queue:work --stop-when-empty").everyMinute();
 }
