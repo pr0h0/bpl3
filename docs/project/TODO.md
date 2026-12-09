@@ -246,8 +246,11 @@ describes shipped APIs.
       `make:queue-table` and `make:queue-failed-table` are implemented.
       Job chains (`Bus::chain`) and unique jobs (`ShouldBeUnique`,
       `ShouldBeUniqueUntilProcessing`) and `Queue::fake` with its
-      assertions are implemented; batches, chain
-      catch callbacks and job middleware remain open. The
+      assertions are implemented, as are job batches (`Bus::batch` over
+      `job_batches` with named then/catch/finally callbacks,
+      `queue:retry-batch`, `queue:prune-batches` and
+      `make:queue-batches-table`); chain catch callbacks, adding jobs to
+      a running batch and job middleware remain open. The
       task scheduler runs commands and callbacks on cron expressions with
       Laravel's frequency helpers, time windows, filters, environments,
       hooks and overlap locks through `schedule:run`, `schedule:list`,

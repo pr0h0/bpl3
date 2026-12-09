@@ -198,6 +198,7 @@ struct MakeCommands {
         console.register("make:factory", "Create a model factory <Name>Factory [--model=Name]", this.makeFactory);
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
+        console.register("make:queue-batches-table", "Create a migration for the batches database table", this.makeQueueBatchesTable);
     }
 
     frame path(this: *MakeCommands, out: *StringBuilder, directory: string) {
@@ -921,6 +922,40 @@ struct MakeCommands {
         line(&body, "    schema.dropIfExists(\"failed_jobs\");");
         line(&body, "}");
         if (this.migration("create_failed_jobs_table", &body)) {
+            return 0;
+        }
+        return 1;
+    }
+
+    # Laravel's make:queue-batches-table: the job_batches table.
+    frame makeQueueBatchesTable(this: *MakeCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            return this.usage("make:queue-batches-table");
+        }
+        local body: StringBuilder = StringBuilder.new(768);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        line(&body, "frame jobBatches(table: *Blueprint) {");
+        line(&body, "    table.string(\"id\", 255).primary();");
+        line(&body, "    table.string(\"name\", 255);");
+        line(&body, "    table.integer(\"total_jobs\");");
+        line(&body, "    table.integer(\"pending_jobs\");");
+        line(&body, "    table.integer(\"failed_jobs\");");
+        line(&body, "    table.longText(\"failed_job_ids\");");
+        line(&body, "    table.mediumText(\"options\").nullable();");
+        line(&body, "    table.integer(\"cancelled_at\").nullable();");
+        line(&body, "    table.integer(\"created_at\");");
+        line(&body, "    table.integer(\"finished_at\").nullable();");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame up(schema: *Schema) {");
+        line(&body, "    schema.create(\"job_batches\", jobBatches);");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame down(schema: *Schema) {");
+        line(&body, "    schema.dropIfExists(\"job_batches\");");
+        line(&body, "}");
+        if (this.migration("create_job_batches_table", &body)) {
             return 0;
         }
         return 1;

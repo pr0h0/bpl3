@@ -19,6 +19,7 @@ import atoi, free, malloc, printf, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern time(out: *long) ret long;
 extern usleep(microseconds: uint) ret int;
+extern strchr(text: string, character: int) ret string;
 
 export [Queue];
 export [JobOptions];
@@ -26,6 +27,8 @@ export [Worker];
 export [QueueCommands];
 export [PendingChain];
 export [PushedJob];
+export [Batch];
+export [PendingBatch];
 
 # A job waiting in a chain (Bus::chain): the jobs after the current one
 # travel in its payload and are dispatched one at a time as each succeeds.
@@ -66,6 +69,21 @@ struct JobPayload {
     chained: Array<ChainedJob>,
     uniqueKey: string,
     uniqueUntilProcessing: bool,
+    batchId: string,
+}
+
+# The options column of job_batches, as JSON.
+struct BatchOptions {
+    allowFailures: bool,
+    queue: string,
+    thenCallbacks: string,
+    catchCallbacks: string,
+    finallyCallbacks: string,
+}
+
+struct BatchCallback {
+    name: String,
+    run: Lambda<void>(*Batch, string),
 }
 
 # Per-dispatch settings: the queue name (nullptr for "default"), a delay,
@@ -172,6 +190,8 @@ struct Queue {
     cache: *Cache,
     faked: bool,
     pushed: Array<PushedJob>,
+    batchDb: *SQLite,
+    batchCallbacks: Array<BatchCallback>,
 
     # Creates Laravel's jobs and failed_jobs tables when missing, as the
     # create_jobs_table migration does.
@@ -180,6 +200,7 @@ struct Queue {
         db.exec("CREATE INDEX IF NOT EXISTS \"jobs_queue_index\" ON \"jobs\" (\"queue\")");
         db.exec("CREATE TABLE IF NOT EXISTS \"failed_jobs\" (\"id\" integer NOT NULL PRIMARY KEY AUTOINCREMENT, \"uuid\" varchar NOT NULL, \"connection\" text NOT NULL, \"queue\" text NOT NULL, \"payload\" text NOT NULL, \"exception\" text NOT NULL, \"failed_at\" datetime NOT NULL DEFAULT CURRENT_TIMESTAMP)");
         db.exec("CREATE UNIQUE INDEX IF NOT EXISTS \"failed_jobs_uuid_unique\" ON \"failed_jobs\" (\"uuid\")");
+        db.exec("CREATE TABLE IF NOT EXISTS \"job_batches\" (\"id\" varchar NOT NULL, \"name\" varchar NOT NULL, \"total_jobs\" integer NOT NULL, \"pending_jobs\" integer NOT NULL, \"failed_jobs\" integer NOT NULL, \"failed_job_ids\" text NOT NULL, \"options\" text, \"cancelled_at\" integer, \"created_at\" integer NOT NULL, \"finished_at\" integer, PRIMARY KEY (\"id\"))");
     }
 
     # The database connection on `db` (borrowed); the tables must exist.
@@ -189,13 +210,13 @@ struct Queue {
         if (db == nullptr) {
             throw "Invalid queue connection";
         }
-        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1) };
+        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1) };
     }
 
     # The sync connection: dispatching runs the job at once and its
     # exception propagates to the dispatcher.
     frame syncConnection() ret Queue {
-        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1) };
+        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1) };
     }
 
     frame destroy(this: *Queue) {
@@ -208,6 +229,221 @@ struct Queue {
         this.connection.destroy();
         this.clearPushed();
         this.pushed.destroy();
+        loop (local i: int = 0; i < this.batchCallbacks.len(); i = i + 1) {
+            this.batchCallbacks.getRef(i).name.destroy();
+        }
+        this.batchCallbacks.destroy();
+    }
+
+    # The database (borrowed) holding job_batches; the database connection
+    # uses its own. Needed to batch jobs on the sync connection.
+    frame useBatchDatabase(this: *Queue, db: *SQLite) {
+        this.batchDb = db;
+    }
+
+    frame batchDatabase(this: *Queue) ret *SQLite {
+        if (this.batchDb == nullptr) {
+            throw "Job batching needs a database: call useBatchDatabase() first";
+        }
+        return this.batchDb;
+    }
+
+    # Registers a batch callback that PendingBatch.then, catchUsing and
+    # finally name; it receives the batch and, for catch callbacks, the
+    # first failure's exception message (otherwise "").
+    frame batchCallback(this: *Queue, name: string, run: Lambda<void>(*Batch, string)) {
+        if (!validName(name) || (strchr(name, cast<int>(',')) != nullptr) || (this.findBatchCallback(name) >= 0)) {
+            throw "Invalid or duplicate batch callback name";
+        }
+        this.batchCallbacks.push(BatchCallback { name: String.new(name), run: run });
+    }
+
+    frame findBatchCallback(this: *Queue, name: string) ret int {
+        loop (local i: int = 0; i < this.batchCallbacks.len(); i = i + 1) {
+            if (strcmp(this.batchCallbacks.getRef(i).name.toString(), name) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    # Bus::batch(): jobs that run in parallel and are tracked together in
+    # job_batches.
+    frame batch(this: *Queue) ret PendingBatch {
+        return PendingBatch { queue: this, jobs: Array<ChainedJob>.new(4), batchName: String.new(""), chainQueue: String.new(nullptr), allowsFailures: false, thenNames: String.new(""), catchNames: String.new(""), finallyNames: String.new("") };
+    }
+
+    # Bus::findBatch(): loads the batch `id` into `out`, which holds a
+    # Batch such as Batch.empty(&queue) (destroy it after); false when
+    # there is none.
+    frame findBatch(this: *Queue, id: string, out: *Batch) ret bool {
+        local db: *SQLite = this.batchDatabase();
+        local row: Statement = db.prepare("SELECT id, name, total_jobs, pending_jobs, failed_jobs, coalesce(options, '{}'), coalesce(cancelled_at, 0), created_at, coalesce(finished_at, 0) FROM job_batches WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, id);
+        if (!row.step()) {
+            return false;
+        }
+        local batch: Batch = Batch { queue: this, id: String.new(row.text(0)), name: String.new(row.text(1)), totalJobs: row.integer(2), pendingJobs: row.integer(3), failedJobs: row.integer(4), failedJobIds: Array<String>.new(1), allowsFailures: false, cancelledAt: row.integer(6), createdAt: row.integer(7), finishedAt: row.integer(8) };
+        local options: *BatchOptions = JSON.parse<BatchOptions>(row.text(5));
+        if (options != nullptr) {
+            batch.allowsFailures = options.allowFailures;
+            JSON.free<BatchOptions>(options);
+        }
+        local ids: Statement = db.prepare("SELECT value FROM job_batches, json_each(job_batches.failed_job_ids) WHERE job_batches.id = ?");
+        local idsOwner: *Statement = &ids;
+        defer idsOwner.close();
+        ids.bindText(1, id);
+        loop (ids.step()) {
+            batch.failedJobIds.push(String.new(ids.text(0)));
+        }
+        out.destroy();
+        *out = batch;
+        return true;
+    }
+
+    frame loadBatch(this: *Queue, id: string) ret Batch {
+        local batch: Batch = Batch.empty(this);
+        if (!this.findBatch(id, &batch)) {
+            throw "The batch no longer exists";
+        }
+        return batch;
+    }
+
+    frame batchCancelled(this: *Queue, id: string) ret bool {
+        local row: Statement = this.batchDatabase().prepare("SELECT cancelled_at IS NOT NULL FROM job_batches WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, id);
+        return row.step() && (row.integer(0) != 0);
+    }
+
+    frame cancelBatch(this: *Queue, id: string) {
+        local row: Statement = this.batchDatabase().prepare("UPDATE job_batches SET cancelled_at = ?, finished_at = ? WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        local now: long = this.clock();
+        row.bindInt(1, now).bindInt(2, now).bindText(3, id);
+        row.step();
+    }
+
+    frame batchOptions(this: *Queue, id: string) ret *BatchOptions {
+        local row: Statement = this.batchDatabase().prepare("SELECT coalesce(options, '{}') FROM job_batches WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, id);
+        if (!row.step()) {
+            return nullptr;
+        }
+        return JSON.parse<BatchOptions>(row.text(0));
+    }
+
+    # Runs each registered callback named in the comma-separated `names`.
+    frame runBatchCallbacks(this: *Queue, names: string, batch: *Batch, error: string) {
+        if ((names == nullptr) || (names[0] == 0)) {
+            return;
+        }
+        local list: String = String.new(names);
+        local parts: Array<String> = list.split(',');
+        list.destroy();
+        local failure: string = nullptr;
+        loop (local i: int = 0; i < parts.len(); i = i + 1) {
+            local index: int = this.findBatchCallback(parts.getRef(i).toString());
+            if ((failure == nullptr) && (index >= 0)) {
+                local callback: BatchCallback = this.batchCallbacks.get(index);
+                try {
+                    callback.run(batch, error);
+                } catch (message: string) {
+                    failure = message;
+                }
+            }
+            parts.getRef(i).destroy();
+        }
+        parts.destroy();
+        if (failure != nullptr) {
+            throw failure;
+        }
+    }
+
+    # Batch::recordSuccessfulJob: one fewer pending job; the batch finishes
+    # and its then callbacks run when none are left, and its finally
+    # callbacks run once every job has run exactly once.
+    frame recordSuccessfulJob(this: *Queue, id: string, jobUuid: string) {
+        local db: *SQLite = this.batchDatabase();
+        local row: Statement = db.prepare("UPDATE job_batches SET pending_jobs = pending_jobs - 1, failed_job_ids = (SELECT json_group_array(value) FROM json_each(job_batches.failed_job_ids) WHERE value <> ?) WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, jobUuid).bindText(2, id);
+        row.step();
+        local batch: Batch = Batch.empty(this);
+        local batchOwner: *Batch = &batch;
+        defer batchOwner.destroy();
+        if (!this.findBatch(id, &batch)) {
+            return;
+        }
+        if (batch.pendingJobs == 0) {
+            local finish: Statement = db.prepare("UPDATE job_batches SET finished_at = ? WHERE id = ?");
+            local finishOwner: *Statement = &finish;
+            defer finishOwner.close();
+            finish.bindInt(1, this.clock()).bindText(2, id);
+            finish.step();
+            batch.finishedAt = this.clock();
+        }
+        local options: *BatchOptions = this.batchOptions(id);
+        if (options == nullptr) {
+            return;
+        }
+        try {
+            if (batch.pendingJobs == 0) {
+                this.runBatchCallbacks(options.thenCallbacks, &batch, "");
+            }
+            if ((batch.pendingJobs - batch.failedJobs) == 0) {
+                this.runBatchCallbacks(options.finallyCallbacks, &batch, "");
+            }
+        } catch (message: string) {
+            JSON.free<BatchOptions>(options);
+            throw message;
+        }
+        JSON.free<BatchOptions>(options);
+    }
+
+    # Batch::recordFailedJob: the first failure cancels a batch that does
+    # not allow failures and runs the catch callbacks; finally callbacks run
+    # once every job has run exactly once.
+    frame recordFailedJob(this: *Queue, id: string, jobUuid: string, error: string) {
+        local db: *SQLite = this.batchDatabase();
+        local row: Statement = db.prepare("UPDATE job_batches SET failed_jobs = failed_jobs + 1, failed_job_ids = CASE WHEN EXISTS (SELECT 1 FROM json_each(job_batches.failed_job_ids) WHERE value = ?) THEN failed_job_ids ELSE json_insert(failed_job_ids, '$[#]', ?) END WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, jobUuid).bindText(2, jobUuid).bindText(3, id);
+        row.step();
+        local options: *BatchOptions = this.batchOptions(id);
+        if (options == nullptr) {
+            return;
+        }
+        local batch: Batch = Batch.empty(this);
+        local batchOwner: *Batch = &batch;
+        defer batchOwner.destroy();
+        try {
+            if (this.findBatch(id, &batch)) {
+                if ((batch.failedJobs == 1) && !options.allowFailures) {
+                    this.cancelBatch(id);
+                    batch.cancelledAt = this.clock();
+                    batch.finishedAt = batch.cancelledAt;
+                }
+                if (batch.failedJobs == 1) {
+                    this.runBatchCallbacks(options.catchCallbacks, &batch, error);
+                }
+                if ((batch.pendingJobs - batch.failedJobs) == 0) {
+                    this.runBatchCallbacks(options.finallyCallbacks, &batch, "");
+                }
+            }
+        } catch (message: string) {
+            JSON.free<BatchOptions>(options);
+            throw message;
+        }
+        JSON.free<BatchOptions>(options);
     }
 
     frame clearPushed(this: *Queue) {
@@ -461,10 +697,10 @@ struct Queue {
     # Queues the job `name` with `data`; returns its UUID, or an empty
     # string when a unique job's lock is already held and nothing was queued.
     frame pushRaw(this: *Queue, name: string, data: string, options: *JobOptions) ret String {
-        return this.pushJob(name, data, options, nullptr);
+        return this.pushJob(name, data, options, nullptr, nullptr);
     }
 
-    frame pushJob(this: *Queue, name: string, data: string, options: *JobOptions, chained: *Array<ChainedJob>) ret String {
+    frame pushJob(this: *Queue, name: string, data: string, options: *JobOptions, chained: *Array<ChainedJob>, batchId: string) ret String {
         if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0) || (options.uniqueFor < 0)) {
             throw "Invalid job";
         }
@@ -491,17 +727,26 @@ struct Queue {
             return uuid;
         }
         if (this.sync) {
+            local batched: bool = (batchId != nullptr) && (batchId[0] != 0);
             try {
                 if (options.unique && options.uniqueUntilProcessing) {
                     this.releaseUnique(uniqueKey.toString());
                 }
-                this.run(name, data);
+                if (!batched || !this.batchCancelled(batchId)) {
+                    this.run(name, data);
+                }
             } catch (message: string) {
-                uuid.destroy();
                 if (options.unique) {
                     this.releaseUnique(uniqueKey.toString());
                 }
+                if (batched) {
+                    this.recordFailedJob(batchId, uuid.toString(), message);
+                }
+                uuid.destroy();
                 throw message;
+            }
+            if (batched) {
+                this.recordSuccessfulJob(batchId, uuid.toString());
             }
             if (options.unique && !options.uniqueUntilProcessing) {
                 this.releaseUnique(uniqueKey.toString());
@@ -523,7 +768,7 @@ struct Queue {
         if (chained != nullptr) {
             rest = chained;
         }
-        local payload: JobPayload = JobPayload { uuid: uuid.toString(), displayName: name, job: name, maxTries: options.tries, backoff: options.backoff, data: data, chained: *rest, uniqueKey: uniqueKey.toString(), uniqueUntilProcessing: options.uniqueUntilProcessing };
+        local payload: JobPayload = JobPayload { uuid: uuid.toString(), displayName: name, job: name, maxTries: options.tries, backoff: options.backoff, data: data, chained: *rest, uniqueKey: uniqueKey.toString(), uniqueUntilProcessing: options.uniqueUntilProcessing, batchId: batchId };
         local json: String = JSON.stringify<JobPayload>(&payload);
         local jsonOwner: *String = &json;
         defer jsonOwner.destroy();
@@ -557,7 +802,7 @@ struct Queue {
         options.delay = next.delay;
         options.tries = next.tries;
         options.backoff = next.backoff;
-        local uuid: String = this.pushJob(next.job, next.data, &options, &rest);
+        local uuid: String = this.pushJob(next.job, next.data, &options, &rest, nullptr);
         uuid.destroy();
     }
 
@@ -687,7 +932,7 @@ struct PendingChain {
         options.delay = first.delay + this.firstDelay;
         options.tries = first.tries;
         options.backoff = first.backoff;
-        return this.queue.pushJob(first.job, first.data, &options, &rest);
+        return this.queue.pushJob(first.job, first.data, &options, &rest, nullptr);
     }
 
     frame destroy(this: *PendingChain) {
@@ -701,6 +946,276 @@ struct PendingChain {
         }
         this.jobs.destroy();
         this.chainQueue.destroy();
+    }
+}
+
+# A job batch as stored in job_batches (Illuminate\Bus\Batch). Timestamps
+# are 0 when unset. Destroy it after use.
+struct Batch {
+    queue: *Queue,
+    id: String,
+    name: String,
+    totalJobs: long,
+    pendingJobs: long,
+    failedJobs: long,
+    failedJobIds: Array<String>,
+    allowsFailures: bool,
+    cancelledAt: long,
+    createdAt: long,
+    finishedAt: long,
+
+    frame empty(queue: *Queue) ret Batch {
+        return Batch { queue: queue, id: String.new(""), name: String.new(""), totalJobs: 0, pendingJobs: 0, failedJobs: 0, failedJobIds: Array<String>.new(1), allowsFailures: false, cancelledAt: 0, createdAt: 0, finishedAt: 0 };
+    }
+
+    frame processedJobs(this: *Batch) ret long {
+        return this.totalJobs - this.pendingJobs;
+    }
+
+    # The percentage of processed jobs, rounded.
+    frame progress(this: *Batch) ret int {
+        if (this.totalJobs <= 0) {
+            return 0;
+        }
+        return cast<int>(((this.processedJobs() * 200) + this.totalJobs) / (this.totalJobs * 2));
+    }
+
+    frame finished(this: *Batch) ret bool {
+        return this.finishedAt != 0;
+    }
+
+    frame cancelled(this: *Batch) ret bool {
+        return this.cancelledAt != 0;
+    }
+
+    frame hasFailures(this: *Batch) ret bool {
+        return this.failedJobs > 0;
+    }
+
+    # Cancels the batch: its remaining jobs are skipped.
+    frame cancel(this: *Batch) {
+        this.queue.cancelBatch(this.id.toString());
+        this.cancelledAt = this.queue.clock();
+        this.finishedAt = this.cancelledAt;
+    }
+
+    # Reloads the counts from job_batches.
+    frame fresh(this: *Batch) {
+        local id: String = String.new(this.id.toString());
+        local owner: *String = &id;
+        defer owner.destroy();
+        local reloaded: Batch = this.queue.loadBatch(id.toString());
+        this.destroy();
+        *this = reloaded;
+    }
+
+    # Deletes the batch record.
+    frame delete(this: *Batch) {
+        local row: Statement = this.queue.batchDatabase().prepare("DELETE FROM job_batches WHERE id = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, this.id.toString());
+        row.step();
+    }
+
+    frame destroy(this: *Batch) {
+        this.id.destroy();
+        this.name.destroy();
+        loop (local i: int = 0; i < this.failedJobIds.len(); i = i + 1) {
+            this.failedJobIds.getRef(i).destroy();
+        }
+        this.failedJobIds.destroy();
+    }
+}
+
+frame appendName(list: *String, name: string) {
+    local out: StringBuilder = StringBuilder.new(32);
+    out.append(list.toString());
+    if (list.length > 0) {
+        out.appendChar(',');
+    }
+    out.append(name);
+    list.destroy();
+    *list = String.new(out.toString());
+    out.destroy();
+}
+
+# A batch being built by Queue.batch(); destroy it after dispatch().
+# Callbacks are named: register them with Queue.batchCallback.
+struct PendingBatch {
+    queue: *Queue,
+    jobs: Array<ChainedJob>,
+    batchName: String,
+    chainQueue: String,
+    allowsFailures: bool,
+    thenNames: String,
+    catchNames: String,
+    finallyNames: String,
+
+    frame add(this: *PendingBatch, name: string, data: string) ret *PendingBatch {
+        local options: JobOptions = JobOptions.defaults();
+        return this.addWith(name, data, &options);
+    }
+
+    frame addWith(this: *PendingBatch, name: string, data: string, options: *JobOptions) ret *PendingBatch {
+        if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0)) {
+            throw "Invalid job";
+        }
+        local queueName: string = nullptr;
+        if (options.queue != nullptr) {
+            queueName = ownedCopy(options.queue);
+        }
+        this.jobs.push(ChainedJob { job: ownedCopy(name), data: ownedCopy(data), queue: queueName, delay: options.delay, tries: options.tries, backoff: options.backoff });
+        return this;
+    }
+
+    frame addJob<T>(this: *PendingBatch, name: string, job: *T) ret *PendingBatch {
+        local json: String = JSON.stringify<T>(job);
+        local owner: *String = &json;
+        defer owner.destroy();
+        return this.add(name, json.toString());
+    }
+
+    frame name(this: *PendingBatch, name: string) ret *PendingBatch {
+        this.batchName.destroy();
+        this.batchName = String.new(name);
+        return this;
+    }
+
+    frame onQueue(this: *PendingBatch, name: string) ret *PendingBatch {
+        this.chainQueue.destroy();
+        this.chainQueue = String.new(name);
+        return this;
+    }
+
+    # A failed job neither cancels the batch nor stops the others.
+    frame allowFailures(this: *PendingBatch) ret *PendingBatch {
+        this.allowsFailures = true;
+        return this;
+    }
+
+    frame checkCallback(this: *PendingBatch, name: string) {
+        if (this.queue.findBatchCallback(name) < 0) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Batch callback [");
+            message.append(name);
+            message.append("] is not registered.");
+            local text: string = ownedCopy(message.toString());
+            message.destroy();
+            throw text;
+        }
+    }
+
+    # Runs when every job has succeeded.
+    frame then(this: *PendingBatch, callback: string) ret *PendingBatch {
+        this.checkCallback(callback);
+        appendName(&this.thenNames, callback);
+        return this;
+    }
+
+    # Runs on the first failure, with its exception message.
+    frame catchUsing(this: *PendingBatch, callback: string) ret *PendingBatch {
+        this.checkCallback(callback);
+        appendName(&this.catchNames, callback);
+        return this;
+    }
+
+    # Runs once every job has run, whether or not some failed.
+    frame finally(this: *PendingBatch, callback: string) ret *PendingBatch {
+        this.checkCallback(callback);
+        appendName(&this.finallyNames, callback);
+        return this;
+    }
+
+    # Stores the batch, queues its jobs and returns the batch.
+    frame dispatch(this: *PendingBatch) ret Batch {
+        local count: long = cast<long>(this.jobs.len());
+        local queueName: string = nullptr;
+        if (this.chainQueue.length > 0) {
+            queueName = this.chainQueue.toString();
+        }
+        local id: String = newUuid();
+        local idOwner: *String = &id;
+        defer idOwner.destroy();
+        if (this.queue.faked) {
+            loop (local i: int = 0; i < this.jobs.len(); i = i + 1) {
+                local job: ChainedJob = this.jobs.get(i);
+                local options: JobOptions = JobOptions.defaults();
+                options.queue = job.queue;
+                if (options.queue == nullptr) {
+                    options.queue = queueName;
+                }
+                options.delay = job.delay;
+                this.queue.record(job.job, job.data, &options, nullptr);
+            }
+            local fakeBatch: Batch = Batch.empty(this.queue);
+            fakeBatch.id.destroy();
+            fakeBatch.id = String.new(id.toString());
+            fakeBatch.name.destroy();
+            fakeBatch.name = String.new(this.batchName.toString());
+            fakeBatch.totalJobs = count;
+            fakeBatch.pendingJobs = count;
+            fakeBatch.allowsFailures = this.allowsFailures;
+            fakeBatch.createdAt = this.queue.clock();
+            return fakeBatch;
+        }
+        local db: *SQLite = this.queue.batchDatabase();
+        local settings: BatchOptions = BatchOptions { allowFailures: this.allowsFailures, queue: queueName, thenCallbacks: this.thenNames.toString(), catchCallbacks: this.catchNames.toString(), finallyCallbacks: this.finallyNames.toString() };
+        local json: String = JSON.stringify<BatchOptions>(&settings);
+        local compact: string = JSON.minify(json.toString());
+        json.destroy();
+        local now: long = this.queue.clock();
+        local row: Statement = db.prepare("INSERT INTO job_batches (id, name, total_jobs, pending_jobs, failed_jobs, failed_job_ids, options, cancelled_at, created_at, finished_at) VALUES (?, ?, ?, ?, 0, '[]', ?, NULL, ?, NULL)");
+        row.bindText(1, id.toString()).bindText(2, this.batchName.toString()).bindInt(3, count).bindInt(4, count).bindText(5, compact).bindInt(6, now);
+        row.step();
+        row.close();
+        free(cast<*void>(compact));
+        if (count == 0) {
+            # An empty batch finishes at once.
+            local finish: Statement = db.prepare("UPDATE job_batches SET finished_at = ? WHERE id = ?");
+            finish.bindInt(1, now).bindText(2, id.toString());
+            finish.step();
+            finish.close();
+            local done: Batch = this.queue.loadBatch(id.toString());
+            try {
+                this.queue.runBatchCallbacks(this.thenNames.toString(), &done, "");
+                this.queue.runBatchCallbacks(this.finallyNames.toString(), &done, "");
+            } catch (message: string) {
+                done.destroy();
+                throw message;
+            }
+            return done;
+        }
+        loop (local i: int = 0; i < this.jobs.len(); i = i + 1) {
+            local job: ChainedJob = this.jobs.get(i);
+            local options: JobOptions = JobOptions.defaults();
+            options.queue = job.queue;
+            if (options.queue == nullptr) {
+                options.queue = queueName;
+            }
+            options.delay = job.delay;
+            options.tries = job.tries;
+            options.backoff = job.backoff;
+            this.queue.pushJob(job.job, job.data, &options, nullptr, id.toString()).destroy();
+        }
+        return this.queue.loadBatch(id.toString());
+    }
+
+    frame destroy(this: *PendingBatch) {
+        loop (local i: int = 0; i < this.jobs.len(); i = i + 1) {
+            local entry: ChainedJob = this.jobs.get(i);
+            free(cast<*void>(entry.job));
+            free(cast<*void>(entry.data));
+            if (entry.queue != nullptr) {
+                free(cast<*void>(entry.queue));
+            }
+        }
+        this.jobs.destroy();
+        this.batchName.destroy();
+        this.chainQueue.destroy();
+        this.thenNames.destroy();
+        this.catchNames.destroy();
+        this.finallyNames.destroy();
     }
 }
 
@@ -831,7 +1346,11 @@ struct Worker {
         local unknown: StringBuilder = StringBuilder.new(64);
         local unknownOwner: *StringBuilder = &unknown;
         defer unknownOwner.destroy();
-        if (this.queue.find(job.job) < 0) {
+        local batched: bool = (job.batchId != nullptr) && (job.batchId[0] != 0);
+        if (batched && this.queue.batchCancelled(job.batchId)) {
+            # A job of a cancelled batch is skipped, as SkipIfBatchCancelled
+            # does, and counts as processed.
+        } else if (this.queue.find(job.job) < 0) {
             unknown.append("Job [");
             unknown.append(job.job);
             unknown.append("] is not registered.");
@@ -852,6 +1371,9 @@ struct Worker {
             if (unique && !job.uniqueUntilProcessing) {
                 this.queue.releaseUnique(job.uniqueKey);
             }
+            if (batched) {
+                this.queue.recordSuccessfulJob(job.batchId, job.uuid);
+            }
             if (job.chained.len() > 0) {
                 this.queue.dispatchNext(&job.chained);
             }
@@ -869,6 +1391,9 @@ struct Worker {
                 failed = true;
                 if (unique) {
                     this.queue.releaseUnique(job.uniqueKey);
+                }
+                if (batched) {
+                    this.queue.recordFailedJob(job.batchId, job.uuid, failure);
                 }
             } else {
                 this.releaseJob(id, backoff);
@@ -954,6 +1479,20 @@ frame positiveNumber(text: string) ret bool {
     return true;
 }
 
+# Deletes the job_batches rows matching `condition` (one ? for `before`).
+frame pruneWhere(db: *SQLite, condition: string, before: long) ret long {
+    local sql: StringBuilder = StringBuilder.new(96);
+    sql.append("DELETE FROM job_batches WHERE ");
+    sql.append(condition);
+    local row: Statement = db.prepare(sql.toString());
+    sql.destroy();
+    local owner: *Statement = &row;
+    defer owner.close();
+    row.bindInt(1, before);
+    row.step();
+    return cast<long>(db.changes());
+}
+
 # queue:work and the failed-job commands for the database connection. The
 # database is opened through `connect` for each command and `define`
 # registers the job handlers on the queue.
@@ -972,6 +1511,8 @@ struct QueueCommands {
         console.register("queue:forget", "Delete a failed queue job <uuid>", this.forget);
         console.register("queue:flush", "Flush all of the failed queue jobs", this.flush);
         console.register("queue:clear", "Delete all of the jobs from a queue [queue]", this.clear);
+        console.register("queue:retry-batch", "Retry the failed jobs for a batch <id>", this.retryBatch);
+        console.register("queue:prune-batches", "Prune stale entries from the batches database [--hours=24] [--unfinished=H] [--cancelled=H]", this.pruneBatches);
     }
 
     frame work(this: *QueueCommands, argc: int, argv: *string) ret int {
@@ -1186,6 +1727,85 @@ struct QueueCommands {
         defer queueOwner.destroy();
         local count: long = queue.clear(name);
         printf("Cleared %ld jobs from the [%s] queue.\n", count, name);
+        return 0;
+    }
+
+    frame retryBatch(this: *QueueCommands, argc: int, argv: *string) ret int {
+        if (argc != 1) {
+            printf("Usage: queue:retry-batch <id>\n");
+            return 2;
+        }
+        local db: SQLite = this.connect();
+        local dbOwner: *SQLite = &db;
+        defer dbOwner.close();
+        local queue: Queue = Queue.database(&db);
+        local queueOwner: *Queue = &queue;
+        defer queueOwner.destroy();
+        local batch: Batch = Batch.empty(&queue);
+        local batchOwner: *Batch = &batch;
+        defer batchOwner.destroy();
+        if (!queue.findBatch(argv[0], &batch)) {
+            printf("Unable to find a batch with ID [%s].\n", argv[0]);
+            return 1;
+        }
+        if (batch.failedJobIds.len() == 0) {
+            printf("The given batch does not contain any failed jobs.\n");
+            return 1;
+        }
+        printf("Pushing failed queue jobs of the batch [%s] back onto the queue.\n", argv[0]);
+        local code: int = 0;
+        db.exec("BEGIN IMMEDIATE");
+        loop (local i: int = 0; i < batch.failedJobIds.len(); i = i + 1) {
+            local uuid: string = batch.failedJobIds.getRef(i).toString();
+            if (this.retryOne(&db, uuid)) {
+                printf("  %s DONE\n", uuid);
+            } else {
+                printf("  %s FAIL\n", uuid);
+                code = 1;
+            }
+        }
+        db.exec("COMMIT");
+        return code;
+    }
+
+    frame pruneBatches(this: *QueueCommands, argc: int, argv: *string) ret int {
+        local hours: string = "24";
+        local unfinished: string = nullptr;
+        local cancelled: string = nullptr;
+        loop (local i: int = 0; i < argc; i = i + 1) {
+            local value: string = optionValue(argv[i], "--hours");
+            if (value != nullptr) {
+                hours = value;
+                continue;
+            }
+            value = optionValue(argv[i], "--unfinished");
+            if (value != nullptr) {
+                unfinished = value;
+                continue;
+            }
+            value = optionValue(argv[i], "--cancelled");
+            if (value != nullptr) {
+                cancelled = value;
+                continue;
+            }
+            printf("Usage: queue:prune-batches [--hours=24] [--unfinished=H] [--cancelled=H]\n");
+            return 2;
+        }
+        if (!positiveNumber(hours) || ((unfinished != nullptr) && !positiveNumber(unfinished)) || ((cancelled != nullptr) && !positiveNumber(cancelled))) {
+            printf("Usage: queue:prune-batches [--hours=24] [--unfinished=H] [--cancelled=H]\n");
+            return 2;
+        }
+        local db: SQLite = this.connect();
+        local dbOwner: *SQLite = &db;
+        defer dbOwner.close();
+        local now: long = time(nullptr);
+        printf("%ld entries deleted.\n", pruneWhere(&db, "finished_at IS NOT NULL AND finished_at < ?", now - (cast<long>(atoi(hours)) * 3600)));
+        if (unfinished != nullptr) {
+            printf("%ld unfinished entries deleted.\n", pruneWhere(&db, "finished_at IS NULL AND created_at < ?", now - (cast<long>(atoi(unfinished)) * 3600)));
+        }
+        if (cancelled != nullptr) {
+            printf("%ld cancelled entries deleted.\n", pruneWhere(&db, "cancelled_at IS NOT NULL AND created_at < ?", now - (cast<long>(atoi(cancelled)) * 3600)));
+        }
         return 0;
     }
 }

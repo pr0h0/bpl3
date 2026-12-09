@@ -342,6 +342,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(ok(["make:queue-failed-table"])).toContain(
         "_create_failed_jobs_table.bpl] created successfully.",
       );
+      expect(ok(["make:queue-batches-table"])).toContain(
+        "_create_job_batches_table.bpl] created successfully.",
+      );
       expect(cmd(["make:queue-table"]).stdout).toBe(
         "A create_jobs_table migration already exists.\n",
       );

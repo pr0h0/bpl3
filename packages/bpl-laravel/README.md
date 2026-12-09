@@ -704,8 +704,8 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
     exception message. An unregistered job fails at once.
 - **Sync connection:** `Queue.syncConnection()` runs jobs as they are
   dispatched, and their exceptions propagate.
-- **Not yet supported:** batches, chain `catch`/`finally` callbacks and
-  middleware.
+- **Not yet supported:** chain `catch`/`finally` callbacks, adding jobs
+  to a dispatched batch, and middleware.
 
 ### Faking the queue
 
@@ -737,6 +737,42 @@ chain.destroy();
 `addWith(name, data, &options)` gives one job its own queue, delay, tries
 and backoff.
 
+### Job batches
+
+`queue.batch()` is `Bus::batch`: its jobs run independently and are tracked
+in Laravel's `job_batches` table (created by `Queue.install` and
+`make:queue-batches-table`). `dispatch()` returns a `Batch` with `id`,
+`name`, `totalJobs`, `pendingJobs`, `failedJobs`, `failedJobIds`,
+`processedJobs()`, `progress()`, `finished()`, `cancelled()`,
+`hasFailures()`, `cancel()`, `fresh()` and `delete()`;
+`queue.findBatch(id, &batch)` is `Bus::findBatch`.
+
+PHP closures cannot be stored, so callbacks are registered by name with
+`queue.batchCallback(name, callback)` (in the `define` function the worker
+also runs) and named by the batch:
+
+```bpl
+queue.batchCallback("ImportFinished", |batch: *Batch, _error: string| {
+    printf("%ld rows imported\n", batch.processedJobs());
+});
+local pending: PendingBatch = queue.batch();
+pending.add("ImportRow", "1").add("ImportRow", "2").name("Import CSV").then("ImportFinished");
+local batch: Batch = pending.dispatch();
+pending.destroy();
+batch.destroy();
+```
+
+- `then` callbacks run when every job has succeeded.
+- `catchUsing` callbacks run on the first failure, with its exception
+  message. Unless the batch was built with `allowFailures()`, that failure
+  cancels it.
+- `finally` callbacks run once every job has run once, failed or not.
+- The jobs of a cancelled batch are skipped and count as processed, as if
+  each used `SkipIfBatchCancelled`.
+- An empty batch finishes at once. On the sync connection jobs run as
+  they are dispatched; give it a database with `useBatchDatabase(&db)`.
+  A faked queue records the jobs and returns an unsaved batch.
+
 ### Unique jobs
 
 Setting `options.unique` (with an optional `uniqueId`) makes a job
@@ -758,6 +794,8 @@ for good, not when it is retried. With `uniqueUntilProcessing`
 | `queue:forget <uuid>`     | Deletes one failed job.                                                                                                                                                                                  |
 | `queue:flush`             | Deletes all failed jobs.                                                                                                                                                                                 |
 | `queue:clear [queue]`     | Deletes the jobs waiting on a queue.                                                                                                                                                                     |
+| `queue:retry-batch <id>`  | Pushes a batch's failed jobs back onto their queues.                                                                                                                                                     |
+| `queue:prune-batches`     | Deletes finished batches older than `--hours` (24), and with `--unfinished=H` or `--cancelled=H` unfinished or cancelled ones older than H hours.                                                        |
 
 All commands print Laravel's messages.
 
@@ -1414,6 +1452,7 @@ starter layout under `basePath`:
 | `make:notifications-table`                           | a `create_notifications_table` migration for the database channel      |
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
 | `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
+| `make:queue-batches-table`                           | a `create_job_batches_table` migration                                 |
 
 Class names are StudlyCase and file names are their snake_case form.
 Migration names are snake_case. As in Laravel, `create_<table>_table` gets a
@@ -1478,6 +1517,6 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes job batches and middleware, queued listeners, Redis caches,
+includes job middleware, queued listeners, Redis caches,
 and the remaining
 Artisan generators.
