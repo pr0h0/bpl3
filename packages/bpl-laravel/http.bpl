@@ -16,6 +16,8 @@ extern usleep(microseconds: uint) ret int;
 extern memcmp(left: *void, right: *void, length: ulong) ret int;
 extern strncasecmp(left: string, right: string, length: ulong) ret int;
 extern strcasecmp(left: string, right: string) ret int;
+extern pthread_create(thread: *ulong, attr: *void, start: Func<*void>(*void), arg: *void) ret int;
+extern pthread_join(thread: ulong, result: **void) ret int;
 
 export [HttpData];
 export [RecordedRequest];
@@ -24,6 +26,7 @@ export [SetCookie];
 export [CookieJar];
 export [HttpStub];
 export [PendingRequest];
+export [Pool];
 export [Http];
 
 global DATA_TEXT: int = 0;
@@ -791,8 +794,9 @@ struct SetCookie {
 struct CookieJar {
     cookies: Array<SetCookie>,
 
+    # An empty jar allocates nothing until a cookie is stored.
     frame new() ret CookieJar {
-        return CookieJar { cookies: Array<SetCookie>.new(0) };
+        return CookieJar { cookies: Array<SetCookie> { data: nullptr, capacity: 0, length: 0 } };
     }
 
     frame copy(this: *CookieJar) ret CookieJar {
@@ -1433,6 +1437,21 @@ struct Http {
         return PendingRequest.new(this);
     }
 
+    # Http::pool(callback, concurrency): `build` queues requests on the
+    # pool, which is then sent; read the results from the returned pool
+    # and destroy it after use.
+    frame pool(this: *Http, build: Lambda<void>(*Pool), concurrency: int) ret Pool {
+        local pool: Pool = Pool.new(this);
+        try {
+            build(&pool);
+            pool.send(concurrency);
+        } catch (message: string) {
+            pool.destroy();
+            throw message;
+        }
+        return pool;
+    }
+
     # Http::fake(): every request without a matching stub gets an empty
     # 200 response, and requests are recorded.
     frame fake(this: *Http) {
@@ -1593,9 +1612,16 @@ struct PendingRequest {
     beforeSendingCallbacks: Array<RequestCallback>,
     requestMiddleware: Array<RequestCallback>,
     responseMiddleware: Array<ResponseCallback>,
+    # A request made through a Pool is queued here instead of being sent.
+    pooled: bool,
+    poolQueued: bool,
+    poolVerb: String,
+    poolUrl: String,
+    poolData: HttpData,
+    poolHasData: bool,
 
     frame new(factory: *Http) ret PendingRequest {
-        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1), followRedirects: true, redirectLimit: 5, jar: CookieJar.new(), useJar: false, beforeSendingCallbacks: Array<RequestCallback>.new(0), requestMiddleware: Array<RequestCallback>.new(0), responseMiddleware: Array<ResponseCallback>.new(0) };
+        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1), followRedirects: true, redirectLimit: 5, jar: CookieJar.new(), useJar: false, beforeSendingCallbacks: Array<RequestCallback>.new(0), requestMiddleware: Array<RequestCallback>.new(0), responseMiddleware: Array<ResponseCallback>.new(0), pooled: false, poolQueued: false, poolVerb: String.new(nullptr), poolUrl: String.new(nullptr), poolData: HttpData.new(), poolHasData: false };
         setPair(&request.headers, "User-Agent", "GuzzleHttp/7");
         return request;
     }
@@ -1610,6 +1636,9 @@ struct PendingRequest {
         this.beforeSendingCallbacks.destroy();
         this.requestMiddleware.destroy();
         this.responseMiddleware.destroy();
+        this.poolVerb.destroy();
+        this.poolUrl.destroy();
+        this.poolData.destroy();
     }
 
     # withCookies($cookies, $domain): adds the cookies to the request's
@@ -1868,10 +1897,42 @@ struct PendingRequest {
     }
 
     # Sends the request with `data` as the query (GET, HEAD) or the body.
+    # Sends the request. A connection failure that remains after the
+    # retries throws the transport's error (ConnectionException). In a
+    # pool, the request is queued instead and an empty placeholder is
+    # returned; read the result from the pool once it is sent.
     frame send(this: *PendingRequest, verb: string, url: string, data: *HttpData) ret ClientResponse {
         if ((url == nullptr) || (url[0] == 0)) {
             throw "A request URL is required";
         }
+        if (this.pooled) {
+            if (this.poolQueued) {
+                throw "A pooled request can only be sent once";
+            }
+            this.poolQueued = true;
+            this.poolVerb.destroy();
+            this.poolVerb = String.new(verb);
+            this.poolUrl.destroy();
+            this.poolUrl = String.new(url);
+            this.poolHasData = data != nullptr;
+            if (data != nullptr) {
+                this.poolData.destroy();
+                this.poolData = data.clone();
+            }
+            return ClientResponse.wrap(nullptr);
+        }
+        local response: ClientResponse = this.perform(verb, url, data);
+        if (response.inner.status == 0) {
+            local error: String = String.new(response.inner.error);
+            response.destroy();
+            throw error.data;
+        }
+        return response;
+    }
+
+    # send() without the ConnectionException: a connection failure
+    # returns a response with status 0 and the transport's error.
+    frame perform(this: *PendingRequest, verb: string, url: string, data: *HttpData) ret ClientResponse {
         local queryData: bool = (strcmp(verb, "GET") == 0) || (strcmp(verb, "HEAD") == 0);
         local target: String = String.new(nullptr);
         if (queryData) {
@@ -1975,12 +2036,6 @@ struct PendingRequest {
         local attempt: int = 1;
         loop {
             local inner: *HttpResponse = this.exchange(&recorded);
-
-            if ((inner.status == 0) && (attempt >= this.tries)) {
-                local error: String = String.new(inner.error);
-                inner.destroy();
-                throw error.data;
-            }
             local response: ClientResponse = ClientResponse.wrap(inner);
             local failed: bool = (inner.status == 0) || response.failed();
             if (failed && (attempt < this.tries)) {
@@ -2170,5 +2225,237 @@ struct PendingRequest {
         }
         request.bytes(body, length);
         return request.send();
+    }
+}
+
+# One request of a pool. It is heap-allocated so that `named` can hand out a
+# stable pointer to its PendingRequest.
+struct PoolEntry {
+    key: String,
+    named: bool,
+    request: PendingRequest,
+    response: ClientResponse,
+    error: String,
+    handle: ulong,
+
+    frame destroy(this: *PoolEntry) {
+        this.key.destroy();
+        this.request.destroy();
+        this.response.destroy();
+        this.error.destroy();
+    }
+
+    # Sends the queued request; a failure becomes `error`.
+    frame run(this: *PoolEntry) {
+        if (!this.request.poolQueued) {
+            return;
+        }
+        this.request.pooled = false;
+        local data: *HttpData = nullptr;
+        if (this.request.poolHasData) {
+            data = &this.request.poolData;
+        }
+        try {
+            local response: ClientResponse = this.request.perform(this.request.poolVerb.data, this.request.poolUrl.data, data);
+            if (response.inner.status == 0) {
+                this.error = String.new(response.inner.error);
+                response.destroy();
+            } else {
+                this.response = response;
+            }
+        } catch (message: string) {
+            this.error = String.new(message);
+        }
+    }
+}
+
+frame runPoolEntry(argument: *void) ret *void {
+    local entry: *PoolEntry = cast<*PoolEntry>(argument);
+    entry.run();
+    return nullptr;
+}
+
+# Http::pool(): requests sent concurrently, one thread each. Results are
+# keyed as PHP keys the returned array: by the `named` key, or by position
+# among the unnamed requests.
+struct Pool {
+    factory: *Http,
+    entries: Array<*PoolEntry>,
+    sent: bool,
+
+    frame new(factory: *Http) ret Pool {
+        return Pool { factory: factory, entries: Array<*PoolEntry>.new(4), sent: false };
+    }
+
+    frame destroy(this: *Pool) {
+        loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
+            local entry: *PoolEntry = this.entries.get(i);
+            entry.destroy();
+            free(cast<*void>(entry));
+        }
+        this.entries.destroy();
+    }
+
+    frame entry(this: *Pool, key: string) ret *PendingRequest {
+        if (this.sent) {
+            throw "The pool was already sent";
+        }
+        local entry: *PoolEntry = cast<*PoolEntry>(malloc(sizeof(PoolEntry)));
+        if (entry == nullptr) {
+            throw "Out of memory";
+        }
+        entry[0] = PoolEntry { key: String.new(key), named: key != nullptr, request: PendingRequest.new(this.factory), response: ClientResponse.wrap(nullptr), error: String.new(nullptr), handle: cast<ulong>(0) };
+        entry.request.pooled = true;
+        this.entries.push(entry);
+        return &entry.request;
+    }
+
+    # $pool->as($key) (`as` is a BPL keyword): a pending request whose
+    # result is stored under `key`.
+    frame named(this: *Pool, key: string) ret *PendingRequest {
+        if ((key == nullptr) || (key[0] == 0)) {
+            throw "A pool key is required";
+        }
+        return this.entry(key);
+    }
+
+    # A pending request whose result is stored under the next index.
+    frame request(this: *Pool) ret *PendingRequest {
+        return this.entry(nullptr);
+    }
+
+    frame get(this: *Pool, url: string, query: *HttpData) {
+        local placeholder: ClientResponse = this.request().get(url, query);
+        placeholder.destroy();
+    }
+
+    frame head(this: *Pool, url: string, query: *HttpData) {
+        local placeholder: ClientResponse = this.request().head(url, query);
+        placeholder.destroy();
+    }
+
+    frame post(this: *Pool, url: string, data: *HttpData) {
+        local placeholder: ClientResponse = this.request().post(url, data);
+        placeholder.destroy();
+    }
+
+    frame put(this: *Pool, url: string, data: *HttpData) {
+        local placeholder: ClientResponse = this.request().put(url, data);
+        placeholder.destroy();
+    }
+
+    frame patch(this: *Pool, url: string, data: *HttpData) {
+        local placeholder: ClientResponse = this.request().patch(url, data);
+        placeholder.destroy();
+    }
+
+    frame delete(this: *Pool, url: string, data: *HttpData) {
+        local placeholder: ClientResponse = this.request().delete(url, data);
+        placeholder.destroy();
+    }
+
+    # Sends every queued request, at most `concurrency` at a time (all at
+    # once when it is 0 or less). While faking, requests run one after
+    # another on this thread, so stubs and recordings keep their order.
+    frame send(this: *Pool, concurrency: int) {
+        if (this.sent) {
+            throw "The pool was already sent";
+        }
+        this.sent = true;
+        local count: int = this.entries.len();
+        if (this.factory.faking) {
+            loop (local i: int = 0; i < count; i = i + 1) {
+                this.entries.get(i).run();
+            }
+            return;
+        }
+        local limit: int = concurrency;
+        if (limit <= 0) {
+            limit = count;
+        }
+        local running: Array<bool> = Array<bool>.new(count);
+        local started: int = 0;
+        local joined: int = 0;
+        loop (joined < count) {
+            loop ((started < count) && ((started - joined) < limit)) {
+                local entry: *PoolEntry = this.entries.get(started);
+                local spawned: bool = pthread_create(&entry.handle, nullptr, runPoolEntry, cast<*void>(entry)) == 0;
+                if (!spawned) {
+                    entry.run();
+                }
+                running.push(spawned);
+                started = started + 1;
+            }
+            if (running.get(joined)) {
+                pthread_join(this.entries.get(joined).handle, nullptr);
+            }
+            joined = joined + 1;
+        }
+        running.destroy();
+    }
+
+    frame count(this: *Pool) ret int {
+        return this.entries.len();
+    }
+
+    frame find(this: *Pool, key: string) ret *PoolEntry {
+        loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
+            local entry: *PoolEntry = this.entries.get(i);
+            if (entry.named && (strcmp(entry.key.data, key) == 0)) {
+                return entry;
+            }
+        }
+        return nullptr;
+    }
+
+    frame findAt(this: *Pool, index: int) ret *PoolEntry {
+        local position: int = 0;
+        loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
+            local entry: *PoolEntry = this.entries.get(i);
+            if (!entry.named) {
+                if (position == index) {
+                    return entry;
+                }
+                position = position + 1;
+            }
+        }
+        return nullptr;
+    }
+
+    # The response stored under `key`, or null when there is none or the
+    # request failed (see `error`).
+    frame response(this: *Pool, key: string) ret *ClientResponse {
+        local entry: *PoolEntry = this.find(key);
+        if ((entry == nullptr) || (entry.response.inner == nullptr)) {
+            return nullptr;
+        }
+        return &entry.response;
+    }
+
+    # The response of the `index`th unnamed request, or null.
+    frame at(this: *Pool, index: int) ret *ClientResponse {
+        local entry: *PoolEntry = this.findAt(index);
+        if ((entry == nullptr) || (entry.response.inner == nullptr)) {
+            return nullptr;
+        }
+        return &entry.response;
+    }
+
+    # The ConnectionException (or other exception) message of the request
+    # stored under `key`, or null when it got a response.
+    frame error(this: *Pool, key: string) ret string {
+        local entry: *PoolEntry = this.find(key);
+        if (entry == nullptr) {
+            return nullptr;
+        }
+        return entry.error.data;
+    }
+
+    frame errorAt(this: *Pool, index: int) ret string {
+        local entry: *PoolEntry = this.findAt(index);
+        if (entry == nullptr) {
+            return nullptr;
+        }
+        return entry.error.data;
     }
 }

@@ -39,9 +39,10 @@ and reject other control bytes and DEL.
 The post-DNS request budget defaults to five seconds; set `timeout_seconds`
 to an integer from 1 to 300. It covers connecting, TLS negotiation, writing the
 request, and receiving the response. DNS resolution uses blocking `gethostbyname`
-and is outside that budget. The client requests Connection: close and reads until
-close; a peer that keeps the connection open can reach the deadline even with a
-complete response body. Plain HTTP retries interrupted socket reads/writes within
+and is outside that budget. The client requests Connection: close and stops
+reading once the response is complete: its Content-Length body is read, its
+chunked body ends, or it has no body (HEAD, 204, 304). A response without
+framing is read until the peer closes the connection. Plain HTTP retries interrupted socket reads/writes within
 the same request deadline and preserves offsets across partial writes.
 
 HTTPS verifies the certificate chain and the URL's DNS hostname or IPv4 subject

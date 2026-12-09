@@ -1689,9 +1689,39 @@ While faking, `assertSent(|r: *RecordedRequest| ret bool { ... })`,
 `assertSequencesAreEmpty` throw Laravel's messages. `RecordedRequest`
 exposes `method`, `url`, `body` (`bodyLength` counts its bytes), `header`,
 `hasHeader`, `isJson`, `isForm`, `isMultipart`, `hasFile(name, contents,
-filename)` (null arguments match anything), and `data(key)`. Concurrent
-pools and Guzzle middleware callables (`withMiddleware`) are not
-implemented yet.
+filename)` (null arguments match anything), and `data(key)`. Guzzle
+middleware callables (`withMiddleware`) are not implemented.
+
+`http.pool(build, concurrency)` is `Http::pool`. `build` receives the
+`*Pool` and queues requests: `pool.named("key")` is `$pool->as('key')`
+(`as` is a BPL keyword) and returns a pending request to configure.
+`pool.get(url, query)`, `post`, and the other verbs queue unnamed
+requests. Sending a queued request returns an empty placeholder
+response. Once `build` returns, the requests run on their own threads,
+at most `concurrency` at a time (all at once for 0). While faking, they
+run one after another, so stubs and recordings keep their order.
+
+Results are keyed as PHP keys the returned array:
+
+- `pool.response("key")` reads a named result, and `pool.at(index)`
+  reads the `index`th unnamed request's result.
+- Both return null when the request failed. Read its
+  `ConnectionException` message (or another exception's) with
+  `pool.error("key")` or `pool.errorAt(index)`.
+
+Destroy the pool after use. `Pool.new(&http)` with `pool.send(concurrency)`
+builds a pool without a callback.
+
+```bpl
+frame build(pool: *Pool) {
+    pool.named("users").withToken(token, "Bearer").get("https://api.test/users", nullptr);
+    pool.get("https://api.test/stats", nullptr);
+}
+
+local pool: Pool = http.pool(build, 0);
+local users: *ClientResponse = pool.response("users");
+pool.destroy();
+```
 
 Redirects are followed as Guzzle's `RedirectMiddleware` does, up to five
 times:

@@ -295,8 +295,10 @@ describes shipped APIs.
       credential stripping, maxRedirects/withoutRedirecting, recorded
       hops), beforeSending/request/response middleware in the handler
       stack's order, and withCookies with Guzzle's cookie jar
-      (Set-Cookie capture, domain/path/secure matching, cookies()); pools
-      and Guzzle middleware callables remain open. Other generators, custom stubs, and the
+      (Set-Cookie capture, domain/path/secure matching, cookies()), and
+      Http::pool on threads (named/indexed results, concurrency limit,
+      ConnectionException results); Guzzle middleware callables remain
+      open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads

@@ -4,6 +4,27 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-841: bpl-http-client waited for EOF after a complete response
+
+**Status**: Fixed
+
+The client sends `Connection: close` and read the response until the
+server closed the connection. Bun keeps the connection open after a
+response its handler produced asynchronously (after an `await`), despite
+that header. A request to such a handler stalled until the read deadline
+(failing with `Response read timed out` at the default 5 seconds) or until
+Bun's idle timeout closed the socket about 10 seconds later. The response
+had arrived after a few hundred milliseconds. Earlier fixtures answered
+synchronously and never hit it; an `Http::pool` fixture with delayed
+handlers did.
+
+The read loop now stops as soon as a response is complete: a
+`Content-Length` body is fully read, a chunked body decodes (with its last
+chunk), or the response has no body (HEAD, 204, 304). Responses framed by
+the end of the connection are still read until EOF.
+`tests/WebHttpClientFraming.test.ts` covers delayed length-framed, chunked,
+HEAD, and 204 responses.
+
 ### BUG-840: `defer f(&local)` acts on a snapshot of the local
 
 **Status**: Open (language usability); worked around in `bpl-laravel/auth`
