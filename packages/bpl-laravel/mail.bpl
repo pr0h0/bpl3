@@ -844,6 +844,9 @@ struct SmtpConnection {
     pending: StringBuilder,
     deadline: long,
     transcript: *StringBuilder,
+    # Where a reply error's message is kept (the mailer's lastError), so
+    # the thrown string is owned like a literal; null throws a new copy.
+    failure: *String,
 
     frame open(host: string, port: int, timeout: int) ret SmtpConnection {
         local server: *MailHostEntry = gethostbyname(host);
@@ -863,7 +866,7 @@ struct SmtpConnection {
             close(fd);
             throw "Connection could not be established with host";
         }
-        local connection: SmtpConnection = SmtpConnection { fd: fd, context: TlsContext.empty(), tls: TlsConnection.empty(), pending: StringBuilder.new(256), deadline: TlsConnection.deadline(cast<long>(timeout)), transcript: nullptr };
+        local connection: SmtpConnection = SmtpConnection { fd: fd, context: TlsContext.empty(), tls: TlsConnection.empty(), pending: StringBuilder.new(256), deadline: TlsConnection.deadline(cast<long>(timeout)), transcript: nullptr, failure: nullptr };
         connection.tls.fd = fd;
         return connection;
     }
@@ -1008,6 +1011,11 @@ struct SmtpConnection {
         message.append("\".");
         local text: String = String.new(message.toString());
         message.destroy();
+        if (this.failure != nullptr) {
+            this.failure.destroy();
+            this.failure[0] = text;
+            throw this.failure.data;
+        }
         throw text.data;
     }
 }
@@ -1076,6 +1084,11 @@ frame base64Text(text: string) ret String {
 global MAILER_SMTP: int = 0;
 global MAILER_LOG: int = 1;
 global MAILER_ARRAY: int = 2;
+global MAILER_FAILOVER: int = 3;
+global MAILER_ROUNDROBIN: int = 4;
+# config('mail.mailers.failover.retry_after'): how long a failed transport
+# is skipped.
+global MAIL_RETRY_AFTER: long = 60;
 
 frame mailSystemClock() ret long {
     return time(nullptr);
@@ -1100,6 +1113,18 @@ struct Mailer {
     sentMessages: Array<*MailMessage>,
     clock: Func<long>(),
     queuedMessages: Array<*MailMessage>,
+    # The failover and roundrobin transports: the mailers they own, when
+    # each one failed (0 while alive), the next position to try, the
+    # failover transport's current mailer (-1 for none), and how long a
+    # failed mailer is skipped.
+    children: Array<*Mailer>,
+    deadSince: Array<long>,
+    cursor: int,
+    current: int,
+    retryAfter: long,
+    # The message of the last SMTP reply error, which the thrown string
+    # points to until the next error or destroy().
+    lastError: String,
 
     # A placeholder that owns no memory; overwrite it without destroying.
     frame empty() ret Mailer {
@@ -1109,7 +1134,113 @@ struct Mailer {
     }
 
     frame create(transport: int) ret Mailer {
-        return Mailer { transport: transport, host: String.new(nullptr), port: 0, username: String.new(nullptr), password: String.new(nullptr), implicitTls: false, timeout: 30, localDomain: String.new("localhost"), logPath: String.new(nullptr), fromAddress: String.new(nullptr), fromName: String.new(nullptr), sentMessages: Array<*MailMessage>.new(0), clock: mailSystemClock, queuedMessages: Array<*MailMessage>.new(0) };
+        return Mailer { transport: transport, host: String.new(nullptr), port: 0, username: String.new(nullptr), password: String.new(nullptr), implicitTls: false, timeout: 30, localDomain: String.new("localhost"), logPath: String.new(nullptr), fromAddress: String.new(nullptr), fromName: String.new(nullptr), sentMessages: Array<*MailMessage>.new(0), clock: mailSystemClock, queuedMessages: Array<*MailMessage>.new(0), children: Array<*Mailer>.new(0), deadSince: Array<long>.new(0), cursor: -1, current: -1, retryAfter: MAIL_RETRY_AFTER, lastError: String.new(nullptr) };
+    }
+
+    # Moves `mailers` into a new mailer of `transport`; each one becomes
+    # the composite's (destroy only the composite).
+    frame compose(transport: int, mailers: *Array<Mailer>) ret Mailer {
+        if ((mailers == nullptr) || (mailers.len() == 0)) {
+            throw "A failover or roundrobin mailer needs at least one mailer";
+        }
+        local mailer: Mailer = Mailer.create(transport);
+        loop (local i: int = 0; i < mailers.len(); i = i + 1) {
+            local child: *Mailer = cast<*Mailer>(malloc(sizeof(Mailer)));
+            if (child == nullptr) {
+                throw "Out of memory";
+            }
+            child[0] = mailers.get(i);
+            mailer.children.push(child);
+            mailer.deadSince.push(cast<long>(0));
+        }
+        mailers.clear();
+        return mailer;
+    }
+
+    # The failover mailer (Symfony's FailoverTransport): sends with the
+    # first mailer until it fails, then with the next one alive. A failed
+    # mailer is skipped for `retryAfter` seconds (60). When every mailer
+    # fails, sending throws "All transports failed.". Takes the mailers out
+    # of `mailers`.
+    frame failover(mailers: *Array<Mailer>) ret Mailer {
+        local mailer: Mailer = Mailer.compose(MAILER_FAILOVER, mailers);
+        mailer.cursor = 0;
+        return mailer;
+    }
+
+    # The roundrobin mailer (Symfony's RoundRobinTransport): spreads
+    # messages over the mailers, starting at a random one, and skips
+    # failed ones like failover.
+    frame roundRobin(mailers: *Array<Mailer>) ret Mailer {
+        local mailer: Mailer = Mailer.compose(MAILER_ROUNDROBIN, mailers);
+        mailer.cursor = cast<int>(Entropy.below(cast<ulong>(mailer.children.len())));
+        return mailer;
+    }
+
+    # One of a failover or roundrobin mailer's mailers.
+    frame mailer(this: *Mailer, index: int) ret *Mailer {
+        return this.children.get(index);
+    }
+
+    frame setRetryAfter(this: *Mailer, seconds: long) {
+        this.retryAfter = seconds;
+    }
+
+    frame isDead(this: *Mailer, index: int) ret bool {
+        return this.deadSince.get(index) != cast<long>(0);
+    }
+
+    # RoundRobinTransport::getNextTransport: the mailer at the cursor, or
+    # the next alive one (reviving those dead past retryAfter); -1 when
+    # all are dead. The cursor then moves past it.
+    frame nextAlive(this: *Mailer) ret int {
+        local count: int = this.children.len();
+        local position: int = this.cursor;
+        loop {
+            if (!this.isDead(position)) {
+                break;
+            }
+            if ((this.clock() - this.deadSince.get(position)) > this.retryAfter) {
+                this.deadSince.set(position, cast<long>(0));
+                break;
+            }
+            position = (position + 1) % count;
+            if (position == this.cursor) {
+                return -1;
+            }
+        }
+        this.cursor = (position + 1) % count;
+        return position;
+    }
+
+    # FailoverTransport::getNextTransport keeps the current mailer while
+    # it is alive.
+    frame nextTransport(this: *Mailer) ret int {
+        if (this.transport == MAILER_FAILOVER) {
+            if ((this.current < 0) || this.isDead(this.current)) {
+                this.current = this.nextAlive();
+            }
+            return this.current;
+        }
+        return this.nextAlive();
+    }
+
+    frame sendThroughChildren(this: *Mailer, message: *MailMessage) {
+        loop {
+            local index: int = this.nextTransport();
+            if (index < 0) {
+                throw "All transports failed.";
+            }
+            try {
+                this.children.get(index).send(message);
+                return;
+            } catch {
+                this.deadSince.set(index, this.clock());
+                if (this.deadSince.get(index) == cast<long>(0)) {
+                    this.deadSince.set(index, cast<long>(1));
+                }
+            }
+        }
     }
 
     # An SMTP mailer. `scheme` is "smtp" (STARTTLS when the server offers
@@ -1149,38 +1280,29 @@ struct Mailer {
         return Mailer.create(MAILER_ARRAY);
     }
 
-    # The mailer config/mail.php describes: MAIL_MAILER (smtp, log or
-    # array; default log), MAIL_HOST (127.0.0.1), MAIL_PORT (2525),
-    # MAIL_USERNAME, MAIL_PASSWORD, MAIL_SCHEME, MAIL_EHLO_DOMAIN,
+    # The mailer config/mail.php describes: MAIL_MAILER (smtp, log, array
+    # or failover, which tries smtp then log; default log), MAIL_HOST
+    # (127.0.0.1), MAIL_PORT (2525), MAIL_USERNAME, MAIL_PASSWORD, MAIL_SCHEME, MAIL_EHLO_DOMAIN,
     # MAIL_LOG_PATH (storage/logs/laravel.log), MAIL_FROM_ADDRESS
     # (hello@example.com) and MAIL_FROM_NAME (APP_NAME, else "Example").
     frame fromEnvironment() ret Mailer {
         local kind: string = Env.getOr("MAIL_MAILER", "log");
         local mailer: Mailer = Mailer.empty();
         if (strcmp(kind, "smtp") == 0) {
-            local port: int = 0;
-            local text: string = Env.getOr("MAIL_PORT", "2525");
-            loop (local i: int = 0; text[i] != 0; i = i + 1) {
-                if ((text[i] < '0') || (text[i] > '9') || (port > 65535)) {
-                    throw "Invalid MAIL_PORT";
-                }
-                port = (port * 10) + cast<int>(text[i] - '0');
-            }
-            local domain: string = Env.get("MAIL_EHLO_DOMAIN");
-            if ((domain != nullptr) && (domain[0] != 0)) {
-                checkHeaderText(domain, "Invalid MAIL_EHLO_DOMAIN");
-            }
-            mailer = Mailer.smtp(Env.getOr("MAIL_HOST", "127.0.0.1"), port, Env.get("MAIL_USERNAME"), Env.getOr("MAIL_PASSWORD", ""), Env.getOr("MAIL_SCHEME", "smtp"));
-            if ((domain != nullptr) && (domain[0] != 0)) {
-                mailer.localDomain.destroy();
-                mailer.localDomain = String.new(domain);
-            }
+            mailer = Mailer.smtpFromEnvironment();
         } else if (strcmp(kind, "log") == 0) {
             mailer = Mailer.log(Env.getOr("MAIL_LOG_PATH", "storage/logs/laravel.log"));
         } else if (strcmp(kind, "array") == 0) {
             mailer = Mailer.array();
+        } else if (strcmp(kind, "failover") == 0) {
+            # config/mail.php's failover mailer: smtp, then log.
+            local mailers: Array<Mailer> = Array<Mailer>.new(2);
+            mailers.push(Mailer.smtpFromEnvironment());
+            mailers.push(Mailer.log(Env.getOr("MAIL_LOG_PATH", "storage/logs/laravel.log")));
+            mailer = Mailer.failover(&mailers);
+            mailers.destroy();
         } else {
-            throw "Unsupported mailer: use smtp, log or array";
+            throw "Unsupported mailer: use smtp, log, array or failover";
         }
         local name: string = Env.get("MAIL_FROM_NAME");
         if ((name == nullptr) || (name[0] == 0)) {
@@ -1191,6 +1313,29 @@ struct Mailer {
         } catch (message: string) {
             mailer.destroy();
             throw message;
+        }
+        return mailer;
+    }
+
+    # The smtp mailer from MAIL_HOST, MAIL_PORT, MAIL_USERNAME,
+    # MAIL_PASSWORD, MAIL_SCHEME and MAIL_EHLO_DOMAIN.
+    frame smtpFromEnvironment() ret Mailer {
+        local port: int = 0;
+        local text: string = Env.getOr("MAIL_PORT", "2525");
+        loop (local i: int = 0; text[i] != 0; i = i + 1) {
+            if ((text[i] < '0') || (text[i] > '9') || (port > 65535)) {
+                throw "Invalid MAIL_PORT";
+            }
+            port = (port * 10) + cast<int>(text[i] - '0');
+        }
+        local domain: string = Env.get("MAIL_EHLO_DOMAIN");
+        if ((domain != nullptr) && (domain[0] != 0)) {
+            checkHeaderText(domain, "Invalid MAIL_EHLO_DOMAIN");
+        }
+        local mailer: Mailer = Mailer.smtp(Env.getOr("MAIL_HOST", "127.0.0.1"), port, Env.get("MAIL_USERNAME"), Env.getOr("MAIL_PASSWORD", ""), Env.getOr("MAIL_SCHEME", "smtp"));
+        if ((domain != nullptr) && (domain[0] != 0)) {
+            mailer.localDomain.destroy();
+            mailer.localDomain = String.new(domain);
         }
         return mailer;
     }
@@ -1206,6 +1351,14 @@ struct Mailer {
         this.clearSent();
         this.sentMessages.destroy();
         this.queuedMessages.destroy();
+        loop (local i: int = 0; i < this.children.len(); i = i + 1) {
+            local child: *Mailer = this.children.get(i);
+            child.destroy();
+            free(cast<*void>(child));
+        }
+        this.children.destroy();
+        this.deadSince.destroy();
+        this.lastError.destroy();
     }
 
     frame clearSent(this: *Mailer) {
@@ -1384,6 +1537,10 @@ struct Mailer {
             this.sentMessages.push(copy);
             return;
         }
+        if ((this.transport == MAILER_FAILOVER) || (this.transport == MAILER_ROUNDROBIN)) {
+            this.sendThroughChildren(message);
+            return;
+        }
         local mime: String = message.render(this.clock());
         local owner: *String = &mime;
         defer owner.destroy();
@@ -1434,6 +1591,7 @@ struct Mailer {
 
     frame deliver(this: *Mailer, message: *MailMessage, mime: string) {
         local connection: SmtpConnection = SmtpConnection.open(this.host.data, this.port, this.timeout);
+        connection.failure = &this.lastError;
         local owner: *SmtpConnection = &connection;
         defer owner.close();
         local reply: StringBuilder = StringBuilder.new(256);

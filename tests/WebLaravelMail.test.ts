@@ -352,7 +352,7 @@ test.skipIf(skip)(
       expect(log).not.toContain("\r");
 
       expect(await run(exe, ["env"], { MAIL_MAILER: "sendmail" })).toBe(
-        "error: Unsupported mailer: use smtp, log or array\n",
+        "error: Unsupported mailer: use smtp, log, array or failover\n",
       );
 
       expect(await run(exe, ["array"])).toBe(

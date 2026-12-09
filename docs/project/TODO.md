@@ -280,7 +280,9 @@ describes shipped APIs.
       `make:notification` and `make:notifications-table`. Mail can be
       queued (`Mail::queue`/`later`, SendQueuedMailable jobs, MailFake
       queue assertions), and so can notifications (SendQueuedNotifications
-      per channel). Markdown mail, failover/SES/Postmark transports and
+      per channel). The failover and roundrobin mailers follow Symfony's
+      transports (retry_after, "All transports failed.",
+      MAIL_MAILER=failover). Markdown mail, SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its

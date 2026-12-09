@@ -1487,7 +1487,8 @@ produces the MIME message: quoted-printable text and HTML parts (as
 names, a `Message-ID` on the sender's domain, and no `Bcc` header.
 
 `Mailer.fromEnvironment()` follows `config/mail.php`. `MAIL_MAILER` is
-`smtp`, `log` (the default), or `array`. The SMTP mailer reads `MAIL_HOST`
+`smtp`, `log` (the default), `array`, or `failover`, which is the default
+configuration's failover mailer (smtp, then log). The SMTP mailer reads `MAIL_HOST`
 (`127.0.0.1`), `MAIL_PORT` (`2525`), `MAIL_USERNAME`, `MAIL_PASSWORD`,
 `MAIL_SCHEME` (`smtp` upgrades with STARTTLS when the server offers it, and
 `smtps` uses TLS from the start), and `MAIL_EHLO_DOMAIN`. The log mailer
@@ -1500,7 +1501,8 @@ create a mailer directly. SMTP delivery follows Symfony's ESMTP transport:
 EHLO (or HELO when EHLO is refused), STARTTLS when offered, AUTH PLAIN or LOGIN, one `RCPT TO`
 per To, Cc, and Bcc address, dot-stuffed `DATA`, and `QUIT`. A rejected
 command throws Symfony's `Expected response code "250" but got code "550",
-with message "..."`. `send` first throws Symfony's validation messages
+with message "..."`. The mailer owns that message until its next SMTP
+error or `destroy()`, so do not free it. `send` first throws Symfony's validation messages
 when the message has no body, no recipient, or no sender.
 
 `mailer.fake()` switches to the array transport, as `Mail::fake()` does.
@@ -1508,8 +1510,33 @@ when the message has no body, no recipient, or no sender.
 `hasReplyTo`, `hasFrom`, `hasSubject`, and `hasAttachment` inspect them.
 `assertSent(name)`, `assertSentTimes(name, n)`, `assertNotSent(name)`,
 `assertNothingSent()`, and `assertSentCount(n)` throw Laravel's messages,
-matching the name passed to `mailable`. Markdown mail and failover
-transports are not implemented yet.
+matching the name passed to `mailable`. Markdown mail is not implemented
+yet.
+
+### Failover and round-robin mailers
+
+`Mailer.failover(&mailers)` and `Mailer.roundRobin(&mailers)` move the
+mailers out of an `Array<Mailer>` into a composite mailer, which then owns
+them. Destroy only the composite. They follow Symfony's transports:
+
+- **Failover** sends with the first mailer until it fails, then keeps
+  using the next one that works.
+- **Round robin** starts at a random mailer and moves to the next one for
+  each message.
+- A mailer that fails is skipped for `retry_after` seconds (60, or
+  `setRetryAfter(seconds)`), and is tried again after that.
+- When every mailer fails, `send` throws `All transports failed.`.
+
+`mailer.mailer(index)` returns one of the inner mailers, for example to
+read an array mailer's `sent()` list.
+
+```bpl
+local mailers: Array<Mailer> = Array<Mailer>.new(2);
+mailers.push(Mailer.smtp("smtp.example.com", 587, user, password, "smtp"));
+mailers.push(Mailer.log("storage/logs/laravel.log"));
+local mailer: Mailer = Mailer.failover(&mailers);
+mailers.destroy();
+```
 
 ### Queued mail
 
