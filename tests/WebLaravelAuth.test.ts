@@ -212,6 +212,14 @@ struct Actions {
         local user: User = this.guard.user(req).unwrap();
         local owner: *User = &user;
         defer releaseUser(owner);
+        # Auth::id() reads the same identifier without loading the user.
+        local stored: String = this.guard.id(req).unwrap();
+        local same: bool = strcmp(stored.data, user.id.data) == 0;
+        stored.destroy();
+        if (!same) {
+            res.text("id mismatch");
+            return;
+        }
         res.text(user.email.data);
     }
 

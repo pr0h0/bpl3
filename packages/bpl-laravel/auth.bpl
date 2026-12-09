@@ -56,6 +56,12 @@ struct SessionGuard<TUser, TCredentials> {
         return this.provider.retrieve(identifier.data);
     }
 
+    # Auth::id(): the authenticated user's identifier from the session,
+    # without loading the user. The caller owns the returned string.
+    frame id(this: *SessionGuard<TUser, TCredentials>, req: *Request) ret Option<String> {
+        return session(req).get(this.key.data);
+    }
+
     frame check(this: *SessionGuard<TUser, TCredentials>, req: *Request) ret bool {
         local found: Option<TUser> = this.user(req);
         if (!found.isSome()) {

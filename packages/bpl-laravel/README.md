@@ -372,8 +372,9 @@ Call `guard.attempt(req, credentials)` from a login action. Successful
 authentication rotates the session ID and stores the user's identifier.
 Use `redirectIntended(req, res, "/")` to consume the saved destination and
 redirect. `guard.user(req)` returns an owned optional user resolved through
-the provider. `guard.check(req)` and `guard.guest(req)` return booleans.
-For logout, call `guard.logout(req)`, then `session(req).invalidate()`
+the provider, and `guard.id(req)` (`Auth::id()`) returns the stored
+identifier without loading the user. `guard.check(req)` and
+`guard.guest(req)` return booleans. For logout, call `guard.logout(req)`, then `session(req).invalidate()`
 and `session(req).regenerateToken()` to clear the browser session and
 establish a new token. Apply `verifyCsrf` to login and logout writes.
 
@@ -636,6 +637,43 @@ if (lock.get()) {
 `CacheCommands.new(connect).register(&console)` adds `cache:clear` and
 `cache:forget <key>` for the `CACHE_STORE` store, connecting to the
 database only for the database store. They print Laravel's messages.
+
+## Rate limiting
+
+`RateLimiter` (from `bpl-laravel/cache`) counts hits in the cache exactly
+as Laravel's does: the count under the key and the end of the window
+under `<key>:timer`. It provides `hit(key, decaySeconds)`,
+`increment`, `decrement`, `attempts`, `tooManyAttempts(key, max)`,
+`remaining`/`retriesLeft`, `resetAttempts`, `clear`, `availableIn` and
+`attempt(key, max, callback, decaySeconds)`.
+
+`ThrottleRequests` (from `bpl-laravel/throttle`) is the `throttle` route
+middleware:
+
+```bpl
+frame apiLimit(req: *Request) ret Limit {
+    local limit: Limit = Limit.perMinute(60);
+    return limit.by(req.peerAddress());
+}
+
+local throttle: ThrottleRequests = ThrottleRequests.new(&cache);
+throttle.resolveUserUsing(guard.id);
+throttle.define("api", apiLimit); # RateLimiter::for('api', ...)
+app.aliasParameterizedMiddleware("throttle", throttle.handle);
+api.withMiddleware("throttle:api");
+uploads.withMiddleware("throttle:10,1"); # 10 per minute
+```
+
+- `throttle:max,minutes,prefix` limits by the request signature: the
+  SHA-1 of the user's identifier, or of `|<ip>` for guests. Without
+  arguments it allows 60 a minute.
+- `throttle:name` uses a limiter from `define`, keyed by the MD5 of the
+  name and the limit's `by` key. `Limit.perSecond`, `perMinute`,
+  `perMinutes`, `perHour` and `perDay` build limits; `Limit.none()` lets
+  the request through unthrottled.
+- Responses carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`. Over the
+  limit the middleware answers 429 "Too Many Attempts." (JSON for JSON
+  requests) with `Retry-After` and `X-RateLimit-Reset`.
 
 ## Events
 

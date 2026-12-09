@@ -30,6 +30,7 @@
     "mail.bpl",
     "notifications.bpl",
     "storage.bpl",
-    "http.bpl"
+    "http.bpl",
+    "throttle.bpl"
   ]
 }

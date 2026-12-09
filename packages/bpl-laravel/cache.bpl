@@ -28,6 +28,7 @@ extern unlink(path: string) ret int;
 export [Cache];
 export [CacheLock];
 export [CacheCommands];
+export [RateLimiter];
 
 # FileStore's expiration for items kept forever.
 global FILE_FOREVER: long = 9999999999;
@@ -518,6 +519,48 @@ struct Cache {
         if (value == nullptr) {
             throw "Invalid cache value";
         }
+        local serialized: StringBuilder = StringBuilder.new(cast<int>(strlen(value)) + 16);
+        local owner: *StringBuilder = &serialized;
+        defer owner.destroy();
+        serializeString(value, &serialized);
+        return this.addSerialized(key, serialized.toString(), seconds);
+    }
+
+    # add() for an integer, stored as PHP's i:N; so increment() reads it.
+    frame addInteger(this: *Cache, key: string, value: long, seconds: long) ret bool {
+        local serialized: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &serialized;
+        defer owner.destroy();
+        serializeInteger(value, &serialized);
+        return this.addSerialized(key, serialized.toString(), seconds);
+    }
+
+    # put() for an integer.
+    frame putInteger(this: *Cache, key: string, value: long, seconds: long) ret bool {
+        if (seconds <= 0) {
+            return this.forget(key);
+        }
+        local serialized: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &serialized;
+        defer owner.destroy();
+        serializeInteger(value, &serialized);
+        this.write(key, serialized.toString(), seconds);
+        return true;
+    }
+
+    # The integer value of an item, or `fallback` when it is missing.
+    frame getInteger(this: *Cache, key: string, fallback: long) ret long {
+        local stored: Option<String> = this.stored(key);
+        if (!stored.isSome()) {
+            return fallback;
+        }
+        local raw: String = stored.unwrap();
+        local value: long = storedInteger(raw.toString());
+        raw.destroy();
+        return value;
+    }
+
+    frame addSerialized(this: *Cache, key: string, serialized: string, seconds: long) ret bool {
         if (seconds <= 0) {
             return false;
         }
@@ -525,10 +568,6 @@ struct Cache {
         local nameOwner: *StringBuilder = &name;
         defer nameOwner.destroy();
         this.key(key, &name);
-        local serialized: StringBuilder = StringBuilder.new(cast<int>(strlen(value)) + 16);
-        local owner: *StringBuilder = &serialized;
-        defer owner.destroy();
-        serializeString(value, &serialized);
         if (this.isFile()) {
             local existing: StringBuilder = StringBuilder.new(32);
             local held: bool = this.fileRead(name.toString(), &existing) >= 0;
@@ -536,14 +575,14 @@ struct Cache {
             if (held) {
                 return false;
             }
-            this.fileWrite(name.toString(), serialized.toString(), seconds);
+            this.fileWrite(name.toString(), serialized, seconds);
             return true;
         }
         local row: Statement = this.db.prepare("INSERT INTO cache (key, value, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expiration = excluded.expiration WHERE cache.expiration <= ?");
         local rowOwner: *Statement = &row;
         defer rowOwner.close();
         local now: long = this.now();
-        row.bindText(1, name.toString()).bindText(2, serialized.toString()).bindInt(3, now + seconds).bindInt(4, now);
+        row.bindText(1, name.toString()).bindText(2, serialized).bindInt(3, now + seconds).bindInt(4, now);
         row.step();
         return this.db.changes() > 0;
     }
@@ -846,6 +885,152 @@ struct CacheLock {
         defer owner.close();
         row.bindText(1, this.name.toString());
         row.step();
+    }
+}
+
+# Illuminate\Cache\RateLimiter over a cache repository (borrowed): hits
+# are counted under the key and the window's end under "<key>:timer".
+struct RateLimiter {
+    cache: *Cache,
+
+    frame new(cache: *Cache) ret RateLimiter {
+        if (cache == nullptr) {
+            throw "Invalid cache store";
+        }
+        return RateLimiter { cache: cache };
+    }
+
+    # cleanRateLimiterKey: the HTML entities htmlentities() would produce
+    # for &, <, > and " collapse to their first letter, as in Laravel.
+    frame clean(key: string, out: *StringBuilder) {
+        if (key == nullptr) {
+            throw "Invalid rate limiter key";
+        }
+        loop (local i: int = 0; key[i] != 0; i = i + 1) {
+            local c: char = key[i];
+            if (c == '&') {
+                out.appendChar('a');
+            } else if (c == '<') {
+                out.appendChar('l');
+            } else if (c == '>') {
+                out.appendChar('g');
+            } else if (c == '"') {
+                out.appendChar('q');
+            } else if (c == '\'') {
+                out.append("&#039;");
+            } else {
+                out.appendChar(c);
+            }
+        }
+    }
+
+    # Counts a hit in a window of `decaySeconds` and returns the hits so far.
+    frame hit(this: *RateLimiter, key: string, decaySeconds: long) ret long {
+        return this.increment(key, decaySeconds, 1);
+    }
+
+    frame increment(this: *RateLimiter, key: string, decaySeconds: long, amount: long) ret long {
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        RateLimiter.clean(key, &name);
+        local timer: StringBuilder = StringBuilder.new(72);
+        local timerOwner: *StringBuilder = &timer;
+        defer timerOwner.destroy();
+        timer.append(name.toString());
+        timer.append(":timer");
+        this.cache.addInteger(timer.toString(), this.cache.now() + decaySeconds, decaySeconds);
+        local added: bool = this.cache.addInteger(name.toString(), 0, decaySeconds);
+        local hits: long = this.cache.increment(name.toString(), amount);
+        if (!added && (hits == 1)) {
+            this.cache.putInteger(name.toString(), 1, decaySeconds);
+        }
+        return hits;
+    }
+
+    frame decrement(this: *RateLimiter, key: string, decaySeconds: long, amount: long) ret long {
+        return this.increment(key, decaySeconds, -amount);
+    }
+
+    frame attempts(this: *RateLimiter, key: string) ret long {
+        local name: StringBuilder = StringBuilder.new(64);
+        RateLimiter.clean(key, &name);
+        local count: long = this.cache.getInteger(name.toString(), 0);
+        name.destroy();
+        return count;
+    }
+
+    # Whether `maxAttempts` hits were made in the current window. A count
+    # left over from an expired window is reset.
+    frame tooManyAttempts(this: *RateLimiter, key: string, maxAttempts: long) ret bool {
+        if (this.attempts(key) >= maxAttempts) {
+            local timer: StringBuilder = StringBuilder.new(72);
+            RateLimiter.clean(key, &timer);
+            timer.append(":timer");
+            local running: bool = this.cache.has(timer.toString());
+            timer.destroy();
+            if (running) {
+                return true;
+            }
+            this.resetAttempts(key);
+        }
+        return false;
+    }
+
+    frame resetAttempts(this: *RateLimiter, key: string) ret bool {
+        local name: StringBuilder = StringBuilder.new(64);
+        RateLimiter.clean(key, &name);
+        local removed: bool = this.cache.forget(name.toString());
+        name.destroy();
+        return removed;
+    }
+
+    # The hits left in the window (remaining / retriesLeft).
+    frame remaining(this: *RateLimiter, key: string, maxAttempts: long) ret long {
+        local left: long = maxAttempts - this.attempts(key);
+        if (left < 0) {
+            return 0;
+        }
+        return left;
+    }
+
+    frame retriesLeft(this: *RateLimiter, key: string, maxAttempts: long) ret long {
+        return this.remaining(key, maxAttempts);
+    }
+
+    # Resets the hits and the window.
+    frame clear(this: *RateLimiter, key: string) {
+        this.resetAttempts(key);
+        local timer: StringBuilder = StringBuilder.new(72);
+        RateLimiter.clean(key, &timer);
+        timer.append(":timer");
+        this.cache.forget(timer.toString());
+        timer.destroy();
+    }
+
+    # Seconds until the window ends (availableIn).
+    frame availableIn(this: *RateLimiter, key: string) ret long {
+        local timer: StringBuilder = StringBuilder.new(72);
+        RateLimiter.clean(key, &timer);
+        timer.append(":timer");
+        local endsAt: long = this.cache.getInteger(timer.toString(), 0);
+        timer.destroy();
+        local left: long = endsAt - this.cache.now();
+        if (left < 0) {
+            return 0;
+        }
+        return left;
+    }
+
+    # Runs `callback` and counts a hit unless the limit is reached; returns
+    # whether it ran.
+    frame attempt(this: *RateLimiter, key: string, maxAttempts: long, callback: Lambda<void>(), decaySeconds: long) ret bool {
+        if (this.tooManyAttempts(key, maxAttempts)) {
+            return false;
+        }
+        callback();
+        this.hit(key, decaySeconds);
+        return true;
     }
 }
 

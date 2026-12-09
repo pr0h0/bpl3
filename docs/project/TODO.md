@@ -225,7 +225,9 @@ describes shipped APIs.
       support relation queries, creation, `has`/`doesntHave` filters,
       pivot attach/detach/sync, and eager loading in one query. Other
       database drivers, column changes requiring table rebuilds,
-      model events and casts remain open. Model queries can use Eloquent
+      model events and casts remain open. Laravel's RateLimiter and the
+      `throttle` route middleware (numeric and named limits) are
+      implemented. Model queries can use Eloquent
       timestamps and SoftDeletes (withTrashed, onlyTrashed, restore,
       forceDelete, touch) with a test clock.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
