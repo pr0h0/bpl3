@@ -210,9 +210,14 @@ describes shipped APIs.
       console commands. The typed query builder supports comparison,
       OR, null, and IN filters, multi-key ordering, limit and offset,
       get, count, exists, simple and length-aware pagination, and
-      insert, update, and delete. Nested filter groups, joins,
-      aggregates beyond count, other database drivers, column changes
-      requiring table rebuilds, and Eloquent-style models remain open.
+      insert, update, and delete, with nested and negated filter groups,
+      range and column comparisons, sum/avg/min/max, pluck and value
+      reads, find/findOrFail, chunking, and increment/decrement.
+      Typed has-many, has-one, belongs-to, and many-to-many relationships
+      support relation queries, creation, `has`/`doesntHave` filters,
+      pivot attach/detach/sync, and eager loading in one query. Joins,
+      other database drivers, column changes requiring table rebuilds,
+      model events, casts, and factories remain open.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.
       `make:migration`, `make:model` (`-m`), `make:controller`

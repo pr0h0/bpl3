@@ -1,6 +1,9 @@
-import { test } from "bun:test";
+import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { native } from "./helpers/webPackages";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildNative, native } from "./helpers/webPackages";
 
 const sqlitePath =
   spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
@@ -493,6 +496,299 @@ frame main() ret int {
 `,
       ["--clang-flag=-l:libsqlite3.so.0"],
     );
+  },
+  90_000,
+);
+
+test.skipIf(skip)(
+  "Query builder groups, aggregates and Eloquent-style relationships",
+  () => {
+    const out = mkdtempSync(join(tmpdir(), "bpl-laravel-relations-"));
+    try {
+      const exe = buildNative(
+        String.raw`import [SQLite], [Statement] from "bpl-sqlite";
+import [ModelQuery], [ModelCollection], [SqlValue], [SqlRow], [Related], [HasMany], [HasOne], [BelongsTo], [BelongsToMany] from "bpl-laravel/sqlite";
+import [Array] from "std/array.bpl";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import free, printf from "std/c.bpl";
+
+struct User {
+    id: long,
+    name: string,
+}
+
+struct Post {
+    id: long,
+    userId: long,
+    title: string,
+    votes: long,
+}
+
+struct Tag {
+    id: long,
+    name: string,
+}
+
+frame decodeUser(row: *Statement) ret User {
+    local name: String = String.new(row.text(1));
+    return User { id: row.integer(0), name: name.data };
+}
+
+frame releaseUser(user: *User) {
+    free(user.name);
+}
+
+frame userKey(user: *User) ret long {
+    return user.id;
+}
+
+frame decodePost(row: *Statement) ret Post {
+    local title: String = String.new(row.text(2));
+    return Post { id: row.integer(0), userId: row.integer(1), title: title.data, votes: row.integer(3) };
+}
+
+frame releasePost(post: *Post) {
+    free(post.title);
+}
+
+frame postOwner(post: *Post) ret long {
+    return post.userId;
+}
+
+frame decodeTag(row: *Statement) ret Tag {
+    local name: String = String.new(row.text(1));
+    return Tag { id: row.integer(0), name: name.data };
+}
+
+frame releaseTag(tag: *Tag) {
+    free(tag.name);
+}
+
+struct Db {
+    database: *SQLite,
+
+    frame users(this: *Db) ret ModelQuery<User> {
+        return ModelQuery<User>.new(this.database, "users", "id,name", decodeUser, releaseUser);
+    }
+
+    frame posts(this: *Db) ret ModelQuery<Post> {
+        return ModelQuery<Post>.new(this.database, "posts", "id,user_id,title,votes", decodePost, releasePost);
+    }
+
+    frame tags(this: *Db) ret ModelQuery<Tag> {
+        return ModelQuery<Tag>.new(this.database, "tags", "id,name", decodeTag, releaseTag);
+    }
+}
+
+frame popular(query: *ModelQuery<Post>) {
+    query.where("votes", ">=", SqlValue.Integer(10)).orWhere("title", "like", SqlValue.Text("%BPL%"));
+}
+
+frame empty(_query: *ModelQuery<Post>) {
+}
+
+frame nested(query: *ModelQuery<Post>) {
+    query.where(empty).where("user_id", SqlValue.Integer(1));
+}
+
+frame printTitles(posts: *ModelCollection<Post>) ret bool {
+    loop (local i: int = 0; i < posts.len(); i = i + 1) {
+        printf("%s;", posts.getRef(i).title);
+    }
+    printf("|");
+    return posts.getRef(0).id < 3;
+}
+
+frame main() ret int {
+    local db: SQLite = SQLite.open(":memory:");
+    db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+    db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, votes INTEGER NOT NULL, min_votes INTEGER NOT NULL DEFAULT 5)");
+    db.exec("CREATE TABLE profiles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, votes INTEGER NOT NULL)");
+    db.exec("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL)");
+    db.exec("CREATE TABLE post_tag (post_id INTEGER NOT NULL, tag_id INTEGER NOT NULL)");
+    db.exec("INSERT INTO users (name) VALUES ('ada'), ('bob'), ('cy')");
+    db.exec("INSERT INTO tags (name) VALUES ('x'), ('y'), ('z')");
+    local repo: Db = Db { database: &db };
+    local posts: HasMany<Post> = HasMany<Post>.new(repo.posts, "user_id", postOwner);
+    local author: BelongsTo<User> = BelongsTo<User>.new(repo.users, "id", userKey);
+    local tags: BelongsToMany<Tag> = BelongsToMany<Tag>.new(repo.tags, "post_tag", "post_id", "tag_id", "id");
+    local titles: string[5] = ["Hello BPL", "Second", "Third", "Fourth", "Fifth"];
+    local owners: long[5] = [1, 1, 2, 1, 2];
+    local votes: long[5] = [3, 12, 7, 20, 1];
+    loop (local i: int = 0; i < 5; i = i + 1) {
+        local row: SqlRow = SqlRow.new();
+        row.set("title", SqlValue.Text(titles[i])).set("votes", SqlValue.Integer(votes[i]));
+        posts.create(owners[i], &row);
+        row.destroy();
+    }
+    # Grouped filters: user 1 AND (votes >= 10 OR title like %BPL%)
+    local q: ModelQuery<Post> = repo.posts();
+    q.where("user_id", SqlValue.Integer(1)).where(popular).orderBy("id", false);
+    local found: ModelCollection<Post> = q.get();
+    printf("grouped:");
+    loop (local i: int = 0; i < found.len(); i = i + 1) {
+        printf(" %s", found.getRef(i).title);
+    }
+    printf("\n");
+    found.destroy();
+    q.destroy();
+    q = repo.posts();
+    printf("nested-empty: %d\n", cast<int>(q.where(nested).count()));
+    q.destroy();
+    q = repo.posts();
+    printf("not: %d\n", cast<int>(q.whereNot(popular).count()));
+    q.destroy();
+    q = repo.posts();
+    printf("between: %d notbetween: %d\n", cast<int>(q.whereBetween("votes", SqlValue.Integer(5), SqlValue.Integer(15)).count()), 0);
+    q.destroy();
+    q = repo.posts();
+    printf("column: %d\n", cast<int>(q.whereColumn("votes", ">", "min_votes").count()));
+    q.destroy();
+    q = repo.posts();
+    printf("sum=%g avg=%g min=%g max=%g\n", q.sum("votes"), q.avg("votes").unwrap(), q.min("votes").unwrap(), q.max("votes").unwrap());
+    q.where("votes", ">", SqlValue.Integer(100));
+    printf("empty: sum=%g avg=%d\n", q.sum("votes"), cast<int>(q.avg("votes").isSome()));
+    q.destroy();
+    q = repo.posts();
+    local names: Array<String> = q.orderBy("votes", true).take(3).pluckText("title");
+    loop (local i: int = 0; i < names.len(); i = i + 1) {
+        printf("%s,", names.getRef(i).data);
+        names.getRef(i).destroy();
+    }
+    names.destroy();
+    printf("\n");
+    q.destroy();
+    q = repo.posts();
+    local first: String = q.orderBy("votes", false).valueText("title").unwrap();
+    printf("value: %s\n", first.data);
+    first.destroy();
+    q.destroy();
+    q = repo.posts();
+    local post: Post = q.findOrFail(4);
+    printf("find: %s\n", post.title);
+    releasePost(&post);
+    q.destroy();
+    q = repo.posts();
+    try {
+        q.findOrFail(99);
+    } catch (message: string) {
+        printf("missing: %s\n", message);
+    }
+    q.destroy();
+    q = repo.posts();
+    printf("increment: %d\n", q.where("user_id", SqlValue.Integer(2)).increment("votes", 5));
+    q.destroy();
+    q = repo.posts();
+    printf("chunks: %d\n", cast<int>(q.orderBy("id", false).chunk(2, printTitles)));
+    q.destroy();
+    # Relationships
+    printf("ada has %d posts\n", cast<int>(posts.count(1)));
+    local users: ModelQuery<User> = repo.users();
+    local withPosts: ModelCollection<User> = posts.has<User>(&users, "id").orderBy("id", false).get();
+    printf("has:");
+    loop (local i: int = 0; i < withPosts.len(); i = i + 1) {
+        printf(" %s", withPosts.getRef(i).name);
+    }
+    printf("\n");
+    withPosts.destroy();
+    users.destroy();
+    users = repo.users();
+    local without: ModelCollection<User> = posts.doesntHave<User>(&users, "id").get();
+    printf("doesntHave: %s\n", without.getRef(0).name);
+    without.destroy();
+    users.destroy();
+    local keys: Array<long> = Array<long>.new(3);
+    keys.push(1);
+    keys.push(2);
+    keys.push(3);
+    local eager: Related<Post> = posts.eager(&keys);
+    loop (local k: int = 0; k < 3; k = k + 1) {
+        local mine: Array<*Post> = eager.forKey(keys.get(k));
+        printf("user %d:", cast<int>(keys.get(k)));
+        loop (local i: int = 0; i < mine.len(); i = i + 1) {
+            printf(" %s", mine.get(i).title);
+        }
+        printf("\n");
+        mine.destroy();
+    }
+    eager.destroy();
+    local owner: Option<User> = author.get(2);
+    local bob: User = owner.unwrap();
+    printf("author: %s\n", bob.name);
+    releaseUser(&bob);
+    local ownerKeys: Array<long> = Array<long>.new(2);
+    ownerKeys.push(2);
+    ownerKeys.push(1);
+    local authors: Related<User> = author.eager(&ownerKeys);
+    printf("eager author: %s %d\n", authors.firstFor(1).unwrap().name, cast<int>(authors.firstFor(9).isSome()));
+    authors.destroy();
+    ownerKeys.destroy();
+    keys.destroy();
+    local profile: HasOne<Post> = HasOne<Post>.new(repo.posts, "user_id", postOwner);
+    printf("hasOne: %d\n", cast<int>(profile.get(3).isSome()));
+    tags.attach(1, 1);
+    tags.attach(1, 2);
+    tags.attach(1, 2);
+    local linked: ModelCollection<Tag> = tags.get(1);
+    printf("tags: %d\n", linked.len());
+    linked.destroy();
+    local wanted: Array<long> = Array<long>.new(2);
+    wanted.push(3);
+    wanted.push(2);
+    tags.sync(1, &wanted);
+    wanted.destroy();
+    local tagQuery: ModelQuery<Tag> = tags.query(1);
+    local synced: Array<String> = tagQuery.orderBy("name", false).pluckText("name");
+    printf("synced: %s %s\n", synced.getRef(0).data, synced.getRef(1).data);
+    synced.getRef(0).destroy();
+    synced.getRef(1).destroy();
+    synced.destroy();
+    tagQuery.destroy();
+    printf("detach: %d %d\n", tags.detach(1, 3), tags.detach(1, 3));
+    # Deletes with related filters keep referring to the outer row.
+    users = repo.users();
+    printf("delete-without-posts: %d\n", posts.doesntHave<User>(&users, "id").delete());
+    users.destroy();
+    db.close();
+    return 0;
+}
+`,
+        out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
+      );
+      const run = spawnSync(exe, [], { encoding: "utf8", timeout: 10_000 });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      expect(run.stdout).toBe(`grouped: Hello BPL Second Fourth
+nested-empty: 3
+not: 2
+between: 2 notbetween: 0
+column: 3
+sum=43 avg=8.6 min=1 max=20
+empty: sum=0 avg=0
+Fourth,Second,Third,
+value: Fifth
+find: Fourth
+missing: No query results for model
+increment: 2
+Hello BPL;Second;|Third;Fourth;|chunks: 0
+ada has 3 posts
+has: ada bob
+doesntHave: cy
+user 1: Hello BPL Second Fourth
+user 2: Third Fifth
+user 3:
+author: bob
+eager author: ada 0
+hasOne: 0
+tags: 2
+synced: y z
+detach: 1 0
+delete-without-posts: 1
+`);
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+    }
   },
   90_000,
 );

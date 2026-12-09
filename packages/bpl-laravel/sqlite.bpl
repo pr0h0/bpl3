@@ -1,6 +1,7 @@
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp from "std/c.bpl";
 
@@ -9,6 +10,11 @@ export [SqlRow];
 export [ModelQuery];
 export [ModelPage];
 export [ModelCollection];
+export [Related];
+export [HasMany];
+export [HasOne];
+export [BelongsTo];
+export [BelongsToMany];
 
 enum SqlValue {
     Integer(long),
@@ -48,15 +54,65 @@ struct SqlRow {
     }
 }
 
+# Predicate kinds.
+# column operator [?]: `arity` (0 or 1) values are bound.
+global PREDICATE_VALUE: int = 0;
+# column [NOT] IN (...) over a borrowed list.
+global PREDICATE_LIST: int = 1;
+# A nested group: `operator` is "(" or "NOT (" up to the matching close.
+global PREDICATE_OPEN: int = 2;
+global PREDICATE_CLOSE: int = 3;
+# column [NOT] BETWEEN value AND upper.
+global PREDICATE_BETWEEN: int = 4;
+# column operator other.
+global PREDICATE_COLUMNS: int = 5;
+# [NOT] EXISTS (SELECT 1 FROM other AS related WHERE related.foreign =
+# source.column), or column IN (SELECT foreign FROM other WHERE pivot = ?)
+# when `pivot` is set.
+global PREDICATE_RELATED: int = 6;
+
 # A filter joined to the previous one with AND or OR, in the order written.
 # `operator` is a fixed SQL fragment chosen from an allowlist.
 struct Predicate {
+    kind: int,
     disjunction: bool,
     column: string,
     operator: string,
     value: SqlValue,
+    upper: SqlValue,
     values: *Array<SqlValue>,
     arity: int,
+    other: string,
+    foreign: string,
+    pivot: string,
+}
+
+frame predicate(kind: int, disjunction: bool, column: string, operator: string) ret Predicate {
+    return Predicate { kind: kind, disjunction: disjunction, column: column, operator: operator, value: SqlValue.Null, upper: SqlValue.Null, values: nullptr, arity: 0, other: nullptr, foreign: nullptr, pivot: nullptr };
+}
+
+# Operators for comparing two columns.
+frame columnOperator(operator: string) ret string {
+    local sql: string = comparison(operator, SqlValue.Integer(0));
+    if (strcmp(sql, " = ?") == 0) {
+        return " = ";
+    }
+    if (strcmp(sql, " != ?") == 0) {
+        return " != ";
+    }
+    if (strcmp(sql, " < ?") == 0) {
+        return " < ";
+    }
+    if (strcmp(sql, " <= ?") == 0) {
+        return " <= ";
+    }
+    if (strcmp(sql, " > ?") == 0) {
+        return " > ";
+    }
+    if (strcmp(sql, " >= ?") == 0) {
+        return " >= ";
+    }
+    throw "Invalid column comparison operator";
 }
 
 struct Ordering {
@@ -211,22 +267,137 @@ struct ModelQuery<T> {
     orders: Array<Ordering>,
     limitCount: long,
     offsetCount: long,
+    writePrefix: String,
 
     frame new(database: *SQLite, table: string, projection: string, decode: Func<T>(*Statement), release: Func<void>(*T)) ret ModelQuery<T> {
-        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0 };
+        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr) };
     }
 
     frame destroy(this: *ModelQuery<T>) {
         this.predicates.destroy();
         this.orders.destroy();
+        this.writePrefix.destroy();
     }
 
     frame addPredicate(this: *ModelQuery<T>, disjunction: bool, column: string, operator: string, value: SqlValue, values: *Array<SqlValue>, arity: int) ret *ModelQuery<T> {
         if (column == nullptr) {
             throw "Missing SQL identifier";
         }
-        this.predicates.push(Predicate { disjunction: disjunction, column: column, operator: operator, value: value, values: values, arity: arity });
+        local kind: int = PREDICATE_VALUE;
+        if (arity < 0) {
+            kind = PREDICATE_LIST;
+        }
+        local filter: Predicate = predicate(kind, disjunction, column, operator);
+        filter.value = value;
+        filter.values = values;
+        filter.arity = arity;
+        this.predicates.push(filter);
         return this;
+    }
+
+    frame addPredicateValue(this: *ModelQuery<T>, filter: Predicate) ret *ModelQuery<T> {
+        if (filter.column == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        this.predicates.push(filter);
+        return this;
+    }
+
+    frame group(this: *ModelQuery<T>, disjunction: bool, operator: string, build: Lambda<void>(*ModelQuery<T>)) ret *ModelQuery<T> {
+        this.predicates.push(predicate(PREDICATE_OPEN, disjunction, nullptr, operator));
+        build(this);
+        this.predicates.push(predicate(PREDICATE_CLOSE, false, nullptr, ")"));
+        return this;
+    }
+
+    # A parenthesized group of filters, as Laravel's where(function ...).
+    # The callback adds filters to this query; an empty group is omitted.
+    frame where(this: *ModelQuery<T>, build: Lambda<void>(*ModelQuery<T>)) ret *ModelQuery<T> {
+        return this.group(false, "(", build);
+    }
+
+    frame orWhere(this: *ModelQuery<T>, build: Lambda<void>(*ModelQuery<T>)) ret *ModelQuery<T> {
+        return this.group(true, "(", build);
+    }
+
+    frame whereNot(this: *ModelQuery<T>, build: Lambda<void>(*ModelQuery<T>)) ret *ModelQuery<T> {
+        return this.group(false, "NOT (", build);
+    }
+
+    frame orWhereNot(this: *ModelQuery<T>, build: Lambda<void>(*ModelQuery<T>)) ret *ModelQuery<T> {
+        return this.group(true, "NOT (", build);
+    }
+
+    frame between(this: *ModelQuery<T>, disjunction: bool, column: string, operator: string, low: SqlValue, high: SqlValue) ret *ModelQuery<T> {
+        if (isNull(low) || isNull(high)) {
+            throw "Between bounds must not be null";
+        }
+        local filter: Predicate = predicate(PREDICATE_BETWEEN, disjunction, column, operator);
+        filter.value = low;
+        filter.upper = high;
+        return this.addPredicateValue(filter);
+    }
+
+    frame whereBetween(this: *ModelQuery<T>, column: string, low: SqlValue, high: SqlValue) ret *ModelQuery<T> {
+        return this.between(false, column, " BETWEEN ? AND ?", low, high);
+    }
+
+    frame whereNotBetween(this: *ModelQuery<T>, column: string, low: SqlValue, high: SqlValue) ret *ModelQuery<T> {
+        return this.between(false, column, " NOT BETWEEN ? AND ?", low, high);
+    }
+
+    frame orWhereBetween(this: *ModelQuery<T>, column: string, low: SqlValue, high: SqlValue) ret *ModelQuery<T> {
+        return this.between(true, column, " BETWEEN ? AND ?", low, high);
+    }
+
+    # Compares two columns of the same row with =, !=, <>, <, <=, > or >=.
+    frame whereColumn(this: *ModelQuery<T>, first: string, operator: string, second: string) ret *ModelQuery<T> {
+        local filter: Predicate = predicate(PREDICATE_COLUMNS, false, first, columnOperator(operator));
+        if (second == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        filter.other = second;
+        return this.addPredicateValue(filter);
+    }
+
+    frame orWhereColumn(this: *ModelQuery<T>, first: string, operator: string, second: string) ret *ModelQuery<T> {
+        local filter: Predicate = predicate(PREDICATE_COLUMNS, true, first, columnOperator(operator));
+        if (second == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        filter.other = second;
+        return this.addPredicateValue(filter);
+    }
+
+    # EXISTS over a related table whose `foreign` column references this
+    # query's `localKey` column; `negate` selects NOT EXISTS. Used by has().
+    frame whereRelated(this: *ModelQuery<T>, negate: bool, table: string, foreign: string, localKey: string) ret *ModelQuery<T> {
+        local operator: string = "EXISTS";
+        if (negate) {
+            operator = "NOT EXISTS";
+        }
+        local filter: Predicate = predicate(PREDICATE_RELATED, false, localKey, operator);
+        filter.other = table;
+        filter.foreign = foreign;
+        if ((table == nullptr) || (foreign == nullptr)) {
+            throw "Missing SQL identifier";
+        }
+        return this.addPredicateValue(filter);
+    }
+
+    # column IN (SELECT foreign FROM pivot WHERE owner = value), for
+    # many-to-many relationships.
+    frame whereInPivot(this: *ModelQuery<T>, column: string, pivot: string, foreign: string, owner: string, value: SqlValue) ret *ModelQuery<T> {
+        local filter: Predicate = predicate(PREDICATE_RELATED, false, column, " IN ");
+        filter.other = pivot;
+        filter.foreign = foreign;
+        filter.pivot = owner;
+        filter.value = value;
+        filter.arity = 1;
+        if ((pivot == nullptr) || (foreign == nullptr) || (owner == nullptr)) {
+            throw "Missing SQL identifier";
+        }
+        return this.addPredicateValue(filter);
     }
 
     # Equality filter; SqlValue.Null matches SQL NULL.
@@ -265,6 +436,14 @@ struct ModelQuery<T> {
         return this.addPredicate(false, column, " IS NOT NULL", SqlValue.Null, nullptr, 0);
     }
 
+    frame orWhereNull(this: *ModelQuery<T>, column: string) ret *ModelQuery<T> {
+        return this.addPredicate(true, column, " IS NULL", SqlValue.Null, nullptr, 0);
+    }
+
+    frame orWhereNotNull(this: *ModelQuery<T>, column: string) ret *ModelQuery<T> {
+        return this.addPredicate(true, column, " IS NOT NULL", SqlValue.Null, nullptr, 0);
+    }
+
     # The list is borrowed until execution. An empty list matches no rows for
     # whereIn and every row for whereNotIn.
     frame whereIn(this: *ModelQuery<T>, column: string, values: *Array<SqlValue>) ret *ModelQuery<T> {
@@ -279,6 +458,20 @@ struct ModelQuery<T> {
             throw "Missing whereIn values";
         }
         return this.addPredicate(false, column, " NOT IN ", SqlValue.Null, values, -1);
+    }
+
+    frame orWhereIn(this: *ModelQuery<T>, column: string, values: *Array<SqlValue>) ret *ModelQuery<T> {
+        if (values == nullptr) {
+            throw "Missing whereIn values";
+        }
+        return this.addPredicate(true, column, " IN ", SqlValue.Null, values, -1);
+    }
+
+    frame orWhereNotIn(this: *ModelQuery<T>, column: string, values: *Array<SqlValue>) ret *ModelQuery<T> {
+        if (values == nullptr) {
+            throw "Missing whereIn values";
+        }
+        return this.addPredicate(true, column, " NOT IN ", SqlValue.Null, values, -1);
     }
 
     # Adds an order key; repeated calls sort by each key in turn.
@@ -322,60 +515,134 @@ struct ModelQuery<T> {
         return this.offset(count);
     }
 
-    frame appendWhere(this: *ModelQuery<T>, sql: *StringBuilder, prefix: string) {
-        loop (local i: int = 0; i < this.predicates.len(); i = i + 1) {
-            local predicate: *Predicate = this.predicates.getRef(i);
-            if (i == 0) {
-                sql.append(" WHERE ");
-            } else if (predicate.disjunction) {
-                sql.append(" OR ");
+    # The index of the close matching the group opened at `open`, and whether
+    # the group holds any filter. Empty groups are omitted, like Laravel.
+    frame groupEnd(this: *ModelQuery<T>, open: int, content: *bool) ret int {
+        local depth: int = 0;
+        content[0] = false;
+        loop (local i: int = open; i < this.predicates.len(); i = i + 1) {
+            local kind: int = this.predicates.getRef(i).kind;
+            if (kind == PREDICATE_OPEN) {
+                depth = depth + 1;
+            } else if (kind == PREDICATE_CLOSE) {
+                depth = depth - 1;
+                if (depth == 0) {
+                    return i;
+                }
             } else {
-                sql.append(" AND ");
+                content[0] = true;
             }
-            if (predicate.arity >= 0) {
+        }
+        throw "Unbalanced query filter group";
+    }
+
+    frame appendWhere(this: *ModelQuery<T>, sql: *StringBuilder, prefix: string) {
+        local started: bool = false;
+        local first: bool = true;
+        local i: int = 0;
+        loop (i < this.predicates.len()) {
+            local predicate: *Predicate = this.predicates.getRef(i);
+            i = i + 1;
+            if (predicate.kind == PREDICATE_OPEN) {
+                local content: bool = false;
+                local close: int = this.groupEnd(i - 1, &content);
+                if (!content) {
+                    i = close + 1;
+                    continue;
+                }
+            }
+            if (predicate.kind == PREDICATE_CLOSE) {
+                sql.appendChar(')');
+                first = false;
+                continue;
+            }
+            if (!started) {
+                sql.append(" WHERE ");
+                started = true;
+            } else if (!first) {
+                if (predicate.disjunction) {
+                    sql.append(" OR ");
+                } else {
+                    sql.append(" AND ");
+                }
+            }
+            first = false;
+            if (predicate.kind == PREDICATE_OPEN) {
+                sql.append(predicate.operator);
+                first = true;
+            } else if ((predicate.kind == PREDICATE_VALUE) || (predicate.kind == PREDICATE_BETWEEN)) {
                 appendIdentifiers(sql, predicate.column, false, prefix);
                 sql.append(predicate.operator);
-                continue;
-            }
-            local count: int = predicate.values.len();
-            if (count == 0) {
-                # Validate the column even though the list is empty.
-                local ignored: StringBuilder = StringBuilder.new(32);
-                appendIdentifiers(&ignored, predicate.column, false, "");
-                ignored.destroy();
-                if (strcmp(predicate.operator, " IN ") == 0) {
-                    sql.append("0 = 1");
+            } else if (predicate.kind == PREDICATE_COLUMNS) {
+                appendIdentifiers(sql, predicate.column, false, prefix);
+                sql.append(predicate.operator);
+                appendIdentifiers(sql, predicate.other, false, prefix);
+            } else if (predicate.kind == PREDICATE_RELATED) {
+                if (predicate.pivot != nullptr) {
+                    appendIdentifiers(sql, predicate.column, false, prefix);
+                    sql.append(" IN (SELECT ");
+                    appendIdentifiers(sql, predicate.foreign, false, "");
+                    sql.append(" FROM ");
+                    appendIdentifiers(sql, predicate.other, false, "");
+                    sql.append(" WHERE ");
+                    appendIdentifiers(sql, predicate.pivot, false, "");
+                    sql.append(" = ?)");
                 } else {
-                    sql.append("1 = 1");
+                    sql.append(predicate.operator);
+                    sql.append(" (SELECT 1 FROM ");
+                    appendIdentifiers(sql, predicate.other, false, "");
+                    sql.append(" AS related WHERE ");
+                    appendIdentifiers(sql, predicate.foreign, false, "related.");
+                    sql.append(" = ");
+                    appendIdentifiers(sql, predicate.column, false, prefix);
+                    sql.appendChar(')');
                 }
-                continue;
-            }
-            appendIdentifiers(sql, predicate.column, false, prefix);
-            sql.append(predicate.operator);
-            sql.appendChar('(');
-            loop (local j: int = 0; j < count; j = j + 1) {
-                if (j > 0) {
-                    sql.appendChar(',');
+            } else {
+                local count: int = predicate.values.len();
+                if (count == 0) {
+                    # Validate the column even though the list is empty.
+                    local ignored: StringBuilder = StringBuilder.new(32);
+                    appendIdentifiers(&ignored, predicate.column, false, "");
+                    ignored.destroy();
+                    if (strcmp(predicate.operator, " IN ") == 0) {
+                        sql.append("0 = 1");
+                    } else {
+                        sql.append("1 = 1");
+                    }
+                    continue;
                 }
-                sql.appendChar('?');
+                appendIdentifiers(sql, predicate.column, false, prefix);
+                sql.append(predicate.operator);
+                sql.appendChar('(');
+                loop (local j: int = 0; j < count; j = j + 1) {
+                    if (j > 0) {
+                        sql.appendChar(',');
+                    }
+                    sql.appendChar('?');
+                }
+                sql.appendChar(')');
             }
-            sql.appendChar(')');
         }
     }
 
-    # Binds filter parameters starting at index 1 and returns the next index.
+    # Binds filter parameters starting at `first` and returns the next index.
+    # Omitted empty groups hold no parameters.
     frame bindWhere(this: *ModelQuery<T>, statement: *Statement, first: int) ret int {
         local index: int = first;
         loop (local i: int = 0; i < this.predicates.len(); i = i + 1) {
             local predicate: *Predicate = this.predicates.getRef(i);
-            if (predicate.arity == 1) {
-                bindValue(statement, index, predicate.value);
-                index = index + 1;
-            } else if (predicate.arity < 0) {
+            if (predicate.kind == PREDICATE_LIST) {
                 loop (local j: int = 0; j < predicate.values.len(); j = j + 1) {
                     bindValue(statement, index, predicate.values.get(j));
                     index = index + 1;
                 }
+            } else if (predicate.kind == PREDICATE_BETWEEN) {
+                bindValue(statement, index, predicate.value);
+                bindValue(statement, index + 1, predicate.upper);
+                index = index + 2;
+            } else if (((predicate.kind == PREDICATE_VALUE) || (predicate.kind == PREDICATE_RELATED)) && (predicate.arity == 1)) {
+                bindValue(statement, index, predicate.value);
+                index = index + 1;
             }
         }
         return index;
@@ -422,11 +689,15 @@ struct ModelQuery<T> {
     }
 
     frame prepare(this: *ModelQuery<T>, limit: long, offset: long) ret Statement {
+        return this.prepareColumns(this.projection, limit, offset);
+    }
+
+    frame prepareColumns(this: *ModelQuery<T>, columns: string, limit: long, offset: long) ret Statement {
         local sql: StringBuilder = StringBuilder.new(128);
         local owner: *StringBuilder = &sql;
         defer owner.destroy();
         sql.append("SELECT ");
-        appendIdentifiers(&sql, this.projection, true, "source.");
+        appendIdentifiers(&sql, columns, true, "source.");
         this.appendSource(&sql);
         this.appendOrders(&sql);
         sql.append(" LIMIT ? OFFSET ?");
@@ -509,6 +780,161 @@ struct ModelQuery<T> {
         return statement.integer(0) != 0;
     }
 
+    # Runs an aggregate over the matching rows, ignoring order and limits.
+    frame aggregate(this: *ModelQuery<T>, function: string, column: string) ret Option<double> {
+        local sql: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &sql;
+        defer owner.destroy();
+        sql.append("SELECT ");
+        sql.append(function);
+        sql.appendChar('(');
+        appendIdentifiers(&sql, column, false, "source.");
+        sql.appendChar(')');
+        this.appendSource(&sql);
+        local statement: Statement = this.prepareWith(&sql, 0, 0, 0);
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        statement.step();
+        if (statement.isNull(0)) {
+            return Option<double>.None;
+        }
+        return Option<double>.Some(statement.real(0));
+    }
+
+    # The sum of a column; 0 when no rows match, as in Laravel.
+    frame sum(this: *ModelQuery<T>, column: string) ret double {
+        return this.aggregate("TOTAL", column).unwrapOr(0.0);
+    }
+
+    # The average, minimum or maximum; None when no rows match.
+    frame avg(this: *ModelQuery<T>, column: string) ret Option<double> {
+        return this.aggregate("AVG", column);
+    }
+
+    frame min(this: *ModelQuery<T>, column: string) ret Option<double> {
+        return this.aggregate("MIN", column);
+    }
+
+    frame max(this: *ModelQuery<T>, column: string) ret Option<double> {
+        return this.aggregate("MAX", column);
+    }
+
+    # One column of every matching row as text, honoring order and limits.
+    # Null values become empty strings. The caller destroys each String.
+    frame pluckText(this: *ModelQuery<T>, column: string) ret Array<String> {
+        local statement: Statement = this.prepareColumns(column, this.limitCount, this.offsetCount);
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        local values: Array<String> = Array<String>.new(4);
+        loop (statement.step()) {
+            if (statement.isNull(0)) {
+                values.push(String.new(""));
+            } else {
+                values.push(String.new(statement.text(0)));
+            }
+        }
+        return values;
+    }
+
+    frame pluckInt(this: *ModelQuery<T>, column: string) ret Array<long> {
+        local statement: Statement = this.prepareColumns(column, this.limitCount, this.offsetCount);
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        local values: Array<long> = Array<long>.new(4);
+        loop (statement.step()) {
+            values.push(statement.integer(0));
+        }
+        return values;
+    }
+
+    # One column of the first matching row; None without a row or for null.
+    frame valueText(this: *ModelQuery<T>, column: string) ret Option<String> {
+        local statement: Statement = this.prepareColumns(column, 1, this.offsetCount);
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        if (!statement.step() || statement.isNull(0)) {
+            return Option<String>.None;
+        }
+        return Option<String>.Some(String.new(statement.text(0)));
+    }
+
+    frame valueInt(this: *ModelQuery<T>, column: string) ret Option<long> {
+        local statement: Statement = this.prepareColumns(column, 1, this.offsetCount);
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        if (!statement.step() || statement.isNull(0)) {
+            return Option<long>.None;
+        }
+        return Option<long>.Some(statement.integer(0));
+    }
+
+    # Finds a model by its "id" column, adding that filter to the query.
+    frame find(this: *ModelQuery<T>, id: long) ret Option<T> {
+        return this.where("id", SqlValue.Integer(id)).first();
+    }
+
+    frame findOrFail(this: *ModelQuery<T>, id: long) ret T {
+        local found: Option<T> = this.find(id);
+        if (!found.isSome()) {
+            throw "No query results for model";
+        }
+        return found.unwrap();
+    }
+
+    frame firstOrFail(this: *ModelQuery<T>) ret T {
+        local found: Option<T> = this.first();
+        if (!found.isSome()) {
+            throw "No query results for model";
+        }
+        return found.unwrap();
+    }
+
+    # Passes the matching models to `callback` in ordered chunks of `size`;
+    # each chunk is released after the callback. Returning false stops.
+    # Returns false when stopped early.
+    frame chunk(this: *ModelQuery<T>, size: int, callback: Lambda<bool>(*ModelCollection<T>)) ret bool {
+        if (size < 1) {
+            throw "Chunk size must be positive";
+        }
+        if (this.orders.len() == 0) {
+            throw "Chunking requires an order column";
+        }
+        local offset: long = this.offsetCount;
+        loop {
+            local statement: Statement = this.prepare(cast<long>(size), offset);
+            local items: ModelCollection<T> = ModelCollection<T> { items: Array<T>.new(0), release: this.release };
+            try {
+                this.collect(&statement, &items.items, -1);
+            } catch (message: string) {
+                statement.close();
+                items.destroy();
+                throw message;
+            }
+            statement.close();
+            local count: int = items.len();
+            if (count == 0) {
+                items.destroy();
+                return true;
+            }
+            local proceed: bool = false;
+            try {
+                proceed = callback(&items);
+            } catch (message: string) {
+                items.destroy();
+                throw message;
+            }
+            items.destroy();
+            if (!proceed) {
+                return false;
+            }
+            if (count < size) {
+                return true;
+            }
+            offset = offset + cast<long>(count);
+        }
+        return true;
+    }
+
     frame pageOf(this: *ModelQuery<T>, page: int, perPage: int, extra: long) ret ModelPage<T> {
         if ((page < 1) || (perPage < 1)) {
             throw "Page and page size must be positive";
@@ -557,6 +983,47 @@ struct ModelQuery<T> {
         result.lastPage = cast<int>(last);
         result.hasMore = (cast<long>(page) * cast<long>(perPage)) < total;
         return result;
+    }
+
+    # Updates and deletes qualify filter columns with the table name, so
+    # related-table subqueries refer to the outer row.
+    frame qualifier(this: *ModelQuery<T>) ret string {
+        if (this.writePrefix.data == nullptr) {
+            local prefix: StringBuilder = StringBuilder.new(32);
+            appendIdentifiers(&prefix, this.table, false, "");
+            prefix.appendChar('.');
+            this.writePrefix = String.new(prefix.toString());
+            prefix.destroy();
+        }
+        return this.writePrefix.data;
+    }
+
+    # Adds `amount` to a numeric column of the matching rows and returns how
+    # many changed. decrement() subtracts.
+    frame increment(this: *ModelQuery<T>, column: string, amount: long) ret int {
+        this.rejectWriteModifiers();
+        local sql: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &sql;
+        defer owner.destroy();
+        sql.append("UPDATE ");
+        appendIdentifiers(&sql, this.table, false, "");
+        sql.append(" SET ");
+        appendIdentifiers(&sql, column, false, "");
+        sql.append(" = ");
+        appendIdentifiers(&sql, column, false, "");
+        sql.append(" + ?");
+        this.appendWhere(&sql, this.qualifier());
+        local statement: Statement = this.database.prepare(sql.toString());
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        statement.bindInt(1, amount);
+        this.bindWhere(&statement, 2);
+        statement.step();
+        return this.database.changes();
+    }
+
+    frame decrement(this: *ModelQuery<T>, column: string, amount: long) ret int {
+        return this.increment(column, -amount);
     }
 
     frame rejectWriteModifiers(this: *ModelQuery<T>) {
@@ -619,7 +1086,7 @@ struct ModelQuery<T> {
             appendIdentifiers(&sql, row.columns.get(i), false, "");
             sql.append(" = ?");
         }
-        this.appendWhere(&sql, "");
+        this.appendWhere(&sql, this.qualifier());
         local statement: Statement = this.database.prepare(sql.toString());
         local statementOwner: *Statement = &statement;
         defer statementOwner.close();
@@ -640,11 +1107,313 @@ struct ModelQuery<T> {
         defer owner.destroy();
         sql.append("DELETE FROM ");
         appendIdentifiers(&sql, this.table, false, "");
-        this.appendWhere(&sql, "");
+        this.appendWhere(&sql, this.qualifier());
         local statement: Statement = this.prepareWith(&sql, 0, 0, 0);
         local statementOwner: *Statement = &statement;
         defer statementOwner.close();
         statement.step();
         return this.database.changes();
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Relationships
+# ---------------------------------------------------------------------------
+
+# Eager-loaded related models with the key each one belongs to. Destroying
+# it releases the models.
+struct Related<T> {
+    items: ModelCollection<T>,
+    keys: Array<long>,
+
+    frame destroy(this: *Related<T>) {
+        this.items.destroy();
+        this.keys.destroy();
+    }
+
+    frame len(this: *Related<T>) ret int {
+        return this.items.len();
+    }
+
+    # The models loaded for `key`, borrowed from this value. The caller
+    # destroys the returned array.
+    frame forKey(this: *Related<T>, key: long) ret Array<*T> {
+        local found: Array<*T> = Array<*T>.new(2);
+        loop (local i: int = 0; i < this.keys.len(); i = i + 1) {
+            if (this.keys.get(i) == key) {
+                found.push(this.items.getRef(i));
+            }
+        }
+        return found;
+    }
+
+    frame firstFor(this: *Related<T>, key: long) ret Option<*T> {
+        loop (local i: int = 0; i < this.keys.len(); i = i + 1) {
+            if (this.keys.get(i) == key) {
+                return Option<*T>.Some(this.items.getRef(i));
+            }
+        }
+        return Option<*T>.None;
+    }
+}
+
+# Loads every model whose `column` is one of `keys` with one query, and
+# records each model's key with `keyOf`.
+frame eagerLoad<T>(related: Lambda<ModelQuery<T>>(), column: string, keys: *Array<long>, keyOf: Func<long>(*T)) ret Related<T> {
+    local values: Array<SqlValue> = Array<SqlValue>.new(keys.len() + 1);
+    local valuesOwner: *Array<SqlValue> = &values;
+    defer valuesOwner.destroy();
+    loop (local i: int = 0; i < keys.len(); i = i + 1) {
+        values.push(SqlValue.Integer(keys.get(i)));
+    }
+    local query: ModelQuery<T> = related();
+    local queryOwner: *ModelQuery<T> = &query;
+    defer queryOwner.destroy();
+    local result: Related<T> = Related<T> { items: query.whereIn(column, &values).get(), keys: Array<long>.new(4) };
+    loop (local j: int = 0; j < result.items.len(); j = j + 1) {
+        result.keys.push(keyOf(result.items.getRef(j)));
+    }
+    return result;
+}
+
+frame relatedTable<T>(related: Lambda<ModelQuery<T>>()) ret string {
+    local query: ModelQuery<T> = related();
+    local table: string = query.table;
+    query.destroy();
+    return table;
+}
+
+# A parent's children whose `foreignKey` column holds the parent's key, as
+# Laravel's hasMany. `related` creates the child query (such as a bound
+# repository query frame) and `foreignOf` reads a child's foreign key for
+# eager loading. Names and callbacks are borrowed.
+struct HasMany<TChild> {
+    related: Lambda<ModelQuery<TChild>>(),
+    foreignKey: string,
+    foreignOf: Func<long>(*TChild),
+
+    frame new(related: Lambda<ModelQuery<TChild>>(), foreignKey: string, foreignOf: Func<long>(*TChild)) ret HasMany<TChild> {
+        if (foreignKey == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        return HasMany<TChild> { related: related, foreignKey: foreignKey, foreignOf: foreignOf };
+    }
+
+    # The children of `parentKey` as a query the caller can refine and
+    # must destroy.
+    frame query(this: *HasMany<TChild>, parentKey: long) ret ModelQuery<TChild> {
+        local query: ModelQuery<TChild> = this.related();
+        query.where(this.foreignKey, SqlValue.Integer(parentKey));
+        return query;
+    }
+
+    frame get(this: *HasMany<TChild>, parentKey: long) ret ModelCollection<TChild> {
+        local query: ModelQuery<TChild> = this.query(parentKey);
+        local owner: *ModelQuery<TChild> = &query;
+        defer owner.destroy();
+        return query.get();
+    }
+
+    frame count(this: *HasMany<TChild>, parentKey: long) ret long {
+        local query: ModelQuery<TChild> = this.query(parentKey);
+        local owner: *ModelQuery<TChild> = &query;
+        defer owner.destroy();
+        return query.count();
+    }
+
+    # Inserts a child for `parentKey`, setting the foreign key in `row`.
+    frame create(this: *HasMany<TChild>, parentKey: long, row: *SqlRow) ret long {
+        row.set(this.foreignKey, SqlValue.Integer(parentKey));
+        local query: ModelQuery<TChild> = this.related();
+        local owner: *ModelQuery<TChild> = &query;
+        defer owner.destroy();
+        return query.insert(row);
+    }
+
+    # Loads the children of every key in one query.
+    frame eager(this: *HasMany<TChild>, parentKeys: *Array<long>) ret Related<TChild> {
+        return eagerLoad<TChild>(this.related, this.foreignKey, parentKeys, this.foreignOf);
+    }
+
+    # Keeps parents with at least one child (Laravel's has), matching the
+    # parents' `localKey` column.
+    frame has<TParent>(this: *HasMany<TChild>, parents: *ModelQuery<TParent>, localKey: string) ret *ModelQuery<TParent> {
+        return parents.whereRelated(false, relatedTable<TChild>(this.related), this.foreignKey, localKey);
+    }
+
+    frame doesntHave<TParent>(this: *HasMany<TChild>, parents: *ModelQuery<TParent>, localKey: string) ret *ModelQuery<TParent> {
+        return parents.whereRelated(true, relatedTable<TChild>(this.related), this.foreignKey, localKey);
+    }
+}
+
+# A parent's single child, as Laravel's hasOne.
+struct HasOne<TChild> {
+    children: HasMany<TChild>,
+
+    frame new(related: Lambda<ModelQuery<TChild>>(), foreignKey: string, foreignOf: Func<long>(*TChild)) ret HasOne<TChild> {
+        return HasOne<TChild> { children: HasMany<TChild>.new(related, foreignKey, foreignOf) };
+    }
+
+    frame query(this: *HasOne<TChild>, parentKey: long) ret ModelQuery<TChild> {
+        return this.children.query(parentKey);
+    }
+
+    frame get(this: *HasOne<TChild>, parentKey: long) ret Option<TChild> {
+        local query: ModelQuery<TChild> = this.children.query(parentKey);
+        local owner: *ModelQuery<TChild> = &query;
+        defer owner.destroy();
+        return query.first();
+    }
+
+    frame create(this: *HasOne<TChild>, parentKey: long, row: *SqlRow) ret long {
+        return this.children.create(parentKey, row);
+    }
+
+    frame eager(this: *HasOne<TChild>, parentKeys: *Array<long>) ret Related<TChild> {
+        return this.children.eager(parentKeys);
+    }
+}
+
+# The model a child's foreign key refers to, as Laravel's belongsTo.
+# `ownerKey` is the referenced column, usually "id", and `keyOf` reads it
+# from a loaded owner for eager loading.
+struct BelongsTo<TOwner> {
+    related: Lambda<ModelQuery<TOwner>>(),
+    ownerKey: string,
+    keyOf: Func<long>(*TOwner),
+
+    frame new(related: Lambda<ModelQuery<TOwner>>(), ownerKey: string, keyOf: Func<long>(*TOwner)) ret BelongsTo<TOwner> {
+        if (ownerKey == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        return BelongsTo<TOwner> { related: related, ownerKey: ownerKey, keyOf: keyOf };
+    }
+
+    frame get(this: *BelongsTo<TOwner>, foreignValue: long) ret Option<TOwner> {
+        local query: ModelQuery<TOwner> = this.related();
+        local owner: *ModelQuery<TOwner> = &query;
+        defer owner.destroy();
+        return query.where(this.ownerKey, SqlValue.Integer(foreignValue)).first();
+    }
+
+    # Loads the owners for every foreign key value in one query.
+    frame eager(this: *BelongsTo<TOwner>, foreignValues: *Array<long>) ret Related<TOwner> {
+        return eagerLoad<TOwner>(this.related, this.ownerKey, foreignValues, this.keyOf);
+    }
+}
+
+# Models linked through a pivot table, as Laravel's belongsToMany. The
+# pivot's `foreignPivotKey` holds the parent key and `relatedPivotKey` the
+# related model's `relatedKey`.
+struct BelongsToMany<TRelated> {
+    related: Lambda<ModelQuery<TRelated>>(),
+    pivot: string,
+    foreignPivotKey: string,
+    relatedPivotKey: string,
+    relatedKey: string,
+
+    frame new(related: Lambda<ModelQuery<TRelated>>(), pivot: string, foreignPivotKey: string, relatedPivotKey: string, relatedKey: string) ret BelongsToMany<TRelated> {
+        if ((pivot == nullptr) || (foreignPivotKey == nullptr) || (relatedPivotKey == nullptr) || (relatedKey == nullptr)) {
+            throw "Missing SQL identifier";
+        }
+        return BelongsToMany<TRelated> { related: related, pivot: pivot, foreignPivotKey: foreignPivotKey, relatedPivotKey: relatedPivotKey, relatedKey: relatedKey };
+    }
+
+    frame query(this: *BelongsToMany<TRelated>, parentKey: long) ret ModelQuery<TRelated> {
+        local query: ModelQuery<TRelated> = this.related();
+        query.whereInPivot(this.relatedKey, this.pivot, this.relatedPivotKey, this.foreignPivotKey, SqlValue.Integer(parentKey));
+        return query;
+    }
+
+    frame get(this: *BelongsToMany<TRelated>, parentKey: long) ret ModelCollection<TRelated> {
+        local query: ModelQuery<TRelated> = this.query(parentKey);
+        local owner: *ModelQuery<TRelated> = &query;
+        defer owner.destroy();
+        return query.get();
+    }
+
+    frame database(this: *BelongsToMany<TRelated>) ret *SQLite {
+        local query: ModelQuery<TRelated> = this.related();
+        local database: *SQLite = query.database;
+        query.destroy();
+        return database;
+    }
+
+    # Runs `INSERT OR IGNORE`/`DELETE` on the pivot for one pair, or for every
+    # related key of the parent when `relatedKey` is negative and deleting.
+    frame pivotStatement(this: *BelongsToMany<TRelated>, insert: bool, parentKey: long, relatedValue: long, all: bool) ret int {
+        local sql: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &sql;
+        defer owner.destroy();
+        if (insert) {
+            sql.append("INSERT INTO ");
+            appendIdentifiers(&sql, this.pivot, false, "");
+            sql.append(" (");
+            appendIdentifiers(&sql, this.foreignPivotKey, false, "");
+            sql.appendChar(',');
+            appendIdentifiers(&sql, this.relatedPivotKey, false, "");
+            sql.append(") SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM ");
+            appendIdentifiers(&sql, this.pivot, false, "");
+            sql.append(" WHERE ");
+            appendIdentifiers(&sql, this.foreignPivotKey, false, "");
+            sql.append(" = ? AND ");
+            appendIdentifiers(&sql, this.relatedPivotKey, false, "");
+            sql.append(" = ?)");
+        } else {
+            sql.append("DELETE FROM ");
+            appendIdentifiers(&sql, this.pivot, false, "");
+            sql.append(" WHERE ");
+            appendIdentifiers(&sql, this.foreignPivotKey, false, "");
+            sql.append(" = ?");
+            if (!all) {
+                sql.append(" AND ");
+                appendIdentifiers(&sql, this.relatedPivotKey, false, "");
+                sql.append(" = ?");
+            }
+        }
+        local database: *SQLite = this.database();
+        local statement: Statement = database.prepare(sql.toString());
+        local statementOwner: *Statement = &statement;
+        defer statementOwner.close();
+        statement.bindInt(1, parentKey);
+        if (insert) {
+            statement.bindInt(2, relatedValue);
+            statement.bindInt(3, parentKey);
+            statement.bindInt(4, relatedValue);
+        } else if (!all) {
+            statement.bindInt(2, relatedValue);
+        }
+        statement.step();
+        return database.changes();
+    }
+
+    # Links a related model; an existing link is kept.
+    frame attach(this: *BelongsToMany<TRelated>, parentKey: long, relatedValue: long) {
+        this.pivotStatement(true, parentKey, relatedValue, false);
+    }
+
+    # Removes one link and returns how many pivot rows were deleted.
+    frame detach(this: *BelongsToMany<TRelated>, parentKey: long, relatedValue: long) ret int {
+        return this.pivotStatement(false, parentKey, relatedValue, false);
+    }
+
+    frame detachAll(this: *BelongsToMany<TRelated>, parentKey: long) ret int {
+        return this.pivotStatement(false, parentKey, 0, true);
+    }
+
+    # Makes the parent's links exactly `relatedValues`, in one transaction.
+    frame sync(this: *BelongsToMany<TRelated>, parentKey: long, relatedValues: *Array<long>) {
+        local database: *SQLite = this.database();
+        database.begin();
+        try {
+            this.detachAll(parentKey);
+            loop (local i: int = 0; i < relatedValues.len(); i = i + 1) {
+                this.attach(parentKey, relatedValues.get(i));
+            }
+        } catch (message: string) {
+            database.rollback();
+            throw message;
+        }
+        database.commit();
     }
 }

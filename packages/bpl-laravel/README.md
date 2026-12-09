@@ -333,8 +333,26 @@ SQL NULL. `where(column, operator, value)` accepts `=`, `!=`, `<>`, `<`,
 using `=` or `!=` becomes `IS NULL` or `IS NOT NULL`. `orWhere` has the same
 two forms. Filters are joined in the order written with SQL's usual
 precedence, so AND binds tighter than OR. `whereNull`, `whereNotNull`,
-`whereIn(column, &values)`, and `whereNotIn` complete the filters. An empty
-`whereIn` list matches no rows.
+`whereIn(column, &values)`, and `whereNotIn` complete the filters, each
+with an `or` form such as `orWhereNull`. An empty `whereIn` list matches no
+rows. `whereBetween(column, low, high)`, `whereNotBetween`, and
+`orWhereBetween` test ranges, and `whereColumn(first, operator, second)`
+compares two columns.
+
+Pass a callback to group filters in parentheses, as Laravel's
+`where(function ($query) { ... })` does:
+
+```bpl
+frame popular(query: *ModelQuery<Post>) {
+    query.where("votes", ">=", SqlValue.Integer(10)).orWhere("featured", SqlValue.Integer(1));
+}
+
+query.where("user_id", SqlValue.Integer(id)).where(popular);
+# WHERE user_id IS ? AND (votes >= ? OR featured IS ?)
+```
+
+`where(callback)`, `orWhere(callback)`, `whereNot(callback)`, and
+`orWhereNot(callback)` add groups; a group with no filters is omitted.
 
 `orderBy(column, descending)` adds a sort key; call it again for secondary
 keys. `latest(column)` and `oldest(column)` are shorthands. `limit`/`take`
@@ -343,7 +361,18 @@ and `offset`/`skip` bound `get()`. Reads:
 - `first()` returns an owned optional model.
 - `get()` returns a `ModelCollection<T>` that owns its models. Read them
   with `len()` and `getRef(index)`.
-- `count()` and `exists()` ignore order, limit, and offset.
+- `count()` and `exists()` ignore order, limit, and offset, as do
+  `sum(column)`, which returns 0 without rows, and `avg`, `min`, and
+  `max`, which return `None` without rows.
+- `find(id)` and `findOrFail(id)` read by the `id` column, and
+  `firstOrFail()` reads the first row. The `OrFail` forms throw
+  "No query results for model".
+- `pluckText(column)` and `pluckInt(column)` return one column of every
+  matching row, honoring order and limits; `valueText(column)` and
+  `valueInt(column)` read it from the first row.
+- `chunk(size, callback)` passes ordered `ModelCollection<T>` chunks to a
+  `Lambda<bool>(*ModelCollection<T>)` and releases each one afterwards.
+  Return false to stop.
 - `simplePaginate(page, perPage)` reads one extra row to determine
   `hasMore`. `paginate(page, perPage)` also counts the matching rows and
   sets `total` and `lastPage`. Both require an order key and use 1-based
@@ -353,8 +382,42 @@ and `offset`/`skip` bound `get()`. Reads:
 Writes take an `SqlRow` built with `row.set(column, value)`. `insert(&row)`
 returns the new rowid. `update(&row)` and `delete()` apply to the filtered
 rows and return the number changed; without filters they affect every row,
-as in Laravel. Updates and deletes reject order, limit, and offset. Destroy
+as in Laravel. `increment(column, amount)` and `decrement` adjust a numeric
+column. Updates and deletes reject order, limit, and offset. Destroy
 every query, row, collection, and page you create.
+
+### Relationships
+
+Relationships are typed values built from a query factory, usually a bound
+repository frame such as `posts.query`, which the relationship borrows:
+
+```bpl
+local posts: HasMany<Post> = HasMany<Post>.new(repo.posts, "user_id", postUserId);
+local author: BelongsTo<User> = BelongsTo<User>.new(repo.users, "id", userId);
+local tags: BelongsToMany<Tag> = BelongsToMany<Tag>.new(repo.tags, "post_tag", "post_id", "tag_id", "id");
+
+local mine: ModelCollection<Post> = posts.get(user.id);
+local recent: ModelQuery<Post> = posts.query(user.id);
+recent.latest("id").take(5);
+```
+
+- `HasMany<T>.new(related, foreignKey, foreignOf)` and `HasOne<T>` cover
+  children whose `foreignKey` holds the parent key. `query(parentKey)`
+  returns a query to refine and destroy; `get`, `count` (has-many), and
+  `create(parentKey, &row)`, which sets the foreign key, cover common use.
+  `has<TParent>(&parents, "id")` and `doesntHave` filter a parent query by
+  whether children exist, like Laravel's `has`.
+- `BelongsTo<T>.new(related, ownerKey, keyOf)` reads the owner of a foreign
+  key value with `get(value)`.
+- `BelongsToMany<T>.new(related, pivot, foreignPivotKey, relatedPivotKey,
+relatedKey)` reads linked models through the pivot table. `attach`
+  keeps an existing link, `detach` and `detachAll` remove links, and
+  `sync(parentKey, &keys)` sets the links in one transaction.
+- `eager(&keys)` on `HasMany`, `HasOne`, and `BelongsTo` loads the related
+  models for many parents with one `whereIn` query, avoiding N+1 queries.
+  The returned `Related<T>` owns the models; `forKey(key)` returns borrowed
+  pointers for one parent and `firstFor(key)` the first. The `foreignOf` and
+  `keyOf` frames read the grouping key from each loaded model.
 
 ## Schema builder and migrations
 
