@@ -536,14 +536,27 @@ relatedKey)` reads linked models through the pivot table. `attach`
 
 ## Cache
 
-`bpl-laravel/cache` provides Laravel's cache repository with the `database`
-and `array` stores. Both use Laravel's `cache` and `cache_locks` tables:
+`bpl-laravel/cache` provides Laravel's cache repository with the `database`,
+`array`, and `file` stores. The first two use Laravel's `cache` and
+`cache_locks` tables:
 
 - **Database store:** the tables live in the application's SQLite
   database. Run the `create_cache_table` migration (`make:cache-table`) or
   call `Cache.install(&db)`.
 - **Array store:** the tables live in a private in-memory database, so
   entries last as long as the repository.
+- **File store:** `Cache.file(directory)` keeps FileStore's layout. Each
+  item lives at `<directory>/<sha1[0:2]>/<sha1[2:4]>/<sha1(key)>` and holds
+  a 10-digit expiration timestamp (`9999999999` for forever) followed by
+  the serialized value, so PHP reads the same files. Keys are not
+  prefixed, `forget` reports whether a file was deleted, `flush` deletes
+  the directories under the cache path, and counters keep their remaining
+  time. Its locks follow FileLock: a held lock is not re-entered, and a
+  zero timeout lasts until it is released.
+
+`Cache.fromEnvironment(&db, basePath)` opens the store `CACHE_STORE` names:
+`database` (the default, with the default prefix), `file` (at
+`storage/framework/cache/data`), or `array`.
 
 ```bpl
 import [Cache], [CacheLock] from "bpl-laravel/cache";
@@ -591,7 +604,8 @@ if (lock.get()) {
   through time.
 
 `CacheCommands.new(connect).register(&console)` adds `cache:clear` and
-`cache:forget <key>` for the database store. They print Laravel's messages.
+`cache:forget <key>` for the `CACHE_STORE` store, connecting to the
+database only for the database store. They print Laravel's messages.
 
 ## Events
 

@@ -235,9 +235,10 @@ describes shipped APIs.
       `key:generate` sets the application key. The database and array
       cache stores support Laravel's repository API, PHP-serialized values,
       atomic locks, `make:cache-table`, `cache:clear` and `cache:forget`;
-      file, Redis and tagged caches remain open. The event dispatcher
-      supports typed and named (wildcard) events, stoppable listeners and
-      fakes with Laravel's assertions; queued listeners remain open. The
+      the file store keeps FileStore's on-disk layout and FileLock locks,
+      selected by `CACHE_STORE`; Redis and tagged caches remain open.
+      The event dispatcher supports typed and named (wildcard) events,
+      stoppable listeners and fakes with Laravel's assertions; queued listeners remain open. The
       database and sync queues dispatch typed JSON jobs with delays,
       tries and backoff, and the worker reserves, retries and fails jobs
       into `failed_jobs`; `queue:work`, `queue:failed`, `queue:retry`,

@@ -1,4 +1,7 @@
-# Laravel's cache repository over the database and array stores. Both use
+# Laravel's cache repository over the database, array and file stores. The
+# file store keeps Illuminate\Cache\FileStore's layout: each item in
+# <directory>/<sha1[0:2]>/<sha1[2:4]>/<sha1 of key>, holding a 10-digit
+# expiration timestamp followed by the serialized value. The others use
 # Laravel's `cache` and `cache_locks` tables: the database store in the
 # application's SQLite database, the array store in a private in-memory one,
 # which gives the same per-process lifetime as Laravel's ArrayStore. Values
@@ -8,7 +11,10 @@
 
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Console] from "./src/console.bpl";
+import [Array] from "std/array.bpl";
 import [Entropy] from "std/entropy.bpl";
+import [FS], [FileInfo] from "std/fs.bpl";
+import [Sha1] from "std/sha1.bpl";
 import [Env] from "std/env.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
@@ -17,11 +23,14 @@ import free, malloc, printf, strlen, strncmp from "std/c.bpl";
 
 extern time(out: *long) ret long;
 extern usleep(microseconds: uint) ret int;
+extern unlink(path: string) ret int;
 
 export [Cache];
 export [CacheLock];
 export [CacheCommands];
 
+# FileStore's expiration for items kept forever.
+global FILE_FOREVER: long = 9999999999;
 # DatabaseStore::forever stores items for ten years.
 global FOREVER_SECONDS: long = 315360000;
 # DatabaseLock's default timeout for a lock without one: one day.
@@ -135,11 +144,48 @@ frame appendSlug(out: *StringBuilder, value: string) {
     }
 }
 
+frame cachePathKind(path: string) ret int {
+    local kind: int = 0;
+    try {
+        local info: FileInfo = FS.lstat(path);
+        if (info.isDir && !info.isSymlink) {
+            kind = 2;
+        } else {
+            kind = 1;
+        }
+    } catch {
+        kind = 0;
+    }
+    return kind;
+}
+
+frame removeCacheTree(path: string) ret bool {
+    if (cachePathKind(path) != 2) {
+        return unlink(path) == 0;
+    }
+    local names: Array<String> = FS.listDir(path);
+    local ok: bool = true;
+    loop (local i: int = 0; i < names.len(); i = i + 1) {
+        local child: StringBuilder = StringBuilder.new(96);
+        child.append(path);
+        child.appendChar('/');
+        child.append(names.getRef(i).data);
+        if (!removeCacheTree(child.toString())) {
+            ok = false;
+        }
+        child.destroy();
+        names.getRef(i).destroy();
+    }
+    names.destroy();
+    return FS.remove(path) && ok;
+}
+
 struct Cache {
     db: *SQLite,
     owned: bool,
     prefix: String,
     clock: Func<long>(),
+    directory: String,
 
     # Creates Laravel's cache tables when they do not exist, as the
     # create_cache_table migration does.
@@ -172,7 +218,7 @@ struct Cache {
         if ((db == nullptr) || (prefix == nullptr)) {
             throw "Invalid cache store";
         }
-        return Cache { db: db, owned: false, prefix: String.new(prefix), clock: systemClock };
+        return Cache { db: db, owned: false, prefix: String.new(prefix), clock: systemClock, directory: String.new(nullptr) };
     }
 
     # The array store: entries last as long as this repository.
@@ -183,11 +229,157 @@ struct Cache {
         }
         *db = SQLite.open(":memory:");
         Cache.install(db);
-        return Cache { db: db, owned: true, prefix: String.new(""), clock: systemClock };
+        return Cache { db: db, owned: true, prefix: String.new(""), clock: systemClock, directory: String.new(nullptr) };
+    }
+
+    # The file store under `directory`, such as storage/framework/cache/data
+    # (config('cache.stores.file.path')). As FileStore, keys are not
+    # prefixed; directories are created on first write.
+    frame file(directory: string) ret Cache {
+        if ((directory == nullptr) || (directory[0] == 0)) {
+            throw "Invalid cache store";
+        }
+        return Cache { db: nullptr, owned: false, prefix: String.new(""), clock: systemClock, directory: String.new(directory) };
+    }
+
+    # The store CACHE_STORE names (database by default): "file" opens the
+    # file store at storage/framework/cache/data under `base`, "array" the
+    # array store; the database store uses `db` and the default prefix.
+    frame fromEnvironment(db: *SQLite, base: string) ret Cache {
+        local store: string = Env.getOr("CACHE_STORE", "database");
+        if (strncmp(store, "file", 5) == 0) {
+            local path: StringBuilder = StringBuilder.new(64);
+            if ((base != nullptr) && (base[0] != 0)) {
+                path.append(base);
+                path.appendChar('/');
+            }
+            path.append("storage/framework/cache/data");
+            local cache: Cache = Cache.file(path.toString());
+            path.destroy();
+            return cache;
+        }
+        if (strncmp(store, "array", 6) == 0) {
+            return Cache.array();
+        }
+        if (strncmp(store, "database", 9) != 0) {
+            throw "Unsupported cache store: use database, file or array";
+        }
+        local prefix: String = Cache.defaultPrefix();
+        local cache: Cache = Cache.database(db, prefix.toString());
+        prefix.destroy();
+        return cache;
+    }
+
+    frame isFile(this: *Cache) ret bool {
+        return this.directory.data != nullptr;
+    }
+
+    # FileStore::path: two directory levels from the key's SHA-1.
+    frame filePath(this: *Cache, name: string, out: *StringBuilder) {
+        local hash: string = Sha1.hex(name);
+        if (hash == nullptr) {
+            throw "Out of memory";
+        }
+        out.clear();
+        out.append(this.directory.data);
+        out.appendChar('/');
+        out.appendChar(hash[0]);
+        out.appendChar(hash[1]);
+        out.appendChar('/');
+        out.appendChar(hash[2]);
+        out.appendChar(hash[3]);
+        out.appendChar('/');
+        out.append(hash);
+        free(cast<*void>(hash));
+    }
+
+    # The file's expiration and serialized value; an expired item is
+    # deleted. Returns -1 when the item is missing or expired.
+    frame fileRead(this: *Cache, name: string, value: *StringBuilder) ret long {
+        local path: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &path;
+        defer owner.destroy();
+        this.filePath(name, &path);
+        if (cachePathKind(path.toString()) != 1) {
+            return -1;
+        }
+        local contents: String = FS.readFile(path.toString());
+        local text: string = contents.data;
+        local expire: long = 0;
+        local valid: bool = contents.length >= 10;
+        loop (local i: int = 0; valid && (i < 10); i = i + 1) {
+            if (!isDigit(text[i])) {
+                valid = false;
+            } else {
+                expire = (expire * cast<long>(10)) + cast<long>(cast<int>(text[i]) - 48);
+            }
+        }
+        if (!valid || (this.now() >= expire)) {
+            contents.destroy();
+            unlink(path.toString());
+            return -1;
+        }
+        value.clear();
+        value.append(&text[10]);
+        contents.destroy();
+        return expire;
+    }
+
+    frame fileWriteAt(this: *Cache, name: string, serialized: string, expire: long) {
+        local path: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &path;
+        defer owner.destroy();
+        this.filePath(name, &path);
+        local folder: StringBuilder = StringBuilder.new(96);
+        local text: string = path.toString();
+        loop (local i: int = 0; i < (path.len() - 41); i = i + 1) {
+            folder.appendChar(text[i]);
+        }
+        FS.mkdirp(folder.toString());
+        folder.destroy();
+        local body: StringBuilder = StringBuilder.new(cast<int>(strlen(serialized)) + 16);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        local digits: StringBuilder = StringBuilder.new(16);
+        digits.appendLong(expire);
+        loop (local i: int = digits.len(); i < 10; i = i + 1) {
+            body.appendChar('0');
+        }
+        body.append(digits.toString());
+        digits.destroy();
+        body.append(serialized);
+        if (!FS.writeFile(path.toString(), body.toString())) {
+            throw "Unable to write the cache file";
+        }
+    }
+
+    # FileStore::expiration: zero seconds (or past the 10-digit limit)
+    # means forever.
+    frame fileWrite(this: *Cache, name: string, serialized: string, seconds: long) {
+        local expire: long = FILE_FOREVER;
+        if (seconds > 0) {
+            expire = this.now() + seconds;
+            if (expire > FILE_FOREVER) {
+                expire = FILE_FOREVER;
+            }
+        }
+        this.fileWriteAt(name, serialized, expire);
+    }
+
+    frame fileForget(this: *Cache, name: string) ret bool {
+        local path: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &path;
+        defer owner.destroy();
+        this.filePath(name, &path);
+        if (cachePathKind(path.toString()) != 1) {
+            return false;
+        }
+        return unlink(path.toString()) == 0;
     }
 
     frame destroy(this: *Cache) {
         this.prefix.destroy();
+        this.directory.destroy();
         if (this.owned) {
             this.db.close();
             free(cast<*void>(this.db));
@@ -221,6 +413,17 @@ struct Cache {
         local nameOwner: *StringBuilder = &name;
         defer nameOwner.destroy();
         this.key(key, &name);
+        if (this.isFile()) {
+            local value: StringBuilder = StringBuilder.new(64);
+            local found: bool = this.fileRead(name.toString(), &value) >= 0;
+            local result: String = String.new(value.toString());
+            value.destroy();
+            if (!found) {
+                result.destroy();
+                return Option<String>.None;
+            }
+            return Option<String>.Some(result);
+        }
         local row: Statement = this.db.prepare("SELECT value, expiration FROM cache WHERE key = ?");
         local rowOwner: *Statement = &row;
         defer rowOwner.close();
@@ -277,6 +480,10 @@ struct Cache {
         local nameOwner: *StringBuilder = &name;
         defer nameOwner.destroy();
         this.key(key, &name);
+        if (this.isFile()) {
+            this.fileWrite(name.toString(), serialized, seconds);
+            return;
+        }
         local row: Statement = this.db.prepare("INSERT INTO cache (key, value, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expiration = excluded.expiration");
         local rowOwner: *Statement = &row;
         defer rowOwner.close();
@@ -322,6 +529,16 @@ struct Cache {
         local owner: *StringBuilder = &serialized;
         defer owner.destroy();
         serializeString(value, &serialized);
+        if (this.isFile()) {
+            local existing: StringBuilder = StringBuilder.new(32);
+            local held: bool = this.fileRead(name.toString(), &existing) >= 0;
+            existing.destroy();
+            if (held) {
+                return false;
+            }
+            this.fileWrite(name.toString(), serialized.toString(), seconds);
+            return true;
+        }
         local row: Statement = this.db.prepare("INSERT INTO cache (key, value, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expiration = excluded.expiration WHERE cache.expiration <= ?");
         local rowOwner: *Statement = &row;
         defer rowOwner.close();
@@ -342,6 +559,22 @@ struct Cache {
         local serialized: StringBuilder = StringBuilder.new(32);
         local owner: *StringBuilder = &serialized;
         defer owner.destroy();
+        if (this.isFile()) {
+            # FileStore::increment keeps the item's remaining time.
+            local current: StringBuilder = StringBuilder.new(32);
+            local currentOwner: *StringBuilder = &current;
+            defer currentOwner.destroy();
+            local expire: long = this.fileRead(name.toString(), &current);
+            local total: long = amount;
+            if (expire >= 0) {
+                total = storedInteger(current.toString()) + amount;
+            } else {
+                expire = FILE_FOREVER;
+            }
+            serializeInteger(total, &serialized);
+            this.fileWriteAt(name.toString(), serialized.toString(), expire);
+            return total;
+        }
         this.db.exec("SAVEPOINT cache_increment");
         local result: long = 0;
         try {
@@ -407,12 +640,16 @@ struct Cache {
     }
 
     # Removes the item. Returns true, as Laravel's DatabaseStore does,
-    # whether or not it existed.
+    # whether or not it existed; the file store returns whether a file was
+    # deleted, as FileStore does.
     frame forget(this: *Cache, key: string) ret bool {
         local name: StringBuilder = StringBuilder.new(64);
         local nameOwner: *StringBuilder = &name;
         defer nameOwner.destroy();
         this.key(key, &name);
+        if (this.isFile()) {
+            return this.fileForget(name.toString());
+        }
         local row: Statement = this.db.prepare("DELETE FROM cache WHERE key = ?");
         local rowOwner: *Statement = &row;
         defer rowOwner.close();
@@ -424,6 +661,27 @@ struct Cache {
     # Removes every item of every prefix, like DatabaseStore::flush; locks
     # are kept.
     frame flush(this: *Cache) ret bool {
+        if (this.isFile()) {
+            # FileStore::flush deletes every directory under the cache path.
+            if (cachePathKind(this.directory.data) != 2) {
+                return true;
+            }
+            local names: Array<String> = FS.listDir(this.directory.data);
+            local ok: bool = true;
+            loop (local i: int = 0; i < names.len(); i = i + 1) {
+                local child: StringBuilder = StringBuilder.new(96);
+                child.append(this.directory.data);
+                child.appendChar('/');
+                child.append(names.getRef(i).data);
+                if ((cachePathKind(child.toString()) == 2) && !removeCacheTree(child.toString())) {
+                    ok = false;
+                }
+                child.destroy();
+                names.getRef(i).destroy();
+            }
+            names.destroy();
+            return ok;
+        }
         this.db.exec("DELETE FROM cache");
         return true;
     }
@@ -483,6 +741,21 @@ struct CacheLock {
     # Tries once to acquire the lock: a free or expired lock is taken, and
     # the current owner may take it again.
     frame get(this: *CacheLock) ret bool {
+        if (this.cache.isFile()) {
+            # FileLock: add() the owner; a held lock is not re-entered, and
+            # a zero timeout keeps it until released.
+            local existing: StringBuilder = StringBuilder.new(32);
+            local held: bool = this.cache.fileRead(this.name.toString(), &existing) >= 0;
+            existing.destroy();
+            if (held) {
+                return false;
+            }
+            local serialized: StringBuilder = StringBuilder.new(48);
+            serializeString(this.holder.toString(), &serialized);
+            this.cache.fileWrite(this.name.toString(), serialized.toString(), this.seconds);
+            serialized.destroy();
+            return true;
+        }
         local now: long = this.cache.now();
         local row: Statement = this.cache.db.prepare("INSERT INTO cache_locks (key, owner, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, expiration = excluded.expiration WHERE cache_locks.owner = excluded.owner OR cache_locks.expiration <= ?");
         local owner: *Statement = &row;
@@ -521,6 +794,18 @@ struct CacheLock {
     }
 
     frame isOwnedByCurrentProcess(this: *CacheLock) ret bool {
+        if (this.cache.isFile()) {
+            local stored: StringBuilder = StringBuilder.new(48);
+            local found: bool = this.cache.fileRead(this.name.toString(), &stored) >= 0;
+            local mine: bool = false;
+            if (found) {
+                local current: String = unserialize(stored.toString());
+                mine = (current.length == this.holder.length) && (strncmp(current.toString(), this.holder.toString(), cast<long>(current.length + 1)) == 0);
+                current.destroy();
+            }
+            stored.destroy();
+            return mine;
+        }
         local row: Statement = this.cache.db.prepare("SELECT owner FROM cache_locks WHERE key = ?");
         local owner: *Statement = &row;
         defer owner.close();
@@ -536,6 +821,12 @@ struct CacheLock {
 
     # Releases the lock if this owner holds it.
     frame release(this: *CacheLock) ret bool {
+        if (this.cache.isFile()) {
+            if (!this.isOwnedByCurrentProcess()) {
+                return false;
+            }
+            return this.cache.fileForget(this.name.toString());
+        }
         local row: Statement = this.cache.db.prepare("DELETE FROM cache_locks WHERE key = ? AND owner = ?");
         local owner: *Statement = &row;
         defer owner.close();
@@ -546,6 +837,10 @@ struct CacheLock {
 
     # Releases the lock whoever holds it.
     frame forceRelease(this: *CacheLock) {
+        if (this.cache.isFile()) {
+            this.cache.fileForget(this.name.toString());
+            return;
+        }
         local row: Statement = this.cache.db.prepare("DELETE FROM cache_locks WHERE key = ?");
         local owner: *Statement = &row;
         defer owner.close();
@@ -573,12 +868,20 @@ struct CacheCommands {
             printf("Usage: cache:clear\n");
             return 2;
         }
-        local db: SQLite = this.connect();
+        # Only the database store needs a connection.
+        local opened: bool = strncmp(Env.getOr("CACHE_STORE", "database"), "database", 9) == 0;
+        local db: SQLite;
+        if (opened) {
+            db = this.connect();
+        }
         local dbOwner: *SQLite = &db;
-        defer dbOwner.close();
-        local prefix: String = Cache.defaultPrefix();
-        local cache: Cache = Cache.database(&db, prefix.toString());
-        prefix.destroy();
+        local openedOwner: *bool = &opened;
+        defer {
+            if (openedOwner[0]) {
+                dbOwner.close();
+            }
+        }
+        local cache: Cache = Cache.fromEnvironment(&db, ".");
         local cacheOwner: *Cache = &cache;
         defer cacheOwner.destroy();
         try {
@@ -596,12 +899,20 @@ struct CacheCommands {
             printf("Usage: cache:forget <key>\n");
             return 2;
         }
-        local db: SQLite = this.connect();
+        # Only the database store needs a connection.
+        local opened: bool = strncmp(Env.getOr("CACHE_STORE", "database"), "database", 9) == 0;
+        local db: SQLite;
+        if (opened) {
+            db = this.connect();
+        }
         local dbOwner: *SQLite = &db;
-        defer dbOwner.close();
-        local prefix: String = Cache.defaultPrefix();
-        local cache: Cache = Cache.database(&db, prefix.toString());
-        prefix.destroy();
+        local openedOwner: *bool = &opened;
+        defer {
+            if (openedOwner[0]) {
+                dbOwner.close();
+            }
+        }
+        local cache: Cache = Cache.fromEnvironment(&db, ".");
         local cacheOwner: *Cache = &cache;
         defer cacheOwner.destroy();
         cache.forget(argv[0]);
