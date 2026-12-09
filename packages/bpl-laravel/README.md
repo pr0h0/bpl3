@@ -692,7 +692,8 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
 ```
 
 - **Payload:** the `payload` column holds JSON with Laravel's `uuid`,
-  `displayName`, `job`, `maxTries`, `backoff` and `data` members.
+  `displayName`, `job`, `maxTries`, `backoff` and `data` members, plus
+  `chained` (the jobs after this one in a chain) and `uniqueKey`.
 - **Worker:** a `Worker` reserves the oldest available job on each queue in
   priority order. A job reserved longer than `retry_after` (90 seconds,
   `setRetryAfter`) is assumed abandoned and retried.
@@ -703,7 +704,37 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
     exception message. An unregistered job fails at once.
 - **Sync connection:** `Queue.syncConnection()` runs jobs as they are
   dispatched, and their exceptions propagate.
-- **Not yet supported:** batches, chains, unique jobs and middleware.
+- **Not yet supported:** batches, chain `catch`/`finally` callbacks and
+  middleware.
+
+### Job chains
+
+`queue.chain()` is `Bus::chain`: each job is queued when the one before it
+succeeds, and a job that fails for good ends the chain (a job released for
+another try keeps it). `onQueue` sets the queue of every job that does not
+name its own, and `delay` delays the first job. On the sync connection the
+chain runs at once and stops at the first exception, which propagates.
+
+```bpl
+local chain: PendingChain = queue.chain();
+chain.addJob<Podcast>("ProcessPodcast", &podcast).add("OptimizePodcast", "{}").onQueue("podcasts");
+chain.dispatch().destroy();
+chain.destroy();
+```
+
+`addWith(name, data, &options)` gives one job its own queue, delay, tries
+and backoff.
+
+### Unique jobs
+
+Setting `options.unique` (with an optional `uniqueId`) makes a job
+`ShouldBeUnique`. Dispatching takes the cache lock
+`laravel_unique_job:<name>:<uniqueId>` from the cache given to
+`queue.useCache(&cache)`. While another job holds the lock nothing is
+queued and the returned UUID is empty. The lock lasts `uniqueFor` seconds
+(0 keeps it until released) and is released when the job succeeds or fails
+for good, not when it is retried. With `uniqueUntilProcessing`
+(`ShouldBeUniqueUntilProcessing`) it is released as each attempt starts.
 
 `QueueCommands.new(connect, defineJobs).register(&console)` adds:
 
@@ -1435,6 +1466,6 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes job batches and chains, queued listeners, mail, other cache stores,
+includes job batches and middleware, queued listeners, Redis caches,
 and the remaining
 Artisan generators.

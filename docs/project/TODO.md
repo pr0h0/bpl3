@@ -244,7 +244,9 @@ describes shipped APIs.
       into `failed_jobs`; `queue:work`, `queue:failed`, `queue:retry`,
       `queue:forget`, `queue:flush`, `queue:clear`, `make:job`,
       `make:queue-table` and `make:queue-failed-table` are implemented.
-      Batches, chains, unique jobs and job middleware remain open. The
+      Job chains (`Bus::chain`) and unique jobs (`ShouldBeUnique`,
+      `ShouldBeUniqueUntilProcessing`) are implemented; batches, chain
+      catch callbacks and job middleware remain open. The
       task scheduler runs commands and callbacks on cron expressions with
       Laravel's frequency helpers, time windows, filters, environments,
       hooks and overlap locks through `schedule:run`, `schedule:list`,

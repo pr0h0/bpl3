@@ -2,7 +2,10 @@
 # Laravel's `jobs` table and failures in `failed_jobs`. A job is a name and
 # a data string; dispatch<T>/handle<T> carry a struct as JSON, the typed
 # counterpart of a serialized job class. The payload column holds JSON with
-# Laravel's uuid, displayName, job, maxTries, backoff and data members.
+# Laravel's uuid, displayName, job, maxTries, backoff and data members,
+# plus the jobs chained after this one and the job's unique lock key.
+
+import [Cache], [CacheLock] from "./cache.bpl";
 
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Console] from "./src/console.bpl";
@@ -21,6 +24,18 @@ export [Queue];
 export [JobOptions];
 export [Worker];
 export [QueueCommands];
+export [PendingChain];
+
+# A job waiting in a chain (Bus::chain): the jobs after the current one
+# travel in its payload and are dispatched one at a time as each succeeds.
+struct ChainedJob {
+    job: string,
+    data: string,
+    queue: string,
+    delay: long,
+    tries: int,
+    backoff: long,
+}
 
 struct JobPayload {
     uuid: string,
@@ -29,19 +44,30 @@ struct JobPayload {
     maxTries: int,
     backoff: long,
     data: string,
+    chained: Array<ChainedJob>,
+    uniqueKey: string,
+    uniqueUntilProcessing: bool,
 }
 
 # Per-dispatch settings: the queue name (nullptr for "default"), a delay,
 # the maximum attempts (0: the worker's --tries) and the seconds to wait
-# before a failed attempt is retried.
+# before a failed attempt is retried. `unique` makes it a ShouldBeUnique
+# job: it is not queued while another job with the same name and uniqueId
+# holds the lock, kept for `uniqueFor` seconds (0: until released) and
+# released when the job succeeds or fails for good, or as it starts with
+# `uniqueUntilProcessing` (ShouldBeUniqueUntilProcessing).
 struct JobOptions {
     queue: string,
     delay: long,
     tries: int,
     backoff: long,
+    unique: bool,
+    uniqueId: string,
+    uniqueFor: long,
+    uniqueUntilProcessing: bool,
 
     frame defaults() ret JobOptions {
-        return JobOptions { queue: nullptr, delay: 0, tries: 0, backoff: 0 };
+        return JobOptions { queue: nullptr, delay: 0, tries: 0, backoff: 0, unique: false, uniqueId: nullptr, uniqueFor: 0, uniqueUntilProcessing: false };
     }
 }
 
@@ -124,6 +150,7 @@ struct Queue {
     retryAfter: long,
     handlers: Array<JobHandler>,
     clock: Func<long>(),
+    cache: *Cache,
 
     # Creates Laravel's jobs and failed_jobs tables when missing, as the
     # create_jobs_table migration does.
@@ -141,13 +168,13 @@ struct Queue {
         if (db == nullptr) {
             throw "Invalid queue connection";
         }
-        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock };
+        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr };
     }
 
     # The sync connection: dispatching runs the job at once and its
     # exception propagates to the dispatcher.
     frame syncConnection() ret Queue {
-        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock };
+        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr };
     }
 
     frame destroy(this: *Queue) {
@@ -162,6 +189,27 @@ struct Queue {
 
     frame useClock(this: *Queue, clock: Func<long>()) {
         this.clock = clock;
+    }
+
+    # The cache (borrowed) whose locks keep unique jobs unique, as the
+    # default cache store does in Laravel.
+    frame useCache(this: *Queue, cache: *Cache) {
+        this.cache = cache;
+    }
+
+    frame uniqueCache(this: *Queue) ret *Cache {
+        if (this.cache == nullptr) {
+            throw "Unique jobs need a cache: call useCache() first";
+        }
+        return this.cache;
+    }
+
+    # Force-releases the unique lock `key` (UniqueLock::release).
+    frame releaseUnique(this: *Queue, key: string) {
+        local lock: CacheLock = this.uniqueCache().lock(key, 0);
+        local owner: *CacheLock = &lock;
+        defer owner.destroy();
+        lock.forceRelease();
     }
 
     frame setRetryAfter(this: *Queue, seconds: long) {
@@ -221,21 +269,68 @@ struct Queue {
     }
 
     # Queues the job `name` with `data`; returns its UUID.
+    # Queues the job `name` with `data`; returns its UUID, or an empty
+    # string when a unique job's lock is already held and nothing was queued.
     frame pushRaw(this: *Queue, name: string, data: string, options: *JobOptions) ret String {
-        if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0)) {
+        return this.pushJob(name, data, options, nullptr);
+    }
+
+    frame pushJob(this: *Queue, name: string, data: string, options: *JobOptions, chained: *Array<ChainedJob>) ret String {
+        if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0) || (options.uniqueFor < 0)) {
             throw "Invalid job";
+        }
+        local uniqueKey: StringBuilder = StringBuilder.new(64);
+        local keyOwner: *StringBuilder = &uniqueKey;
+        defer keyOwner.destroy();
+        if (options.unique) {
+            uniqueKey.append("laravel_unique_job:");
+            uniqueKey.append(name);
+            uniqueKey.append(":");
+            if (options.uniqueId != nullptr) {
+                uniqueKey.append(options.uniqueId);
+            }
+            local lock: CacheLock = this.uniqueCache().lock(uniqueKey.toString(), options.uniqueFor);
+            local acquired: bool = lock.get();
+            lock.destroy();
+            if (!acquired) {
+                return String.new("");
+            }
         }
         local uuid: String = newUuid();
         if (this.sync) {
             try {
+                if (options.unique && options.uniqueUntilProcessing) {
+                    this.releaseUnique(uniqueKey.toString());
+                }
                 this.run(name, data);
             } catch (message: string) {
                 uuid.destroy();
+                if (options.unique) {
+                    this.releaseUnique(uniqueKey.toString());
+                }
                 throw message;
+            }
+            if (options.unique && !options.uniqueUntilProcessing) {
+                this.releaseUnique(uniqueKey.toString());
+            }
+            if ((chained != nullptr) && (chained.len() > 0)) {
+                try {
+                    this.dispatchNext(chained);
+                } catch (message: string) {
+                    uuid.destroy();
+                    throw message;
+                }
             }
             return uuid;
         }
-        local payload: JobPayload = JobPayload { uuid: uuid.toString(), displayName: name, job: name, maxTries: options.tries, backoff: options.backoff, data: data };
+        local none: Array<ChainedJob> = Array<ChainedJob>.new(1);
+        local noneOwner: *Array<ChainedJob> = &none;
+        defer noneOwner.destroy();
+        local rest: *Array<ChainedJob> = &none;
+        if (chained != nullptr) {
+            rest = chained;
+        }
+        local payload: JobPayload = JobPayload { uuid: uuid.toString(), displayName: name, job: name, maxTries: options.tries, backoff: options.backoff, data: data, chained: *rest, uniqueKey: uniqueKey.toString(), uniqueUntilProcessing: options.uniqueUntilProcessing };
         local json: String = JSON.stringify<JobPayload>(&payload);
         local jsonOwner: *String = &json;
         defer jsonOwner.destroy();
@@ -250,6 +345,33 @@ struct Queue {
         row.bindText(1, queueName).bindText(2, json.toString()).bindInt(3, now + options.delay).bindInt(4, now);
         row.step();
         return uuid;
+    }
+
+    # Dispatches the first job of `chained` carrying the rest of the chain
+    # (dispatchNextJobInChain).
+    frame dispatchNext(this: *Queue, chained: *Array<ChainedJob>) {
+        local next: ChainedJob = chained.get(0);
+        local rest: Array<ChainedJob> = Array<ChainedJob>.new(chained.len());
+        local restOwner: *Array<ChainedJob> = &rest;
+        defer restOwner.destroy();
+        loop (local i: int = 1; i < chained.len(); i = i + 1) {
+            rest.push(chained.get(i));
+        }
+        local options: JobOptions = JobOptions.defaults();
+        if ((next.queue != nullptr) && (next.queue[0] != 0)) {
+            options.queue = next.queue;
+        }
+        options.delay = next.delay;
+        options.tries = next.tries;
+        options.backoff = next.backoff;
+        local uuid: String = this.pushJob(next.job, next.data, &options, &rest);
+        uuid.destroy();
+    }
+
+    # Bus::chain(): jobs that run one after another, each queued when the
+    # one before it succeeds. A job that fails for good ends the chain.
+    frame chain(this: *Queue) ret PendingChain {
+        return PendingChain { queue: this, jobs: Array<ChainedJob>.new(4), chainQueue: String.new(nullptr), firstDelay: 0 };
     }
 
     frame push(this: *Queue, name: string, data: string) ret String {
@@ -284,6 +406,98 @@ struct Queue {
         row.bindText(1, queue);
         row.step();
         return cast<long>(this.db.changes());
+    }
+}
+
+# A chain being built by Queue.chain(); destroy it after dispatch().
+struct PendingChain {
+    queue: *Queue,
+    jobs: Array<ChainedJob>,
+    chainQueue: String,
+    firstDelay: long,
+
+    # Appends the job `name` with `data`.
+    frame add(this: *PendingChain, name: string, data: string) ret *PendingChain {
+        local options: JobOptions = JobOptions.defaults();
+        return this.addWith(name, data, &options);
+    }
+
+    # Appends the job `name` with its own queue, delay, tries and backoff.
+    frame addWith(this: *PendingChain, name: string, data: string, options: *JobOptions) ret *PendingChain {
+        if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0)) {
+            throw "Invalid job";
+        }
+        local queueName: string = nullptr;
+        if (options.queue != nullptr) {
+            queueName = ownedCopy(options.queue);
+        }
+        this.jobs.push(ChainedJob { job: ownedCopy(name), data: ownedCopy(data), queue: queueName, delay: options.delay, tries: options.tries, backoff: options.backoff });
+        return this;
+    }
+
+    # Appends a T job serialized as JSON, for a handle<T>(name, ...) handler.
+    frame addJob<T>(this: *PendingChain, name: string, job: *T) ret *PendingChain {
+        local json: String = JSON.stringify<T>(job);
+        local owner: *String = &json;
+        defer owner.destroy();
+        return this.add(name, json.toString());
+    }
+
+    # The queue for every job in the chain that does not name its own.
+    frame onQueue(this: *PendingChain, name: string) ret *PendingChain {
+        this.chainQueue.destroy();
+        this.chainQueue = String.new(name);
+        return this;
+    }
+
+    # Delays the first job of the chain.
+    frame delay(this: *PendingChain, seconds: long) ret *PendingChain {
+        if (seconds < 0) {
+            throw "Invalid job";
+        }
+        this.firstDelay = seconds;
+        return this;
+    }
+
+    # Queues the first job; returns its UUID.
+    frame dispatch(this: *PendingChain) ret String {
+        if (this.jobs.len() == 0) {
+            throw "A chain needs at least one job";
+        }
+        if (this.chainQueue.length > 0) {
+            loop (local i: int = 0; i < this.jobs.len(); i = i + 1) {
+                local entry: *ChainedJob = this.jobs.getRef(i);
+                if (entry.queue == nullptr) {
+                    entry.queue = ownedCopy(this.chainQueue.toString());
+                }
+            }
+        }
+        local first: ChainedJob = this.jobs.get(0);
+        local rest: Array<ChainedJob> = Array<ChainedJob>.new(this.jobs.len());
+        local restOwner: *Array<ChainedJob> = &rest;
+        defer restOwner.destroy();
+        loop (local i: int = 1; i < this.jobs.len(); i = i + 1) {
+            rest.push(this.jobs.get(i));
+        }
+        local options: JobOptions = JobOptions.defaults();
+        options.queue = first.queue;
+        options.delay = first.delay + this.firstDelay;
+        options.tries = first.tries;
+        options.backoff = first.backoff;
+        return this.queue.pushJob(first.job, first.data, &options, &rest);
+    }
+
+    frame destroy(this: *PendingChain) {
+        loop (local i: int = 0; i < this.jobs.len(); i = i + 1) {
+            local entry: ChainedJob = this.jobs.get(i);
+            free(cast<*void>(entry.job));
+            free(cast<*void>(entry.data));
+            if (entry.queue != nullptr) {
+                free(cast<*void>(entry.queue));
+            }
+        }
+        this.jobs.destroy();
+        this.chainQueue.destroy();
     }
 }
 
@@ -406,6 +620,10 @@ struct Worker {
             return WorkResult { found: true, failed: true };
         }
         this.log(job.displayName, "RUNNING");
+        local unique: bool = (job.uniqueKey != nullptr) && (job.uniqueKey[0] != 0);
+        if (unique && job.uniqueUntilProcessing) {
+            this.queue.releaseUnique(job.uniqueKey);
+        }
         local failure: string = nullptr;
         local unknown: StringBuilder = StringBuilder.new(64);
         local unknownOwner: *StringBuilder = &unknown;
@@ -428,6 +646,12 @@ struct Worker {
         if (failure == nullptr) {
             this.deleteJob(id);
             this.log(job.displayName, "DONE");
+            if (unique && !job.uniqueUntilProcessing) {
+                this.queue.releaseUnique(job.uniqueKey);
+            }
+            if (job.chained.len() > 0) {
+                this.queue.dispatchNext(&job.chained);
+            }
         } else {
             local maxTries: long = cast<long>(job.maxTries);
             if (maxTries <= 0) {
@@ -440,6 +664,9 @@ struct Worker {
             if ((maxTries > 0) && (attempts >= maxTries)) {
                 this.failJob(id, queueName, payload.toString(), job.uuid, failure);
                 failed = true;
+                if (unique) {
+                    this.queue.releaseUnique(job.uniqueKey);
+                }
             } else {
                 this.releaseJob(id, backoff);
             }
