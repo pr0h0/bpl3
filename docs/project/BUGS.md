@@ -4,6 +4,26 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-842: bpl-laravel throws both literal and heap-allocated messages
+
+**Status**: Open (library design); fixed for SMTP reply errors
+
+String exceptions from bpl-laravel are sometimes string literals and
+sometimes heap buffers built for the message. For example, the mailer
+threw `Connection could not be established with host` as a literal and
+`Expected response code ...` as a heap string. A caller cannot tell which
+one it caught, so it cannot free the message safely, and every heap
+message leaks. Code that retries internally, such as the failover mailer
+or the EHLO-to-HELO fallback, leaked one message per failure. Several
+fixtures disable ASan leak detection partly for this reason.
+
+SMTP reply errors now go into the mailer's `lastError` field, and the
+thrown pointer stays valid until the next error. Callers never free it,
+just as they never free literals. Other modules still build heap messages
+for assertions and validation. A general fix needs one ownership rule for
+the whole package, such as owner-held message buffers or typed exceptions
+with destructors.
+
 ### BUG-841: bpl-http-client waited for EOF after a complete response
 
 **Status**: Fixed
