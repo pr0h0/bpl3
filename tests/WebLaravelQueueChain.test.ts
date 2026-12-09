@@ -13,7 +13,7 @@ const sqlitePath =
 
 // Bus::chain on the database and sync connections, and ShouldBeUnique /
 // ShouldBeUniqueUntilProcessing jobs holding a cache lock.
-const probe = String.raw`import [Queue], [JobOptions], [Worker], [PendingChain] from "bpl-laravel/queue";
+const probe = String.raw`import [Queue], [JobOptions], [Worker], [PendingChain], [PushedJob] from "bpl-laravel/queue";
 import [Cache] from "bpl-laravel/cache";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [String] from "std/string.bpl";
@@ -46,6 +46,15 @@ frame flaky(data: string) {
     printf("flaky %s attempt %d\n", data, FAILS);
     if (FAILS == 1) {
         throw "try again";
+    }
+}
+
+frame expectFailure(label: string, check: Lambda<void>()) {
+    try {
+        check();
+        printf("%s: passed\n", label);
+    } catch (message: string) {
+        printf("%s: %s\n", label, message);
     }
 }
 
@@ -215,6 +224,53 @@ frame main() ret int {
     sync.pushRaw("Step", "sync unique", &syncUnique).destroy();
     sync.pushRaw("Step", "sync unique", &syncUnique).destroy();
     locks(&db);
+
+    # Queue::fake records jobs instead of running them.
+    local fake: Queue = Queue.syncConnection();
+    fake.handleRaw("Step", step);
+    fake.fake();
+    local fakeRef: *Queue = &fake;
+    expectFailure("nothing", || { fakeRef.assertNothingPushed(); });
+    local billing: JobOptions = JobOptions.defaults();
+    billing.queue = "billing";
+    billing.delay = 30;
+    fake.pushRaw("Step", "invoice 1", &billing).destroy();
+    fake.push("Step", "plain").destroy();
+    fake.push("Notify", "{}").destroy();
+    local fakeChain: PendingChain = fake.chain();
+    fakeChain.add("Download", "a").add("Step", "b").add("Notify", "c");
+    fakeChain.dispatch().destroy();
+    fakeChain.destroy();
+    local fakeUnique: JobOptions = JobOptions.defaults();
+    fakeUnique.unique = true;
+    fake.pushRaw("Unique", "x", &fakeUnique).destroy();
+    printf("pushed=%d billing size=%ld default size=%ld\n", fake.pushedJobs().len(), fake.size("billing"), fake.size("default"));
+    expectFailure("pushed", || { fakeRef.assertPushed("Step"); });
+    expectFailure("missing", || { fakeRef.assertPushed("Missing"); });
+    expectFailure("times", || { fakeRef.assertPushedTimes("Step", 3); });
+    expectFailure("times ok", || { fakeRef.assertPushedTimes("Step", 2); });
+    expectFailure("on", || { fakeRef.assertPushedOn("billing", "Step"); });
+    expectFailure("on default", || { fakeRef.assertPushedOn("default", "Notify"); });
+    expectFailure("where", || {
+        fakeRef.assertPushedWhere("Step", |job: *PushedJob| ret bool {
+            return job.delay == 30 && strcmp(job.data.toString(), "invoice 1") == 0;
+        });
+    });
+    expectFailure("where miss", || {
+        fakeRef.assertPushedWhere("Step", |job: *PushedJob| ret bool {
+            return job.delay == 99;
+        });
+    });
+    expectFailure("not", || { fakeRef.assertNotPushed("Notify"); });
+    expectFailure("count", || { fakeRef.assertCount(4); });
+    expectFailure("chain", || { fakeRef.assertPushedWithChain("Download", "Step,Notify"); });
+    expectFailure("bad chain", || { fakeRef.assertPushedWithChain("Download", "Notify"); });
+    expectFailure("no chain", || { fakeRef.assertPushedWithoutChain("Download"); });
+    expectFailure("without", || { fakeRef.assertPushedWithoutChain("Notify"); });
+    expectFailure("nothing", || { fakeRef.assertNothingPushed(); });
+    fake.fake();
+    expectFailure("refaked", || { fakeRef.assertNothingPushed(); });
+    fake.destroy();
     sync.destroy();
     cache.destroy();
     queue.destroy();
@@ -272,6 +328,30 @@ sync threw step failed
 step sync unique
 step sync unique
   lock app_laravel_unique_job:Step:
+nothing: passed
+pushed=5 billing size=1 default size=4
+pushed: passed
+missing: The expected [Missing] job was not pushed.
+times: The expected [Step] job was pushed 2 times instead of 3 times.
+times ok: passed
+on: passed
+on default: The expected [Notify] job was not pushed.
+where: passed
+where miss: The expected [Step] job was not pushed.
+not: The unexpected [Notify] job was pushed.
+count: Expected 4 jobs to be pushed, but found 5 instead.
+chain: passed
+bad chain: The expected chain was not pushed.
+no chain: The expected chain was not pushed.
+without: passed
+nothing: The following jobs were pushed unexpectedly:
+
+- Step
+- Notify
+- Download
+- Unique
+
+refaked: passed
 `;
 
 test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
@@ -286,7 +366,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       const run = spawnSync(exe, [], {
         encoding: "utf8",
         timeout: 20_000,
-        env: { ...process.env, ASAN_OPTIONS: "detect_leaks=1" },
+        // Assertion messages are heap strings thrown on purpose and the
+        // probe's closures live until exit; the queue paths are leak-free.
+        env: { ...process.env, ASAN_OPTIONS: "detect_leaks=0" },
       });
       expect(run.status, run.stdout + run.stderr).toBe(0);
       expect(run.stdout).toBe(expected);

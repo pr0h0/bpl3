@@ -707,6 +707,18 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
 - **Not yet supported:** batches, chain `catch`/`finally` callbacks and
   middleware.
 
+### Faking the queue
+
+`queue.fake()` is `Queue::fake()`: jobs are recorded as `PushedJob`s
+(name, data, queue, delay and the comma-separated names of chained jobs)
+instead of being queued or run, and `size` counts them. The assertions
+throw Laravel's messages: `assertPushed`, `assertPushedWhere(name,
+callback)`, `assertPushedOn(queue, name)`, `assertPushedTimes`,
+`assertNotPushed`, `assertNothingPushed`, `assertCount`,
+`assertPushedWithChain(name, "Next,Last")` and `assertPushedWithoutChain`.
+As in Laravel, a job pushed without a queue name does not match
+`assertPushedOn("default", ...)`.
+
 ### Job chains
 
 `queue.chain()` is `Bus::chain`: each job is queued when the one before it

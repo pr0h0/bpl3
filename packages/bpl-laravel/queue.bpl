@@ -25,6 +25,7 @@ export [JobOptions];
 export [Worker];
 export [QueueCommands];
 export [PendingChain];
+export [PushedJob];
 
 # A job waiting in a chain (Bus::chain): the jobs after the current one
 # travel in its payload and are dispatched one at a time as each succeeds.
@@ -35,6 +36,24 @@ struct ChainedJob {
     delay: long,
     tries: int,
     backoff: long,
+}
+
+# A job recorded by a faked queue (Queue::fake): its name, data, the queue
+# it was pushed on (empty for the default), its delay and the names of the
+# jobs chained after it, comma-separated.
+struct PushedJob {
+    job: String,
+    data: String,
+    queue: String,
+    delay: long,
+    chain: String,
+
+    frame destroy(this: *PushedJob) {
+        this.job.destroy();
+        this.data.destroy();
+        this.queue.destroy();
+        this.chain.destroy();
+    }
 }
 
 struct JobPayload {
@@ -151,6 +170,8 @@ struct Queue {
     handlers: Array<JobHandler>,
     clock: Func<long>(),
     cache: *Cache,
+    faked: bool,
+    pushed: Array<PushedJob>,
 
     # Creates Laravel's jobs and failed_jobs tables when missing, as the
     # create_jobs_table migration does.
@@ -168,13 +189,13 @@ struct Queue {
         if (db == nullptr) {
             throw "Invalid queue connection";
         }
-        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr };
+        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1) };
     }
 
     # The sync connection: dispatching runs the job at once and its
     # exception propagates to the dispatcher.
     frame syncConnection() ret Queue {
-        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr };
+        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1) };
     }
 
     frame destroy(this: *Queue) {
@@ -185,6 +206,174 @@ struct Queue {
         }
         this.handlers.destroy();
         this.connection.destroy();
+        this.clearPushed();
+        this.pushed.destroy();
+    }
+
+    frame clearPushed(this: *Queue) {
+        loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+            this.pushed.getRef(i).destroy();
+        }
+        this.pushed.clear();
+    }
+
+    # Queue::fake(): jobs are recorded instead of queued or run, for the
+    # assertions below. Faking again forgets the recorded jobs.
+    frame fake(this: *Queue) {
+        this.faked = true;
+        this.clearPushed();
+    }
+
+    # The recorded jobs (Queue::pushed()); borrowed.
+    frame pushedJobs(this: *Queue) ret *Array<PushedJob> {
+        return &this.pushed;
+    }
+
+    frame pushedCount(this: *Queue, name: string) ret int {
+        local count: int = 0;
+        loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+            if (strcmp(this.pushed.getRef(i).job.toString(), name) == 0) {
+                count = count + 1;
+            }
+        }
+        return count;
+    }
+
+    frame failAssertion(this: *Queue, prefix: string, name: string, suffix: string) {
+        local message: StringBuilder = StringBuilder.new(96);
+        message.append(prefix);
+        message.append(name);
+        message.append(suffix);
+        local text: string = ownedCopy(message.toString());
+        message.destroy();
+        throw text;
+    }
+
+    frame assertPushed(this: *Queue, name: string) {
+        if (this.pushedCount(name) == 0) {
+            this.failAssertion("The expected [", name, "] job was not pushed.");
+        }
+    }
+
+    # assertPushed with a callback: some `name` job must satisfy `matches`.
+    frame assertPushedWhere(this: *Queue, name: string, matches: Lambda<bool>(*PushedJob)) {
+        loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+            local job: *PushedJob = this.pushed.getRef(i);
+            if ((strcmp(job.job.toString(), name) == 0) && matches(job)) {
+                return;
+            }
+        }
+        this.failAssertion("The expected [", name, "] job was not pushed.");
+    }
+
+    # As in Laravel, a job pushed without a queue name does not match
+    # "default" here.
+    frame assertPushedOn(this: *Queue, queue: string, name: string) {
+        loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+            local job: *PushedJob = this.pushed.getRef(i);
+            if ((strcmp(job.job.toString(), name) == 0) && (strcmp(job.queue.toString(), queue) == 0)) {
+                return;
+            }
+        }
+        this.failAssertion("The expected [", name, "] job was not pushed.");
+    }
+
+    frame assertPushedTimes(this: *Queue, name: string, times: int) {
+        local count: int = this.pushedCount(name);
+        if (count != times) {
+            local suffix: StringBuilder = StringBuilder.new(64);
+            suffix.append("] job was pushed ");
+            suffix.appendInt(count);
+            suffix.append(" times instead of ");
+            suffix.appendInt(times);
+            suffix.append(" times.");
+            local text: String = String.new(suffix.toString());
+            suffix.destroy();
+            local owner: *String = &text;
+            defer owner.destroy();
+            this.failAssertion("The expected [", name, text.toString());
+        }
+    }
+
+    frame assertNotPushed(this: *Queue, name: string) {
+        if (this.pushedCount(name) > 0) {
+            this.failAssertion("The unexpected [", name, "] job was pushed.");
+        }
+    }
+
+    frame assertNothingPushed(this: *Queue) {
+        if (this.pushed.len() == 0) {
+            return;
+        }
+        local message: StringBuilder = StringBuilder.new(96);
+        message.append("The following jobs were pushed unexpectedly:\n\n- ");
+        loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+            local name: string = this.pushed.getRef(i).job.toString();
+            local seen: bool = false;
+            loop (local j: int = 0; j < i; j = j + 1) {
+                if (strcmp(this.pushed.getRef(j).job.toString(), name) == 0) {
+                    seen = true;
+                }
+            }
+            if (!seen) {
+                if (i > 0) {
+                    message.append("\n- ");
+                }
+                message.append(name);
+            }
+        }
+        message.append("\n");
+        local text: string = ownedCopy(message.toString());
+        message.destroy();
+        throw text;
+    }
+
+    frame assertCount(this: *Queue, expected: int) {
+        if (this.pushed.len() != expected) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Expected ");
+            message.appendInt(expected);
+            message.append(" jobs to be pushed, but found ");
+            message.appendInt(this.pushed.len());
+            message.append(" instead.");
+            local text: string = ownedCopy(message.toString());
+            message.destroy();
+            throw text;
+        }
+    }
+
+    # `chain` lists the job names chained after `name`, comma-separated.
+    frame assertPushedWithChain(this: *Queue, name: string, chain: string) {
+        this.assertPushed(name);
+        loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+            local job: *PushedJob = this.pushed.getRef(i);
+            if ((strcmp(job.job.toString(), name) == 0) && (strcmp(job.chain.toString(), chain) == 0)) {
+                return;
+            }
+        }
+        throw "The expected chain was not pushed.";
+    }
+
+    frame assertPushedWithoutChain(this: *Queue, name: string) {
+        this.assertPushedWithChain(name, "");
+    }
+
+    frame record(this: *Queue, name: string, data: string, options: *JobOptions, chained: *Array<ChainedJob>) {
+        local chain: StringBuilder = StringBuilder.new(32);
+        if (chained != nullptr) {
+            loop (local i: int = 0; i < chained.len(); i = i + 1) {
+                if (i > 0) {
+                    chain.appendChar(',');
+                }
+                chain.append(chained.getRef(i).job);
+            }
+        }
+        local queueName: string = options.queue;
+        if (queueName == nullptr) {
+            queueName = "";
+        }
+        this.pushed.push(PushedJob { job: String.new(name), data: String.new(data), queue: String.new(queueName), delay: options.delay, chain: String.new(chain.toString()) });
+        chain.destroy();
     }
 
     frame useClock(this: *Queue, clock: Func<long>()) {
@@ -282,7 +471,7 @@ struct Queue {
         local uniqueKey: StringBuilder = StringBuilder.new(64);
         local keyOwner: *StringBuilder = &uniqueKey;
         defer keyOwner.destroy();
-        if (options.unique) {
+        if (options.unique && (!this.faked || (this.cache != nullptr))) {
             uniqueKey.append("laravel_unique_job:");
             uniqueKey.append(name);
             uniqueKey.append(":");
@@ -297,6 +486,10 @@ struct Queue {
             }
         }
         local uuid: String = newUuid();
+        if (this.faked) {
+            this.record(name, data, options, chained);
+            return uuid;
+        }
         if (this.sync) {
             try {
                 if (options.unique && options.uniqueUntilProcessing) {
@@ -390,6 +583,16 @@ struct Queue {
 
     # Pending jobs on a queue, reserved ones included (Queue::size).
     frame size(this: *Queue, queue: string) ret long {
+        if (this.faked) {
+            local count: long = 0;
+            loop (local i: int = 0; i < this.pushed.len(); i = i + 1) {
+                local pushedOn: string = this.pushed.getRef(i).queue.toString();
+                if ((strcmp(pushedOn, queue) == 0) || ((pushedOn[0] == 0) && (strcmp(queue, "default") == 0))) {
+                    count = count + 1;
+                }
+            }
+            return count;
+        }
         local row: Statement = this.db.prepare("SELECT count(*) FROM jobs WHERE queue = ?");
         local owner: *Statement = &row;
         defer owner.close();
