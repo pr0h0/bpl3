@@ -32,15 +32,56 @@ is loaded; otherwise `.env` is. A missing file is skipped. Variables already
 in the process environment take precedence, so deployment settings override
 the file. Malformed lines throw. The file format is that of
 `Env.loadFile` from `std/env.bpl`: `KEY=value`, optional `export`, `#`
-comments, and single- or double-quoted values. Variable interpolation is
-not supported.
+comments, and single- or double-quoted values. As with Laravel's phpdotenv,
+unquoted and double-quoted values expand `${NAME}` from the process
+environment or an earlier line, as in `APP_URL=http://${APP_HOST}`.
 
 `Environment.name()` returns `APP_ENV`, defaulting to `production`.
 `matches(name)`, `isLocal()`, and `isProduction()` compare it, and
 `debug()` reads `APP_DEBUG` as a boolean. Read individual settings with
 `Env.getOr` in typed configuration structs, as the Notes starter does in
 `config/app.bpl`. The scaffolder copies the starter's `.env.example` to
-`.env`.
+`.env` and fills in a new `APP_KEY`, as `laravel new` runs `key:generate`.
+
+## Encryption
+
+`bpl-laravel/encryption` provides Laravel's encrypter. Its payloads use
+Laravel's exact format, so a PHP application with the same `APP_KEY` can
+decrypt them and BPL can decrypt PHP's. A payload is base64 of
+`{"iv":...,"value":...,"mac":...,"tag":...}`.
+
+```bpl
+import [Crypt], [Encrypter] from "bpl-laravel/encryption";
+
+local secret: String = Crypt.encryptString("token");
+local plain: String = Crypt.decryptString(secret.toString());
+
+local encrypter: Encrypter = Encrypter.fromKey("base64:...", "AES-256-GCM");
+local sealed: String = encrypter.encrypt("value"); # PHP-serialized, like encrypt()
+```
+
+- `Crypt` builds the encrypter from `APP_KEY` on each call. It also reads
+  `APP_CIPHER` (default `AES-256-CBC`) and the comma-separated
+  `APP_PREVIOUS_KEYS`.
+- Supported ciphers are `AES-128-CBC`, `AES-256-CBC`, `AES-128-GCM` and
+  `AES-256-GCM`. CBC payloads carry a hex HMAC-SHA256 MAC. GCM payloads carry
+  the authentication tag.
+- `encryptString` and `decryptString` work on the raw string. `encrypt` and
+  `decrypt` use PHP's `serialize` format for strings (`s:5:"value";`). Only
+  strings can be decrypted.
+- Previous keys can decrypt but are never used to encrypt, so keys can be
+  rotated without breaking existing payloads.
+- Failures throw Laravel's messages:
+  - `The payload is invalid.`
+  - `The MAC is invalid.`
+  - `Could not decrypt the data.`
+  - `No application encryption key has been specified.`
+  - `Unsupported cipher or incorrect key length. ...`
+- Plaintext containing a NUL byte cannot be returned as a BPL string and is
+  rejected.
+- `Encrypter.generateKey(cipher)` returns a new key in `APP_KEY` form.
+- AES comes from OpenSSL 3. `libcrypto.so.3` is loaded when an encrypter is
+  created, so programs need no extra link flags.
 
 ## Application and routing
 
@@ -724,6 +765,21 @@ its exported `up` and `down` frames. Rebuild the application to pick up new
 migrations. Do not edit the registry by hand; rename or delete a migration
 file and run `make:migration` again to rewrite it.
 
+## Application key
+
+`KeyCommands.new(basePath).register(&console)` adds `key:generate`. The
+command creates a random key for `APP_CIPHER` and writes it to the
+environment file the application loads (`.env.<APP_ENV>` or `.env`).
+
+- As with Laravel's replacement pattern, only lines starting with
+  `APP_KEY=<the key the process booted with>` are replaced.
+- If no such line exists, the command prints `Unable to set application key.
+No APP_KEY variable was found in the .env file.` and exits with 1.
+- `--show` prints a key without writing anything.
+- In production, replacing an existing key requires `--force`. Without it,
+  the command prints `Command cancelled.` and exits with 1, where Artisan
+  would ask for confirmation.
+
 ## Design sources and scope
 
 The provider ordering and directory layout come from Laravel PHP. First-party
@@ -739,5 +795,5 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes Blade components, model relationships, queues, events, cache, mail,
-and the remaining Artisan generators.
+includes encrypted cookies, queues, events, cache, mail, and the remaining
+Artisan generators.

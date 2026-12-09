@@ -1,6 +1,6 @@
 {
   "expectedOutput": [
-    "loaded 6",
+    "loaded 14",
     "APP_NAME=[demo app]",
     "APP_PORT=[8080]",
     "APP_GREETING=[hello\tworld \"quoted\"]",
@@ -8,8 +8,16 @@
     "APP_HASH=[a#b]",
     "APP_EMPTY=[]",
     "APP_KEEP=[from-process]",
-    "override loaded 7",
+    "APP_URL=[http://localhost:8080/x]",
+    "APP_QUOTED=[demo app!]",
+    "APP_SINGLE=[${APP_NAME}]",
+    "APP_ESCAPED=[${APP_NAME}]",
+    "APP_MISSING=[${NOT_DEFINED_ANYWHERE}]",
+    "APP_KEEP_REF=[from-process]",
+    "APP_DUP=[last]",
+    "override loaded 15",
     "APP_KEEP=[from-file]",
+    "APP_KEEP_REF=[from-file]",
     "bad -1",
     "GOOD unset",
     "missing -1"

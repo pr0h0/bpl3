@@ -1,4 +1,5 @@
 import [Env] from "std/env.bpl";
+import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp from "std/c.bpl";
 
@@ -23,11 +24,11 @@ frame environmentPath(out: *StringBuilder, directory: string, suffix: string) {
 # Laravel's environment bootstrap. Values already in the process environment
 # take precedence over the file, as with Laravel's immutable dotenv loader.
 struct Environment {
-    # Loads `<directory>/.env.<APP_ENV>` when APP_ENV is set and that file
-    # exists, otherwise `<directory>/.env`. A missing file is skipped. Returns
-    # the number of variables set and throws when the file is malformed or
-    # unreadable.
-    frame load(directory: string) ret int {
+    # The environment file Laravel reads: `<directory>/.env.<APP_ENV>` when
+    # APP_ENV is set and that file exists, otherwise `<directory>/.env`
+    # (which may not exist). Throws for a missing directory or an APP_ENV
+    # that is not a plain name.
+    frame path(directory: string) ret String {
         if ((directory == nullptr) || (directory[0] == 0)) {
             throw "Missing environment directory";
         }
@@ -52,6 +53,17 @@ struct Environment {
         } else {
             environmentPath(&path, directory, nullptr);
         }
+        return String.new(path.toString());
+    }
+
+    # Loads `<directory>/.env.<APP_ENV>` when APP_ENV is set and that file
+    # exists, otherwise `<directory>/.env`. A missing file is skipped. Returns
+    # the number of variables set and throws when the file is malformed or
+    # unreadable.
+    frame load(directory: string) ret int {
+        local path: String = Environment.path(directory);
+        local owner: *String = &path;
+        defer owner.destroy();
         if (!fileExists(path.toString())) {
             return 0;
         }

@@ -163,9 +163,11 @@ describes shipped APIs.
 - [ ] Bootstrap and container resolution, service lifetimes, facades, contracts,
       provider discovery, and configuration.
       Environment bootstrap loads `.env` or `.env.<APP_ENV>` without
-      overriding real variables and exposes `APP_ENV` and `APP_DEBUG`.
-      Variable interpolation, configuration caching, and a key generator
-      remain open.
+      overriding real variables, expands `${NAME}` like phpdotenv, and
+      exposes `APP_ENV` and `APP_DEBUG`. `key:generate` writes `APP_KEY`,
+      and the encrypter reads and writes Laravel's AES-CBC/GCM payloads
+      with previous-key rotation. Configuration caching and encrypted
+      cookies remain open.
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,
@@ -223,7 +225,8 @@ describes shipped APIs.
       `make:migration`, `make:model` (`-m`), `make:controller`
       (`--resource`, `--api`), `make:request`, `make:middleware`, and
       `make:view` generate starter-layout files that build unchanged;
-      `make:migration` regenerates the ordered migration registry. Other
+      `make:migration` regenerates the ordered migration registry, and
+      `key:generate` sets the application key. Other
       generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows.

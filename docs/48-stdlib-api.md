@@ -989,8 +989,12 @@ These APIs are not a portable Windows environment abstraction.
   key is allowed. Keys are letters, digits, `_` and `.`, not starting with a
   digit. A value is unquoted (an inline ` #` starts a comment and surrounding
   spaces are dropped), single-quoted (literal) or double-quoted (with `\n`,
-  `\t`, `\"` and `\\` escapes); values span one line. Variables already
-  set are kept unless `overrideExisting` is true.
+  `\t`, `\"` and `\\` escapes); values span one line. Unquoted and
+  double-quoted values expand `${NAME}` like phpdotenv: to the process value
+  when it is kept, otherwise the last earlier definition in the file. An
+  undefined name stays literal, and `\${` inside double quotes is a literal
+  `${`. Variables already set are kept unless `overrideExisting` is true; a
+  key repeated in the file takes its last value.
 
 ---
 

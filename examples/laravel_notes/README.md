@@ -24,7 +24,8 @@ bun index.ts build examples/laravel_notes/main.bpl --clang-flag=-l:libsqlite3.so
 Each command first loads `.env` from the working directory (or
 `.env.<APP_ENV>` when that file exists). Variables already set in the
 environment take precedence. The scaffolder creates `.env` from
-`.env.example`. `APP_HOST` defaults to `127.0.0.1`, `APP_PORT` to `8080`, and
+`.env.example` with a new `APP_KEY`; run `./notes key:generate` to replace
+it (add `--force` in production). `APP_HOST` defaults to `127.0.0.1`, `APP_PORT` to `8080`, and
 `DB_DATABASE` to `notes.sqlite` in the working directory. Use the same
 `DB_DATABASE` for migration and serving. `route:list` runs without a database.
 

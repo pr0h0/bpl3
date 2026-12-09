@@ -6,6 +6,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import { isValidPackageName } from "../compiler/common/PackageDependencySource";
 
@@ -46,8 +47,14 @@ function create(destination: string): void {
         recursive: true,
       });
     }
-    // Like `laravel new`, start the application from the example settings.
-    cpSync(join(starter, ".env.example"), join(destination, ".env"));
+    // Like `laravel new`, start the application from the example settings
+    // and run the equivalent of `key:generate` on them.
+    const settings = readFileSync(join(starter, ".env.example"), "utf8");
+    const key = `APP_KEY=base64:${randomBytes(32).toString("base64")}`;
+    writeFileSync(
+      join(destination, ".env"),
+      settings.replace(/^APP_KEY=$/m, key),
+    );
     const manifest = JSON.parse(
       readFileSync(join(starter, "bpl.json"), "utf8"),
     );

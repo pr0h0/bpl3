@@ -1,4 +1,4 @@
-import [Console], [Environment], [MakeCommands] from "bpl-laravel";
+import [Console], [Environment], [KeyCommands], [MakeCommands] from "bpl-laravel";
 import [MigrationCommands] from "bpl-laravel/database";
 import registerCommands, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
@@ -19,6 +19,8 @@ frame main(argc: int, argv: *string) ret int {
     migrations.register(&console);
     local generators: MakeCommands = MakeCommands.new(".");
     generators.register(&console);
+    local keys: KeyCommands = KeyCommands.new(".");
+    keys.register(&console);
     registerCommands(&console);
     return console.run(argc, argv);
 }
