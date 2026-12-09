@@ -238,6 +238,39 @@ struct JobHandler {
     name: String,
     run: Lambda<void>(string),
     release: Lambda<void>(),
+    # The job's failed() method: called with its data and exception when
+    # it fails for good.
+    failed: Lambda<void>(string, string),
+}
+
+# The job a handler is running, for InteractsWithQueue's attempts(),
+# release(), delete() and fail().
+struct JobContext {
+    active: bool,
+    uuid: String,
+    attempts: long,
+    released: bool,
+    releaseDelay: long,
+    deleted: bool,
+    failed: bool,
+    failure: String,
+
+    frame idle() ret JobContext {
+        return JobContext { active: false, uuid: String.new(nullptr), attempts: 0, released: false, releaseDelay: 0, deleted: false, failed: false, failure: String.new(nullptr) };
+    }
+
+    frame begin(uuid: string, attempts: long) ret JobContext {
+        local context: JobContext = JobContext.idle();
+        context.active = true;
+        context.uuid.assign(uuid);
+        context.attempts = attempts;
+        return context;
+    }
+
+    frame destroy(this: *JobContext) {
+        this.uuid.destroy();
+        this.failure.destroy();
+    }
 }
 
 struct TypedJob<T> {
@@ -264,6 +297,11 @@ struct TypedJob<T> {
 
 frame noRelease() {
 }
+
+frame noFailed(_data: string, _exception: string) {
+}
+
+global MANUALLY_FAILED: string = "Illuminate\\Queue\\ManuallyFailedException";
 
 frame systemClock() ret long {
     return time(nullptr);
@@ -320,6 +358,7 @@ struct Queue {
     batchCallbacks: Array<BatchCallback>,
     middlewares: Array<MiddlewareEntry>,
     jobLimiters: Array<JobLimiter>,
+    current: JobContext,
 
     # Creates Laravel's jobs and failed_jobs tables when missing, as the
     # create_jobs_table migration does.
@@ -338,13 +377,13 @@ struct Queue {
         if (db == nullptr) {
             throw "Invalid queue connection";
         }
-        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1) };
+        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1), current: JobContext.idle() };
     }
 
     # The sync connection: dispatching runs the job at once and its
     # exception propagates to the dispatcher.
     frame syncConnection() ret Queue {
-        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1) };
+        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1), current: JobContext.idle() };
     }
 
     frame destroy(this: *Queue) {
@@ -371,6 +410,7 @@ struct Queue {
             this.jobLimiters.getRef(i).name.destroy();
         }
         this.jobLimiters.destroy();
+        this.current.destroy();
     }
 
     # Adds middleware to the job `name` (the job class's middleware()),
@@ -927,7 +967,111 @@ struct Queue {
             release();
             throw "Invalid or duplicate job name";
         }
-        this.handlers.push(JobHandler { name: String.new(name), run: run, release: release });
+        this.handlers.push(JobHandler { name: String.new(name), run: run, release: release, failed: noFailed });
+    }
+
+    # The job's failed() method: `handler(data, exception)` runs when the
+    # registered job `name` fails for good (out of tries, or fail()). An
+    # exception it throws is ignored, so the worker keeps going.
+    frame onFailure(this: *Queue, name: string, handler: Lambda<void>(string, string)) {
+        local index: int = this.find(name);
+        if (index < 0) {
+            throw "The job is not registered";
+        }
+        this.handlers.getRef(index).failed = handler;
+    }
+
+    frame runFailedHandler(this: *Queue, name: string, data: string, exception: string) {
+        local index: int = this.find(name);
+        if (index < 0) {
+            return;
+        }
+        local handler: Lambda<void>(string, string) = this.handlers.get(index).failed;
+        try {
+            handler(data, exception);
+        } catch {
+        }
+    }
+
+    # Starts the running job's context, returning the one it replaces (a
+    # job may dispatch sync jobs).
+    frame enterJob(this: *Queue, uuid: string, attempts: long) ret JobContext {
+        local saved: JobContext = this.current;
+        this.current = JobContext.begin(uuid, attempts);
+        return saved;
+    }
+
+    # Ends the running job's context and returns it; the caller destroys it.
+    frame leaveJob(this: *Queue, saved: JobContext) ret JobContext {
+        local finished: JobContext = this.current;
+        this.current = saved;
+        return finished;
+    }
+
+    # InteractsWithQueue::attempts(): the running job's attempt, 1 when
+    # no job is running.
+    frame attempts(this: *Queue) ret long {
+        if (!this.current.active) {
+            return 1;
+        }
+        return this.current.attempts;
+    }
+
+    # The running job's uuid, or "" when no job is running.
+    frame jobId(this: *Queue) ret string {
+        if (!this.current.active) {
+            return "";
+        }
+        return this.current.uuid.toString();
+    }
+
+    # InteractsWithQueue::release(): once the handler returns, the running
+    # job goes back on its queue for `delay` seconds. Its chain, batch and
+    # unique lock wait for the next attempt. On the sync connection the
+    # job is not run again.
+    frame release(this: *Queue, delay: long) {
+        if (this.current.active) {
+            this.current.released = true;
+            this.current.releaseDelay = delay;
+        }
+    }
+
+    # InteractsWithQueue::delete(): the running job is removed when the
+    # handler returns, as a successful job is.
+    frame delete(this: *Queue) {
+        if (this.current.active) {
+            this.current.deleted = true;
+        }
+    }
+
+    # InteractsWithQueue::fail(): once the handler returns, the running job
+    # fails for good whatever tries remain, with `message` (nullptr: a
+    # ManuallyFailedException). Its chain stops and its batch records the
+    # failure.
+    frame fail(this: *Queue, message: string) {
+        if (!this.current.active) {
+            return;
+        }
+        this.current.failed = true;
+        if (message == nullptr) {
+            this.current.failure.assign(MANUALLY_FAILED);
+        } else {
+            this.current.failure.assign(message);
+        }
+    }
+
+    # InteractsWithQueue: whether the running job was released, deleted or
+    # failed.
+    frame isReleased(this: *Queue) ret bool {
+        return this.current.active && this.current.released;
+    }
+
+    frame isDeleted(this: *Queue) ret bool {
+        return this.current.active && this.current.deleted;
+    }
+
+    frame hasFailed(this: *Queue) ret bool {
+        return this.current.active && this.current.failed;
     }
 
     # Registers the job `name` with a handler for its data string.
@@ -1012,9 +1156,32 @@ struct Queue {
                 }
                 if (!batched || !this.batchCancelled(batchId)) {
                     local delay: long = 0;
-                    local outcome: int = this.runThrough(name, data, 0, &delay);
-                    if ((outcome == OUTCOME_RELEASED) || (outcome == OUTCOME_RELEASED_AFTER_EXCEPTION)) {
-                        # A sync job released by middleware is not run again.
+                    local saved: JobContext = this.enterJob(uuid.toString(), 1);
+                    local outcome: int = OUTCOME_RAN;
+                    try {
+                        outcome = this.runThrough(name, data, 0, &delay);
+                    } catch (problem: string) {
+                        local abandoned: JobContext = this.leaveJob(saved);
+                        abandoned.destroy();
+                        throw problem;
+                    }
+                    local state: JobContext = this.leaveJob(saved);
+                    local stateOwner: *JobContext = &state;
+                    defer stateOwner.destroy();
+                    if (state.failed) {
+                        # fail(): the job's failed() runs and its chain stops,
+                        # without an exception for the dispatcher.
+                        if (options.unique) {
+                            this.releaseUnique(uniqueKey.toString());
+                        }
+                        if (batched) {
+                            this.recordFailedJob(batchId, uuid.toString(), state.failure.toString());
+                        }
+                        this.runFailedHandler(name, data, state.failure.toString());
+                        return uuid;
+                    }
+                    if (state.released || (outcome == OUTCOME_RELEASED) || (outcome == OUTCOME_RELEASED_AFTER_EXCEPTION)) {
+                        # A released sync job is not run again.
                         return uuid;
                     }
                 }
@@ -1025,6 +1192,7 @@ struct Queue {
                 if (batched) {
                     this.recordFailedJob(batchId, uuid.toString(), message);
                 }
+                this.runFailedHandler(name, data, message);
                 uuid.destroy();
                 throw message;
             }
@@ -1638,6 +1806,7 @@ struct Worker {
         }
         local outcome: int = OUTCOME_RAN;
         local delay: long = 0;
+        local manual: bool = false;
         if ((maxTries > 0) && (attempts > maxTries)) {
             # A job released by middleware can run out of tries without
             # failing (MaxAttemptsExceededException).
@@ -1653,6 +1822,7 @@ struct Worker {
             unknown.append("] is not registered.");
             failure = unknown.toString();
         } else {
+            local saved: JobContext = this.queue.enterJob(job.uuid, attempts);
             try {
                 outcome = this.queue.runThrough(job.job, job.data, 0, &delay);
             } catch (message: string) {
@@ -1660,6 +1830,20 @@ struct Worker {
             } catch {
                 failure = "The job threw a non-string exception.";
             }
+            local state: JobContext = this.queue.leaveJob(saved);
+            if (state.failed) {
+                # fail() fails the job for good, even after an exception.
+                unknown.clear();
+                unknown.append(state.failure.toString());
+                failure = unknown.toString();
+                manual = true;
+            } else if (state.released) {
+                # release() wins over an exception thrown afterwards.
+                failure = nullptr;
+                outcome = OUTCOME_RELEASED;
+                delay = state.releaseDelay;
+            }
+            state.destroy();
         }
         local failed: bool = false;
         if ((failure == nullptr) && ((outcome == OUTCOME_RELEASED) || (outcome == OUTCOME_RELEASED_AFTER_EXCEPTION))) {
@@ -1688,7 +1872,7 @@ struct Worker {
             if (backoff <= 0) {
                 backoff = this.backoff;
             }
-            if ((maxTries > 0) && (attempts >= maxTries)) {
+            if (manual || ((maxTries > 0) && (attempts >= maxTries))) {
                 this.failJob(id, queueName, payload.toString(), job.uuid, failure);
                 failed = true;
                 if (unique) {
@@ -1697,6 +1881,7 @@ struct Worker {
                 if (batched) {
                     this.queue.recordFailedJob(job.batchId, job.uuid, failure);
                 }
+                this.queue.runFailedHandler(job.job, job.data, failure);
             } else {
                 this.releaseJob(id, backoff);
             }

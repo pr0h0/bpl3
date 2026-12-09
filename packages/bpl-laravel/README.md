@@ -801,9 +801,51 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
     exception message. An unregistered job fails at once.
 - **Sync connection:** `Queue.syncConnection()` runs jobs as they are
   dispatched, and their exceptions propagate.
-- **Not yet supported:** chain `catch`/`finally` callbacks, adding jobs
-  to a dispatched batch, and releasing or failing a job from inside its
-  handler.
+- **Not yet supported:** chain `catch`/`finally` callbacks and adding
+  jobs to a dispatched batch.
+
+### Interacting with the queue
+
+A handler calls the queue's `InteractsWithQueue` methods to act on the
+job it is running:
+
+- `attempts()` and `jobId()` return the job's attempt and uuid. Outside a
+  job they return 1 and "".
+- `release(seconds)`: once the handler returns, the job goes back on its
+  queue for that many seconds. Its chain, batch and unique lock wait for
+  the next attempt. A release made before the handler throws still wins.
+- `delete()` removes the job as a successful one.
+- `fail(message)`: once the handler returns, the job moves to
+  `failed_jobs` whatever tries it has left, even if the handler then
+  throws. A `nullptr` message records a `ManuallyFailedException`. The
+  chain stops and the batch records the failure.
+- `isReleased()`, `isDeleted()` and `hasFailed()` report what the handler
+  has done so far.
+- On the sync connection, a released job is not run again. A failed job
+  stops its chain without throwing to the dispatcher.
+
+```bpl
+frame chargeCard(data: string) {
+    if (gatewayDown()) {
+        QUEUE.release(30);       # $this->release(30)
+        return;
+    }
+    if (declined(data)) {
+        QUEUE.fail("Card declined");
+    }
+}
+
+queue.onFailure("ChargeCard", refundOrder);   # the job's failed() method
+```
+
+`onFailure(name, handler)` registers the job's `failed()` method. It runs
+with the job's data and the exception when the job fails for good:
+
+- when the job runs out of tries;
+- when the job is failed with `fail()`;
+- when a sync job throws.
+
+An exception thrown from `failed()` is ignored, so the worker keeps going.
 
 ### Faking the queue
 
