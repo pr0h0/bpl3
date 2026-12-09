@@ -4,3 +4,5 @@
 /notes.sqlite-*
 /bpl_modules/
 /.env
+/storage/
+/public/storage

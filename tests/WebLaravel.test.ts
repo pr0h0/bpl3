@@ -839,6 +839,11 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(run("schedule:run")).toContain(
         "Running [notes queue:work --stop-when-empty]\n  DONE\n",
       );
+      expect(run("storage:link")).toBe(
+        "  INFO  The [public/storage] link has been connected to [storage/app/public].\n",
+      );
+      expect(existsSync(join(app, "storage", "app", "public"))).toBe(true);
+      expect(existsSync(join(app, "public", "storage"))).toBe(true);
 
       const probe = createServer();
       await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));

@@ -43,8 +43,9 @@ UserSeeder` adds a seeder and rewrites `database/seeders.bpl`. Schema and
 seed commands need `--force` when `APP_ENV` is `production`.
 `routes/console.bpl` defines the task schedule; run `./notes schedule:run`
 from cron every minute (or keep `./notes schedule:work` running) and list it
-with `./notes schedule:list`. Run
-`./notes --help` for the complete list.
+with `./notes schedule:list`. `./notes storage:link` links `public/storage` to
+`storage/app/public` for the public disk. Run `./notes --help` for the
+complete list.
 
 Generate application files with the `make:*` commands, then rebuild:
 

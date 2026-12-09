@@ -1173,6 +1173,51 @@ compact `dataFrom<T>`, a null `read_at`, and `Y-m-d H:i:s` UTC timestamps.
 notifications and other channels, such as broadcast, SMS, and Slack, are
 not implemented yet.
 
+## File storage
+
+Import `Storage`, `Disk`, and `StorageCommands` from `bpl-laravel/storage`.
+`Storage.fromEnvironment(basePath)` configures Laravel's default local
+disks. `local` lives at `storage/app/private`. `public` lives at
+`storage/app/public` and is served from `APP_URL/storage`.
+`FILESYSTEM_DISK` names the default disk that `defaultDisk()` returns.
+`storage.disk("name")` returns a borrowed `*Disk`. An unknown name throws
+`Disk [name] does not have a configured driver.`, and
+`addDisk(name, root, url)` adds another local disk.
+
+```bpl
+local storage: Storage = Storage.fromEnvironment(".");
+local disk: *Disk = storage.disk("public");
+disk.put("avatars/1.png", contents);
+local url: String = disk.url("avatars/1.png");
+```
+
+Paths are normalized as Flysystem does: `.` and empty segments drop and
+`..` climbs. Climbing above the root throws `Path traversal detected:
+<path>`, and control characters throw `Corrupted path detected: <path>`.
+`put` and `putBytes` create parent directories and return `false` on
+failure. `get` returns a `String` whose data is null when the file is
+missing. `getBytes`, `exists`, `missing`, `fileExists`, `directoryExists`,
+`append(path, data, separator)`, `prepend`, `delete`, `copy`, `move`,
+`size`, `lastModified`, `path`, `url`, `makeDirectory`, and
+`deleteDirectory` follow the facade. `files(dir, recursive)`, `allFiles`,
+`directories`, and `allDirectories` return root-relative paths sorted by
+path, and skip symbolic links. Deleting a missing file or directory counts
+as success, as Flysystem's local adapter does. A disk without a URL throws
+`This driver does not support retrieving URLs.`.
+
+`storage.fake("public")` swaps the disk for an emptied
+`storage/framework/testing/disks/public` directory and keeps its URL, as
+`Storage::fake()` does. `assertExists`, `assertExistsWith(path, content)`,
+`assertMissing`, `assertCount(path, count, recursive)`, and
+`assertDirectoryEmpty` throw Laravel's messages.
+
+`StorageCommands.new(basePath).register(&console)` adds `storage:link`
+(`--force` replaces an existing link). It creates the relative
+`public/storage` link to `storage/app/public` and prints Laravel's
+messages. `storage:unlink` removes it. The Notes starter registers both.
+Cloud disks (S3, FTP, SFTP), visibility, streams, and temporary URLs are
+not implemented yet.
+
 ## Localization
 
 Import `Translator`, `Replacements`, and `Lang` from

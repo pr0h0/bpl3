@@ -3,6 +3,7 @@ import [MigrationCommands] from "bpl-laravel/database";
 import [CacheCommands] from "bpl-laravel/cache";
 import [QueueCommands] from "bpl-laravel/queue";
 import [Schedule], [ScheduleCommands] from "bpl-laravel/schedule";
+import [StorageCommands] from "bpl-laravel/storage";
 import defineJobs from "./app/jobs.bpl";
 import registerCommands, defineSchedule, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
@@ -36,6 +37,10 @@ frame main(argc: int, argv: *string) ret int {
     defineSchedule(&schedule);
     local scheduler: ScheduleCommands = ScheduleCommands.new(&schedule);
     scheduler.register(&console);
+    local storage: StorageCommands = StorageCommands.new(".");
+    local storageOwner: *StorageCommands = &storage;
+    defer storageOwner.destroy();
+    storage.register(&console);
     registerCommands(&console);
     return console.run(argc, argv);
 }

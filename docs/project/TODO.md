@@ -259,7 +259,11 @@ describes shipped APIs.
       with on-demand notifiables, Notification::fake() assertions,
       `make:notification` and `make:notifications-table`. Markdown mail,
       queued mail and notifications, failover/SES/Postmark transports and
-      broadcast/SMS/Slack channels remain open. Other generators, custom stubs, and the
+      broadcast/SMS/Slack channels remain open. Local storage disks
+      follow the Storage facade (Flysystem path normalization, put/get,
+      append/prepend, copy/move, listings, URLs), Storage::fake() with its
+      assertions, and `storage:link`/`storage:unlink`; cloud disks,
+      visibility, streams and temporary URLs remain open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads

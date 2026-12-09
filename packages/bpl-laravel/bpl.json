@@ -27,6 +27,7 @@
     "schedule.bpl",
     "translation.bpl",
     "mail.bpl",
-    "notifications.bpl"
+    "notifications.bpl",
+    "storage.bpl"
   ]
 }
