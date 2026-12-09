@@ -5,6 +5,7 @@ import [QueueCommands] from "bpl-laravel/queue";
 import defineJobs from "./app/jobs.bpl";
 import registerCommands, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
+import defineSeeders from "./database/seeders.bpl";
 import printf from "std/c.bpl";
 
 frame main(argc: int, argv: *string) ret int {
@@ -19,7 +20,7 @@ frame main(argc: int, argv: *string) ret int {
     local owner: *Console = &console;
     defer owner.destroy();
     local migrations: MigrationCommands = MigrationCommands.new(openDatabase, defineMigrations);
-    migrations.register(&console);
+    migrations.seeders(defineSeeders).register(&console);
     local generators: MakeCommands = MakeCommands.new(".");
     generators.register(&console);
     local keys: KeyCommands = KeyCommands.new(".");

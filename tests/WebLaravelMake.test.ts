@@ -126,6 +126,14 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(ok("make:job", "SendWelcomeEmail")).toBe(
         "Job [app/jobs/send_welcome_email.bpl] created successfully.\n",
       );
+      expect(ok("make:seeder", "CategorySeeder")).toBe(
+        "Seeder [database/seeders/category_seeder.bpl] created successfully.\n",
+      );
+      expect(
+        readFileSync(join(app, "database", "seeders.bpl"), "utf8"),
+      ).toContain(
+        'import * as seeder1 from "./seeders/category_seeder.bpl";\nimport * as seeder2 from "./seeders/database_seeder.bpl";',
+      );
 
       // Existing files and repeated migration names are refused.
       const again = run("make:controller", "PostController");
@@ -190,6 +198,8 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "app", "http", "controllers", "api_photo_controller.bpl"),
         join(app, "app", "http", "requests", "store_post_request.bpl"),
         join(app, "app", "http", "middleware", "ensure_token_is_valid.bpl"),
+        join(app, "database", "seeders.bpl"),
+        join(app, "database", "seeders", "category_seeder.bpl"),
       ];
       const format = spawnSync(
         "bun",
@@ -204,6 +214,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(migrated).toContain(created.slice(0, -4));
       expect(migrated).toContain(changed.slice(0, -4));
       expect(ok("migrate:status")).toContain(created.slice(0, -4));
+      expect(ok("db:seed", "--class=CategorySeeder")).toBe(
+        "Seeding database.\n",
+      );
+      expect(ok("db:seed")).toBe("Seeding database.\n");
 
       writeFileSync(join(app, "probe.bpl"), probe);
       const probeBuild = spawnSync(

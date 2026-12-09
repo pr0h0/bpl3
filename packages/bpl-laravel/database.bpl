@@ -3,6 +3,7 @@ import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Console] from "./src/console.bpl";
+import [Environment] from "./src/environment.bpl";
 import malloc, free, printf, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern sqlite3_get_autocommit(db: *void) ret int;
@@ -14,6 +15,8 @@ export [Migration];
 export [Migrator];
 export [MigrationStatus];
 export [MigrationCommands];
+export [Seeders];
+export [Seeder];
 
 frame schemaIdentifierChar(ch: char) ret bool {
     return ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '_');
@@ -1105,6 +1108,7 @@ global ACTION_REFRESH: int = 4;
 global ACTION_FRESH: int = 5;
 global ACTION_STATUS: int = 6;
 global ACTION_INSTALL: int = 7;
+global ACTION_SEED: int = 8;
 
 # Parses the digits after a `--step=` prefix. Returns -1 when invalid.
 frame parseSteps(text: string) ret int {
@@ -1149,29 +1153,239 @@ frame printMigrationStatus(migrator: *Migrator) {
     }
 }
 
+# A named seeder, as a class under database/seeders.
+struct SeederEntry {
+    name: string,
+    run: Lambda<void>(*Seeder),
+}
+
+# The application's seeders by name. Names are borrowed; "DatabaseSeeder" is
+# the one `db:seed` runs by default.
+struct Seeders {
+    entries: Array<SeederEntry>,
+    called: Array<string>,
+
+    frame new() ret Seeders {
+        return Seeders { entries: Array<SeederEntry>.new(4), called: Array<string>.new(4) };
+    }
+
+    frame destroy(this: *Seeders) {
+        this.entries.destroy();
+        this.called.destroy();
+    }
+
+    # Registers or replaces the seeder `name`.
+    frame add(this: *Seeders, name: string, run: Lambda<void>(*Seeder)) ret *Seeders {
+        checkIdentifier(name);
+        local index: int = this.find(name);
+        if (index >= 0) {
+            this.entries.getRef(index).run = run;
+        } else {
+            this.entries.push(SeederEntry { name: name, run: run });
+        }
+        return this;
+    }
+
+    frame find(this: *Seeders, name: string) ret int {
+        loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
+            if (strcmp(this.entries.getRef(i).name, name) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    frame has(this: *Seeders, name: string) ret bool {
+        return this.find(name) >= 0;
+    }
+
+    # Runs the seeder `name` against `db`, as Seeder::__invoke. Throws
+    # "Target class [name] does not exist." for an unknown name.
+    frame run(this: *Seeders, db: *SQLite, name: string) {
+        local seeder: Seeder = Seeder { db: db, seeders: this, silent: false };
+        this.called.clear();
+        seeder.invoke(name);
+    }
+}
+
+# What a seeder receives, as Laravel's Seeder base class: the connection and
+# call() to run other seeders.
+struct Seeder {
+    db: *SQLite,
+    seeders: *Seeders,
+    silent: bool,
+
+    frame invoke(this: *Seeder, name: string) {
+        if (name == nullptr) {
+            throw "Missing seeder name";
+        }
+        local index: int = this.seeders.find(name);
+        if (index < 0) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Target class [");
+            message.append(name);
+            message.append("] does not exist.");
+            local text: String = String.new(message.toString());
+            message.destroy();
+            throw text.data;
+        }
+        local entry: SeederEntry = this.seeders.entries.get(index);
+        this.seeders.called.push(entry.name);
+        local nested: Seeder = Seeder { db: this.db, seeders: this.seeders, silent: this.silent };
+        entry.run(&nested);
+    }
+
+    # Runs another seeder, printing "Seeding:" and "Seeded:" lines.
+    frame call(this: *Seeder, name: string) ret *Seeder {
+        if (!this.silent) {
+            printf("Seeding: %s\n", name);
+        }
+        this.invoke(name);
+        if (!this.silent) {
+            printf("Seeded:  %s\n", name);
+        }
+        return this;
+    }
+
+    # Runs several seeders, given as a comma-separated list of names.
+    frame callAll(this: *Seeder, names: string) ret *Seeder {
+        local list: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &list;
+        defer owner.destroy();
+        local i: int = 0;
+        loop {
+            list.clear();
+            loop ((names[i] != 0) && (names[i] != ',')) {
+                if (names[i] != ' ') {
+                    list.appendChar(names[i]);
+                }
+                i = i + 1;
+            }
+            local name: String = String.new(list.toString());
+            local nameOwner: *String = &name;
+            defer nameOwner.destroy();
+            this.call(name.data);
+            if (names[i] == 0) {
+                return this;
+            }
+            i = i + 1;
+        }
+        return this;
+    }
+
+    # Runs another seeder without output, as callSilent().
+    frame callSilent(this: *Seeder, name: string) ret *Seeder {
+        local quiet: Seeder = Seeder { db: this.db, seeders: this.seeders, silent: true };
+        quiet.invoke(name);
+        return this;
+    }
+
+    # Runs another seeder unless it already ran during this seeding, as
+    # callOnce().
+    frame callOnce(this: *Seeder, name: string) ret *Seeder {
+        loop (local i: int = 0; i < this.seeders.called.len(); i = i + 1) {
+            if (strcmp(this.seeders.called.get(i), name) == 0) {
+                return this;
+            }
+        }
+        return this.call(name);
+    }
+}
+
+frame noSeeders(_seeders: *Seeders) {
+}
+
+# Options shared by the migrate family. Exit codes follow Laravel: usage
+# errors return 2.
+struct MigrateOptions {
+    steps: int,
+    seed: bool,
+    seeder: string,
+    force: bool,
+    valid: bool,
+}
+
+frame parseMigrateOptions(argc: int, argv: *string, step: bool, stepCount: bool, seed: bool) ret MigrateOptions {
+    local options: MigrateOptions = MigrateOptions { steps: 0, seed: false, seeder: "DatabaseSeeder", force: false, valid: true };
+    loop (local i: int = 0; i < argc; i = i + 1) {
+        local argument: string = argv[i];
+        if (strcmp(argument, "--force") == 0) {
+            options.force = true;
+        } else if (step && (strcmp(argument, "--step") == 0)) {
+            options.steps = 1;
+        } else if (stepCount && (strncmp(argument, "--step=", 7) == 0)) {
+            options.steps = parseSteps(&argument[7]);
+            if (options.steps < 1) {
+                options.valid = false;
+            }
+        } else if (seed && (strcmp(argument, "--seed") == 0)) {
+            options.seed = true;
+        } else if (seed && (strncmp(argument, "--seeder=", 9) == 0) && (argument[9] != 0)) {
+            options.seed = true;
+            options.seeder = &argument[9];
+        } else {
+            options.valid = false;
+        }
+    }
+    return options;
+}
+
+frame confirmProduction(force: bool) ret bool {
+    if (!force && Environment.isProduction()) {
+        printf("APPLICATION IN PRODUCTION.\nCommand cancelled.\n");
+        return false;
+    }
+    return true;
+}
+
 # Artisan-style migration commands. `connect` opens the application database
 # for each command, and `define` registers the application's migrations on a
-# fresh Migrator. The console borrows this value: keep it alive while the
-# console runs.
+# fresh Migrator. seeders() adds `db:seed` and the `--seed` option. The
+# console borrows this value: keep it alive while the console runs.
 struct MigrationCommands {
     connect: Lambda<SQLite>(),
     define: Lambda<void>(*Migrator),
+    seed: Lambda<void>(*Seeders),
+    seeding: bool,
 
     frame new(connect: Lambda<SQLite>(), define: Lambda<void>(*Migrator)) ret MigrationCommands {
-        return MigrationCommands { connect: connect, define: define };
+        return MigrationCommands { connect: connect, define: define, seed: cast<Lambda<void>(*Seeders)>(noSeeders), seeding: false };
+    }
+
+    # Registers the application's seeders, enabling db:seed and --seed.
+    frame seeders(this: *MigrationCommands, define: Lambda<void>(*Seeders)) ret *MigrationCommands {
+        this.seed = define;
+        this.seeding = true;
+        return this;
     }
 
     frame register(this: *MigrationCommands, console: *Console) {
-        console.register("migrate", "Run the pending database migrations [--step]", this.migrate);
+        if (this.seeding) {
+            console.register("migrate", "Run the pending database migrations [--step] [--seed] [--seeder=Name] [--force]", this.migrate);
+            console.register("migrate:refresh", "Reset and re-run all migrations [--seed] [--seeder=Name] [--force]", this.refresh);
+            console.register("migrate:fresh", "Drop all tables and re-run all migrations [--seed] [--seeder=Name] [--force]", this.fresh);
+            console.register("db:seed", "Seed the database with records [class] [--class=Name] [--force]", this.dbSeed);
+        } else {
+            console.register("migrate", "Run the pending database migrations [--step] [--force]", this.migrate);
+            console.register("migrate:refresh", "Reset and re-run all migrations [--force]", this.refresh);
+            console.register("migrate:fresh", "Drop all tables and re-run all migrations [--force]", this.fresh);
+        }
         console.register("migrate:install", "Create the migration repository", this.install);
-        console.register("migrate:rollback", "Roll back the last batch [--step=N]", this.rollback);
-        console.register("migrate:reset", "Roll back all database migrations", this.reset);
-        console.register("migrate:refresh", "Reset and re-run all migrations", this.refresh);
-        console.register("migrate:fresh", "Drop all tables and re-run all migrations", this.fresh);
+        console.register("migrate:rollback", "Roll back the last batch [--step=N] [--force]", this.rollback);
+        console.register("migrate:reset", "Roll back all database migrations [--force]", this.reset);
         console.register("migrate:status", "Show the status of each migration", this.status);
     }
 
-    frame execute(this: *MigrationCommands, action: int, steps: int) ret int {
+    frame runSeeder(this: *MigrationCommands, db: *SQLite, name: string) {
+        local registry: Seeders = Seeders.new();
+        local owner: *Seeders = &registry;
+        defer owner.destroy();
+        this.seed(&registry);
+        printf("Seeding database.\n");
+        registry.run(db, name);
+    }
+
+    frame execute(this: *MigrationCommands, action: int, options: *MigrateOptions) ret int {
         try {
             local db: SQLite = this.connect();
             local dbOwner: *SQLite = &db;
@@ -1190,14 +1404,18 @@ struct MigrationCommands {
                 printf("Migration table created successfully.\n");
                 return 0;
             }
+            if (action == ACTION_SEED) {
+                this.runSeeder(&db, options.seeder);
+                return 0;
+            }
             local count: int = 0;
             if (action == ACTION_MIGRATE) {
-                count = migrator.run(steps > 0);
+                count = migrator.run(options.steps > 0);
                 if (count == 0) {
                     printf("Nothing to migrate.\n");
                 }
             } else if (action == ACTION_ROLLBACK) {
-                count = migrator.rollback(steps);
+                count = migrator.rollback(options.steps);
                 if (count == 0) {
                     printf("Nothing to rollback.\n");
                 }
@@ -1211,6 +1429,9 @@ struct MigrationCommands {
             } else {
                 count = migrator.fresh();
             }
+            if (options.seed) {
+                this.runSeeder(&db, options.seeder);
+            }
             return 0;
         } catch (message: string) {
             printf("%s\n", message);
@@ -1220,48 +1441,74 @@ struct MigrationCommands {
         return 1;
     }
 
-    frame simple(this: *MigrationCommands, argc: int, usage: string, action: int) ret int {
-        if (argc != 0) {
+    # Parses the options a command accepts and runs it; destructive actions
+    # need --force in production.
+    frame command(this: *MigrationCommands, argc: int, argv: *string, usage: string, action: int, step: bool, stepCount: bool, seed: bool, confirm: bool) ret int {
+        local options: MigrateOptions = parseMigrateOptions(argc, argv, step, stepCount, seed && this.seeding);
+        if (!options.valid) {
             printf("Usage: %s\n", usage);
             return 2;
         }
-        return this.execute(action, 0);
+        if (confirm && !confirmProduction(options.force)) {
+            return 1;
+        }
+        return this.execute(action, &options);
     }
 
     frame migrate(this: *MigrationCommands, argc: int, argv: *string) ret int {
-        if ((argc == 1) && (strcmp(argv[0], "--step") == 0)) {
-            return this.execute(ACTION_MIGRATE, 1);
-        }
-        return this.simple(argc, "migrate [--step]", ACTION_MIGRATE);
+        return this.command(argc, argv, "migrate [--step] [--seed] [--seeder=Name] [--force]", ACTION_MIGRATE, true, false, true, true);
     }
 
     frame rollback(this: *MigrationCommands, argc: int, argv: *string) ret int {
-        if ((argc == 1) && (strncmp(argv[0], "--step=", 7) == 0)) {
-            local steps: int = parseSteps(&argv[0][7]);
-            if (steps > 0) {
-                return this.execute(ACTION_ROLLBACK, steps);
+        return this.command(argc, argv, "migrate:rollback [--step=N] [--force]", ACTION_ROLLBACK, false, true, false, true);
+    }
+
+    frame install(this: *MigrationCommands, argc: int, argv: *string) ret int {
+        return this.command(argc, argv, "migrate:install", ACTION_INSTALL, false, false, false, false);
+    }
+
+    frame reset(this: *MigrationCommands, argc: int, argv: *string) ret int {
+        return this.command(argc, argv, "migrate:reset [--force]", ACTION_RESET, false, false, false, true);
+    }
+
+    frame refresh(this: *MigrationCommands, argc: int, argv: *string) ret int {
+        return this.command(argc, argv, "migrate:refresh [--seed] [--seeder=Name] [--force]", ACTION_REFRESH, false, false, true, true);
+    }
+
+    frame fresh(this: *MigrationCommands, argc: int, argv: *string) ret int {
+        return this.command(argc, argv, "migrate:fresh [--seed] [--seeder=Name] [--force]", ACTION_FRESH, false, false, true, true);
+    }
+
+    frame status(this: *MigrationCommands, argc: int, argv: *string) ret int {
+        return this.command(argc, argv, "migrate:status", ACTION_STATUS, false, false, false, false);
+    }
+
+    # db:seed [class] [--class=Name] [--force], seeding with DatabaseSeeder
+    # unless a class is named.
+    frame dbSeed(this: *MigrationCommands, argc: int, argv: *string) ret int {
+        local options: MigrateOptions = MigrateOptions { steps: 0, seed: true, seeder: "DatabaseSeeder", force: false, valid: true };
+        local named: bool = false;
+        loop (local i: int = 0; i < argc; i = i + 1) {
+            local argument: string = argv[i];
+            if (strcmp(argument, "--force") == 0) {
+                options.force = true;
+            } else if ((strncmp(argument, "--class=", 8) == 0) && (argument[8] != 0) && !named) {
+                options.seeder = &argument[8];
+                named = true;
+            } else if ((argument[0] != '-') && !named) {
+                options.seeder = argument;
+                named = true;
+            } else {
+                options.valid = false;
             }
         }
-        return this.simple(argc, "migrate:rollback [--step=N]", ACTION_ROLLBACK);
-    }
-
-    frame install(this: *MigrationCommands, argc: int, _argv: *string) ret int {
-        return this.simple(argc, "migrate:install", ACTION_INSTALL);
-    }
-
-    frame reset(this: *MigrationCommands, argc: int, _argv: *string) ret int {
-        return this.simple(argc, "migrate:reset", ACTION_RESET);
-    }
-
-    frame refresh(this: *MigrationCommands, argc: int, _argv: *string) ret int {
-        return this.simple(argc, "migrate:refresh", ACTION_REFRESH);
-    }
-
-    frame fresh(this: *MigrationCommands, argc: int, _argv: *string) ret int {
-        return this.simple(argc, "migrate:fresh", ACTION_FRESH);
-    }
-
-    frame status(this: *MigrationCommands, argc: int, _argv: *string) ret int {
-        return this.simple(argc, "migrate:status", ACTION_STATUS);
+        if (!options.valid) {
+            printf("Usage: db:seed [class] [--class=Name] [--force]\n");
+            return 2;
+        }
+        if (!confirmProduction(options.force)) {
+            return 1;
+        }
+        return this.execute(ACTION_SEED, &options);
     }
 }

@@ -17,6 +17,7 @@ import [SQLite], [Statement] from "bpl-sqlite";
 import [Schema], [Blueprint], [Migrator], [MigrationStatus], [MigrationCommands] from "bpl-laravel/database";
 import [Console] from "bpl-laravel";
 import [Array] from "std/array.bpl";
+import [Env] from "std/env.bpl";
 import strcmp from "std/c.bpl";
 
 frame usersTable(table: *Blueprint) {
@@ -314,6 +315,8 @@ frame batches() ret long {
 }
 
 frame main() ret int {
+    # APP_ENV defaults to production, where these commands need --force.
+    Env.set("APP_ENV", "local");
     snprintf(&databasePath[0], 96, "/tmp/bpl-laravel-migrate-%d.sqlite", getpid());
     unlink(&databasePath[0]);
     defer unlink(&databasePath[0]);
@@ -332,7 +335,7 @@ frame main() ret int {
     if (command(&console, "migrate:rollback", "--step=2") != 0) { return 8; }
     if (batches() != 0) { return 9; }
     if (command(&console, "migrate:rollback", "--step=0") != 2) { return 10; }
-    if (command(&console, "migrate", "--force") != 2) { return 11; }
+    if (command(&console, "migrate", "--bogus") != 2) { return 11; }
     if (command(&console, "migrate:refresh", nullptr) != 0) { return 12; }
     if (batches() != 21) { return 13; }
     if (command(&console, "migrate:fresh", nullptr) != 0) { return 14; }
@@ -930,6 +933,151 @@ table: Invalid SQL identifier
 operator: Invalid query operator
 column: Invalid SQL identifier
 `);
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+    }
+  },
+  90_000,
+);
+
+test.skipIf(skip)(
+  "db:seed and migrate --seed run registered seeders",
+  () => {
+    const out = mkdtempSync(join(tmpdir(), "bpl-laravel-seed-"));
+    try {
+      const exe = buildNative(
+        String.raw`import [SQLite], [Statement] from "bpl-sqlite";
+import [Schema], [Blueprint], [Migrator], [MigrationCommands], [Seeders], [Seeder] from "bpl-laravel/database";
+import [Console] from "bpl-laravel";
+import [Env] from "std/env.bpl";
+import printf from "std/c.bpl";
+
+frame connect() ret SQLite {
+    return SQLite.open(Env.getOr("DB_DATABASE", ":memory:"));
+}
+
+frame usersTable(table: *Blueprint) {
+    table.id();
+    table.string("name", 50);
+}
+
+frame up(schema: *Schema) {
+    schema.create("users", usersTable);
+}
+
+frame down(schema: *Schema) {
+    schema.drop("users");
+}
+
+frame defineMigrations(migrator: *Migrator) {
+    migrator.add("2024_01_01_000000_create_users_table", up, down);
+}
+
+frame userSeeder(seeder: *Seeder) {
+    seeder.db.exec("INSERT INTO users (name) VALUES ('ada')");
+}
+
+frame adminSeeder(seeder: *Seeder) {
+    seeder.db.exec("INSERT INTO users (name) VALUES ('admin')");
+    seeder.callOnce("UserSeeder");
+}
+
+frame databaseSeeder(seeder: *Seeder) {
+    seeder.callAll("UserSeeder, AdminSeeder");
+    seeder.callSilent("UserSeeder");
+}
+
+frame defineSeeders(seeders: *Seeders) {
+    seeders.add("DatabaseSeeder", databaseSeeder);
+    seeders.add("UserSeeder", userSeeder);
+    seeders.add("AdminSeeder", adminSeeder);
+}
+
+frame count() {
+    local db: SQLite = connect();
+    local statement: Statement = db.prepare("SELECT COUNT(*) FROM users");
+    statement.step();
+    printf("users=%d\n", cast<int>(statement.integer(0)));
+    statement.close();
+    db.close();
+}
+
+frame main(argc: int, argv: *string) ret int {
+    local console: Console = Console.new("fixture");
+    local commands: MigrationCommands = MigrationCommands.new(connect, defineMigrations);
+    commands.seeders(defineSeeders).register(&console);
+    local code: int = console.run(argc, argv);
+    if ((code == 0) && (Env.get("COUNT") != nullptr)) {
+        count();
+    }
+    console.destroy();
+    return code;
+}
+`,
+        out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
+      );
+      const database = join(out, "app.sqlite");
+      const run = (args: string[], env: Record<string, string> = {}) => {
+        const result = spawnSync(exe, args, {
+          encoding: "utf8",
+          timeout: 10_000,
+          env: {
+            ...process.env,
+            APP_ENV: "local",
+            DB_DATABASE: database,
+            COUNT: "1",
+            ...env,
+          },
+        });
+        return { code: result.status, out: result.stdout + result.stderr };
+      };
+      expect(run(["migrate", "--seed"])).toEqual({
+        code: 0,
+        out: `Migrated: 2024_01_01_000000_create_users_table
+Seeding database.
+Seeding: UserSeeder
+Seeded:  UserSeeder
+Seeding: AdminSeeder
+Seeded:  AdminSeeder
+users=3
+`,
+      });
+      expect(run(["db:seed", "--class=AdminSeeder"])).toEqual({
+        code: 0,
+        out: `Seeding database.
+Seeding: UserSeeder
+Seeded:  UserSeeder
+users=5
+`,
+      });
+      expect(run(["db:seed", "UserSeeder"]).out).toBe(
+        "Seeding database.\nusers=6\n",
+      );
+      expect(run(["db:seed", "Missing"])).toEqual({
+        code: 1,
+        out: "Seeding database.\nTarget class [Missing] does not exist.\n",
+      });
+      expect(
+        run(["migrate:fresh", "--seeder=UserSeeder"]).out.split("\n").slice(-3),
+      ).toEqual(["Seeding database.", "users=1", ""]);
+      const cancelled = "APPLICATION IN PRODUCTION.\nCommand cancelled.\n";
+      expect(run(["db:seed"], { APP_ENV: "production" })).toEqual({
+        code: 1,
+        out: cancelled,
+      });
+      expect(run(["migrate:fresh"], { APP_ENV: "production" })).toEqual({
+        code: 1,
+        out: cancelled,
+      });
+      expect(
+        run(["db:seed", "--force", "--class=UserSeeder"], {
+          APP_ENV: "production",
+        }).out,
+      ).toBe("Seeding database.\nusers=2\n");
+      expect(run(["migrate:status"], { APP_ENV: "production" }).code).toBe(0);
+      expect(run(["db:seed", "--step"]).code).toBe(2);
+      expect(run(["migrate:rollback", "--seed"]).code).toBe(2);
     } finally {
       rmSync(out, { force: true, recursive: true });
     }

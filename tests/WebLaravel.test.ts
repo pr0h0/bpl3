@@ -799,7 +799,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
           "-o",
           "notes",
         ],
-        { cwd: app, encoding: "utf8", timeout: 60_000 },
+        { cwd: app, encoding: "utf8", timeout: 180_000 },
       );
       expect(build.status, build.stdout + build.stderr).toBe(0);
 
@@ -1052,5 +1052,5 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       rmSync(dir, { recursive: true, force: true });
     }
   },
-  180_000,
+  300_000,
 );

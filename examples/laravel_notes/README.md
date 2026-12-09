@@ -34,9 +34,12 @@ cache tables used by `bpl-laravel/cache` (`./notes cache:clear` empties
 them), and the `jobs` and `failed_jobs` tables processed by
 `./notes queue:work`. Create jobs with `./notes make:job SendReminder`; the
 command also rewrites `app/jobs.bpl`, which registers every job with the
-worker. Use
-`migrate:status` to list them, `migrate:rollback` to revert the last batch,
-and `migrate:fresh` to drop every table and migrate again. Run
+worker. Use `migrate:status` to list them, `migrate:rollback` to revert
+the last batch, and `migrate:fresh` to drop every table and migrate again.
+`./notes db:seed` (or `migrate --seed`) runs `DatabaseSeeder` from
+`database/seeders/`, which adds a welcome note; `./notes make:seeder
+UserSeeder` adds a seeder and rewrites `database/seeders.bpl`. Schema and
+seed commands need `--force` when `APP_ENV` is `production`. Run
 `./notes --help` for the complete list.
 
 Generate application files with the `make:*` commands, then rebuild:

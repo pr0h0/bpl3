@@ -786,6 +786,43 @@ on a new `Migrator`. Keep the commands value alive while the console runs.
 The Notes starter registers its migrations in `database/migrations.bpl`,
 which `make:migration` regenerates.
 
+As in Laravel, `APP_ENV` defaults to `production`, where every command that
+changes the schema prints "APPLICATION IN PRODUCTION." and "Command
+cancelled." and exits with 1 unless given `--force`. `migrate:status` and
+`migrate:install` never ask.
+
+### Seeders
+
+`commands.seeders(define)` registers the application's seeders before
+`register`, adding `db:seed` and the `--seed` and `--seeder=Name` options of
+`migrate`, `migrate:refresh`, and `migrate:fresh`. `define` receives a
+`Seeders` registry; `seeders.add(name, run)` registers a
+`Lambda<void>(*Seeder)` under a class name:
+
+```bpl
+frame userSeeder(seeder: *Seeder) {
+    seeder.db.exec("INSERT INTO users (name) VALUES ('ada')");
+}
+
+frame databaseSeeder(seeder: *Seeder) {
+    seeder.call("UserSeeder");
+}
+
+frame defineSeeders(seeders: *Seeders) {
+    seeders.add("DatabaseSeeder", databaseSeeder);
+    seeders.add("UserSeeder", userSeeder);
+}
+```
+
+A `Seeder` carries the connection in `db`. `call(name)` runs another seeder
+between "Seeding: Name" and "Seeded: Name" lines, `callAll("A, B")` runs
+several, `callSilent(name)` prints nothing, and `callOnce(name)` skips a
+seeder that already ran during this seeding. `db:seed` prints "Seeding
+database." and runs `DatabaseSeeder`, or the class given as `db:seed Name` or
+`--class=Name`. An unknown class fails with "Target class [Name] does not
+exist." `db:seed` needs `--force` in production. The starter keeps its
+seeders in `database/seeders/`, registered by `database/seeders.bpl`.
+
 ## Views and Blade templates
 
 Import `Views` from `bpl-laravel/view`. `Views.new("resources/views")` loads
@@ -988,6 +1025,7 @@ starter layout under `basePath`:
 | `make:view posts.index`                              | `resources/views/posts/index.blade.html`                               |
 | `make:cache-table`                                   | a `create_cache_table` migration for the database cache store          |
 | `make:job SendWelcomeEmail`                          | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry    |
+| `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
 | `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
 
@@ -1009,6 +1047,9 @@ when an argument is invalid.
 A generated job holds a data struct, a `handle` frame and a `register`
 frame. `make:job` also rewrites `app/jobs.bpl`, whose `defineJobs(queue)`
 calls every job's `register`. The starter passes it to `QueueCommands`.
+`make:seeder` likewise writes a seeder with `run` and `register` frames and
+rewrites `database/seeders.bpl`, whose `defineSeeders(seeders)` the starter
+passes to `MigrationCommands.seeders`.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in
