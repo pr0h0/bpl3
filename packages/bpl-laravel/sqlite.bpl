@@ -1,9 +1,12 @@
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Array] from "std/array.bpl";
+import [DateTime] from "std/date.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp from "std/c.bpl";
+
+extern time(out: *long) ret long;
 
 export [SqlValue];
 export [SqlRow];
@@ -16,6 +19,35 @@ export [HasMany];
 export [HasOne];
 export [BelongsTo];
 export [BelongsToMany];
+export [ModelClock];
+
+global MODEL_TEST_NOW: long = 0;
+
+# The clock behind model timestamps, as Carbon's: setTestNow(seconds) fixes
+# it for tests and setTestNow(0) restores the system clock.
+struct ModelClock {
+    frame setTestNow(seconds: long) {
+        MODEL_TEST_NOW = seconds;
+    }
+
+    frame now() ret long {
+        if (MODEL_TEST_NOW != 0) {
+            return MODEL_TEST_NOW;
+        }
+        return time(nullptr);
+    }
+
+    # freshTimestampString(): "Y-m-d H:i:s" in UTC.
+    frame timestamp() ret String {
+        local now: DateTime = DateTime.fromTimestamp(ModelClock.now());
+        return now.formatPattern("%Y-%m-%d %H:%M:%S");
+    }
+}
+
+# Soft-delete scopes.
+global TRASHED_WITHOUT: int = 0;
+global TRASHED_WITH: int = 1;
+global TRASHED_ONLY: int = 2;
 
 enum SqlValue {
     Integer(long),
@@ -37,6 +69,25 @@ struct SqlRow {
     frame destroy(this: *SqlRow) {
         this.columns.destroy();
         this.values.destroy();
+    }
+
+    frame has(this: *SqlRow, column: string) ret bool {
+        loop (local i: int = 0; i < this.columns.len(); i = i + 1) {
+            if (strcmp(this.columns.get(i), column) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # A copy that borrows the same names and values.
+    frame copy(this: *SqlRow) ret SqlRow {
+        local out: SqlRow = SqlRow.new();
+        loop (local i: int = 0; i < this.columns.len(); i = i + 1) {
+            out.columns.push(this.columns.get(i));
+            out.values.push(this.values.get(i));
+        }
+        return out;
     }
 
     frame set(this: *SqlRow, column: string, value: SqlValue) ret *SqlRow {
@@ -436,9 +487,12 @@ struct ModelQuery<T> {
     writePrefix: String,
     joins: Array<JoinClause>,
     distinctRows: bool,
+    usesTimestamps: bool,
+    softDeleteColumn: string,
+    trashed: int,
 
     frame new(database: *SQLite, table: string, projection: string, decode: Func<T>(*Statement), release: Func<void>(*T)) ret ModelQuery<T> {
-        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr), joins: Array<JoinClause>.new(0), distinctRows: false };
+        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr), joins: Array<JoinClause>.new(0), distinctRows: false, usesTimestamps: false, softDeleteColumn: nullptr, trashed: TRASHED_WITHOUT };
     }
 
     frame destroy(this: *ModelQuery<T>) {
@@ -500,6 +554,46 @@ struct ModelQuery<T> {
     frame joinWith(this: *ModelQuery<T>, kind: string, table: string, build: Lambda<void>(*JoinClause)) ret *ModelQuery<T> {
         this.joins.push(JoinClause.new(kind, table));
         build(this.joins.getRef(this.joins.len() - 1));
+        return this;
+    }
+
+    # The model uses timestamps ($timestamps = true): insert() fills
+    # created_at and updated_at, and update(), increment() and delete() of
+    # a soft-deleting model set updated_at, unless the row sets them.
+    frame timestamps(this: *ModelQuery<T>) ret *ModelQuery<T> {
+        this.usesTimestamps = true;
+        return this;
+    }
+
+    # The model uses SoftDeletes with the deleted_at column: queries skip
+    # trashed rows, delete() sets deleted_at, and withTrashed(),
+    # onlyTrashed(), restore() and forceDelete() are available.
+    frame softDeletes(this: *ModelQuery<T>) ret *ModelQuery<T> {
+        this.softDeleteColumn = "deleted_at";
+        return this;
+    }
+
+    frame requireSoftDeletes(this: *ModelQuery<T>) {
+        if (this.softDeleteColumn == nullptr) {
+            throw "The model does not use soft deletes";
+        }
+    }
+
+    frame withTrashed(this: *ModelQuery<T>) ret *ModelQuery<T> {
+        this.requireSoftDeletes();
+        this.trashed = TRASHED_WITH;
+        return this;
+    }
+
+    frame onlyTrashed(this: *ModelQuery<T>) ret *ModelQuery<T> {
+        this.requireSoftDeletes();
+        this.trashed = TRASHED_ONLY;
+        return this;
+    }
+
+    frame withoutTrashed(this: *ModelQuery<T>) ret *ModelQuery<T> {
+        this.requireSoftDeletes();
+        this.trashed = TRASHED_WITHOUT;
         return this;
     }
 
@@ -767,7 +861,31 @@ struct ModelQuery<T> {
         throw "Unbalanced query filter group";
     }
 
+    # The filters, behind the soft-delete scope when it applies.
     frame appendWhere(this: *ModelQuery<T>, sql: *StringBuilder, prefix: string) {
+        if ((this.softDeleteColumn == nullptr) || (this.trashed == TRASHED_WITH)) {
+            this.appendFilters(sql, prefix);
+            return;
+        }
+        local filters: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &filters;
+        defer owner.destroy();
+        this.appendFilters(&filters, prefix);
+        sql.append(" WHERE ");
+        appendIdentifiers(sql, this.softDeleteColumn, false, prefix);
+        if (this.trashed == TRASHED_ONLY) {
+            sql.append(" IS NOT NULL");
+        } else {
+            sql.append(" IS NULL");
+        }
+        if (filters.len() > 7) {
+            sql.append(" AND (");
+            sql.append(cast<string>(cast<*u8>(filters.toString()) + cast<long>(7)));
+            sql.appendChar(')');
+        }
+    }
+
+    frame appendFilters(this: *ModelQuery<T>, sql: *StringBuilder, prefix: string) {
         local started: bool = false;
         local first: bool = true;
         local i: int = 0;
@@ -1264,12 +1382,24 @@ struct ModelQuery<T> {
         sql.append(" = ");
         appendIdentifiers(&sql, column, false, "");
         sql.append(" + ?");
+        local stamp: String = String.new(nullptr);
+        local stampOwner: *String = &stamp;
+        defer stampOwner.destroy();
+        local next: int = 2;
+        if (this.usesTimestamps) {
+            stamp = ModelClock.timestamp();
+            sql.append(", \"updated_at\" = ?");
+        }
         this.appendWhere(&sql, this.qualifier());
         local statement: Statement = this.database.prepare(sql.toString());
         local statementOwner: *Statement = &statement;
         defer statementOwner.close();
         statement.bindInt(1, amount);
-        this.bindWhere(&statement, 2);
+        if (this.usesTimestamps) {
+            statement.bindText(2, stamp.toString());
+            next = 3;
+        }
+        this.bindWhere(&statement, next);
         statement.step();
         return this.database.changes();
     }
@@ -1294,6 +1424,25 @@ struct ModelQuery<T> {
         if (row == nullptr) {
             throw "Insert requires a row";
         }
+        if (this.usesTimestamps) {
+            local stamp: String = ModelClock.timestamp();
+            local stampOwner: *String = &stamp;
+            defer stampOwner.destroy();
+            local stamped: SqlRow = row.copy();
+            local stampedOwner: *SqlRow = &stamped;
+            defer stampedOwner.destroy();
+            if (!stamped.has("updated_at")) {
+                stamped.set("updated_at", SqlValue.Text(stamp.toString()));
+            }
+            if (!stamped.has("created_at")) {
+                stamped.set("created_at", SqlValue.Text(stamp.toString()));
+            }
+            return this.insertRow(&stamped);
+        }
+        return this.insertRow(row);
+    }
+
+    frame insertRow(this: *ModelQuery<T>, row: *SqlRow) ret long {
         local sql: StringBuilder = StringBuilder.new(96);
         local owner: *StringBuilder = &sql;
         defer owner.destroy();
@@ -1337,6 +1486,20 @@ struct ModelQuery<T> {
         if ((row == nullptr) || (row.columns.len() == 0)) {
             throw "Update requires at least one column";
         }
+        if (this.usesTimestamps && !row.has("updated_at")) {
+            local stamp: String = ModelClock.timestamp();
+            local stampOwner: *String = &stamp;
+            defer stampOwner.destroy();
+            local stamped: SqlRow = row.copy();
+            local stampedOwner: *SqlRow = &stamped;
+            defer stampedOwner.destroy();
+            stamped.set("updated_at", SqlValue.Text(stamp.toString()));
+            return this.updateRow(&stamped);
+        }
+        return this.updateRow(row);
+    }
+
+    frame updateRow(this: *ModelQuery<T>, row: *SqlRow) ret int {
         this.rejectWriteModifiers();
         local sql: StringBuilder = StringBuilder.new(96);
         local owner: *StringBuilder = &sql;
@@ -1366,6 +1529,73 @@ struct ModelQuery<T> {
     # Deletes the matching rows and returns how many were removed. Without
     # filters it deletes every row, like Laravel's query builder.
     frame delete(this: *ModelQuery<T>) ret int {
+        if (this.softDeleteColumn != nullptr) {
+            local stamp: String = ModelClock.timestamp();
+            local stampOwner: *String = &stamp;
+            defer stampOwner.destroy();
+            local row: SqlRow = SqlRow.new();
+            local rowOwner: *SqlRow = &row;
+            defer rowOwner.destroy();
+            row.set(this.softDeleteColumn, SqlValue.Text(stamp.toString()));
+            if (this.usesTimestamps) {
+                row.set("updated_at", SqlValue.Text(stamp.toString()));
+            }
+            return this.updateRow(&row);
+        }
+        return this.forceDeleteRows();
+    }
+
+    # Restores the matching trashed rows (deleted_at = NULL) and returns
+    # how many changed.
+    frame restore(this: *ModelQuery<T>) ret int {
+        this.requireSoftDeletes();
+        local previous: int = this.trashed;
+        this.trashed = TRASHED_WITH;
+        local row: SqlRow = SqlRow.new();
+        local rowOwner: *SqlRow = &row;
+        defer rowOwner.destroy();
+        row.set(this.softDeleteColumn, SqlValue.Null);
+        local changed: int = 0;
+        try {
+            changed = this.update(&row);
+        } catch (message: string) {
+            this.trashed = previous;
+            throw message;
+        }
+        this.trashed = previous;
+        return changed;
+    }
+
+    # Deletes the matching rows for good, trashed or not.
+    frame forceDelete(this: *ModelQuery<T>) ret int {
+        local previous: int = this.trashed;
+        if (this.softDeleteColumn != nullptr) {
+            this.trashed = TRASHED_WITH;
+        }
+        local removed: int = 0;
+        try {
+            removed = this.forceDeleteRows();
+        } catch (message: string) {
+            this.trashed = previous;
+            throw message;
+        }
+        this.trashed = previous;
+        return removed;
+    }
+
+    # Sets updated_at on the matching rows (touch()).
+    frame touch(this: *ModelQuery<T>) ret int {
+        local stamp: String = ModelClock.timestamp();
+        local stampOwner: *String = &stamp;
+        defer stampOwner.destroy();
+        local row: SqlRow = SqlRow.new();
+        local rowOwner: *SqlRow = &row;
+        defer rowOwner.destroy();
+        row.set("updated_at", SqlValue.Text(stamp.toString()));
+        return this.updateRow(&row);
+    }
+
+    frame forceDeleteRows(this: *ModelQuery<T>) ret int {
         this.rejectWriteModifiers();
         local sql: StringBuilder = StringBuilder.new(96);
         local owner: *StringBuilder = &sql;

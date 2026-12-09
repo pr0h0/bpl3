@@ -501,6 +501,36 @@ as in Laravel. `increment(column, amount)` and `decrement` adjust a numeric
 column. Updates and deletes reject order, limit, and offset. Destroy
 every query, row, collection, and page you create.
 
+### Timestamps and soft deletes
+
+`timestamps()` marks a model that uses Eloquent timestamps: `insert` fills
+`created_at` and `updated_at`, and `update`, `increment` and soft
+`delete` set `updated_at`, unless the row already sets them. `touch()`
+sets `updated_at` on the matching rows. Timestamps are `Y-m-d H:i:s` in
+UTC; `ModelClock.setTestNow(seconds)` fixes the clock in tests, as
+`Carbon::setTestNow` does.
+
+`softDeletes()` marks a model that uses `SoftDeletes` with a `deleted_at`
+column (`Blueprint.softDeletes()`):
+
+- every read, update and delete skips trashed rows, with the scope
+  `deleted_at IS NULL` wrapped around the query's own filters;
+- `delete()` sets `deleted_at` instead of removing rows;
+- `withTrashed()` includes trashed rows and `onlyTrashed()` reads only
+  them;
+- `restore()` clears `deleted_at` on the matching rows and
+  `forceDelete()` removes them, trashed or not.
+
+Set both in the repository frame that builds the model's queries:
+
+```bpl
+frame query(this: *Posts) ret ModelQuery<Post> {
+    local query: ModelQuery<Post> = ModelQuery<Post>.new(this.database, "posts", "id,title", decodePost, releasePost);
+    query.timestamps().softDeletes();
+    return query;
+}
+```
+
 ### Relationships
 
 Relationships are typed values built from a query factory, usually a bound

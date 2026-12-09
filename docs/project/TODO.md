@@ -225,7 +225,9 @@ describes shipped APIs.
       support relation queries, creation, `has`/`doesntHave` filters,
       pivot attach/detach/sync, and eager loading in one query. Other
       database drivers, column changes requiring table rebuilds,
-      model events and casts remain open.
+      model events and casts remain open. Model queries can use Eloquent
+      timestamps and SoftDeletes (withTrashed, onlyTrashed, restore,
+      forceDelete, touch) with a test clock.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.
       `make:migration`, `make:model` (`-m`), `make:controller`
