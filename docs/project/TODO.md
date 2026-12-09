@@ -312,8 +312,10 @@ describes shipped APIs.
       followed redirects) and offer TestResponse's status, redirect,
       header, content, JSON, validation-error, cookie and download
       assertions with Laravel's messages, and sessions across requests
-      (withSession, actingAs, session and authentication assertions);
-      view assertions and AssertableJson remain open. The translator reads
+      (withSession, actingAs, session and authentication assertions)
+      and the rendered view (assertViewIs/assertViewHas/
+      assertViewMissing through a ViewRecorder); AssertableJson remains
+      open. The translator reads
       Laravel-style JSON locale and group files with fallback locales,
       :placeholder replacements, `trans_choice` conditions and plural
       rules, and Blade's `__`, `trans`, `trans_choice`, `@lang` and

@@ -11,6 +11,7 @@ import [Json], [JsonValue] from "bpl-json";
 import [ClientResponse], [HttpData] from "./http.bpl";
 import [Encrypter] from "./encryption.bpl";
 import [TestSessions] from "./src/test_sessions.bpl";
+import [ViewRecorder], [RenderedView] from "./src/view_recorder.bpl";
 import [Entropy] from "std/entropy.bpl";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
@@ -24,6 +25,7 @@ extern strstr(haystack: string, needle: string) ret string;
 
 export [TestClient];
 export [TestResponse];
+export [ViewRecorder];
 
 global TEST_ROOT: string = "http://localhost";
 
@@ -97,11 +99,12 @@ struct TestClient {
     hasSessions: bool,
     sessionToken: String,
     failure: String,
+    views: *ViewRecorder,
 
     frame new(app: *Application) ret TestClient {
         local none: TestSessions;
         none.cookie = nullptr;
-        return TestClient { app: app, headers: Array<TestPair>.new(2), cookies: Array<TestPair>.new(0), plainCookies: Array<TestPair>.new(0), encrypter: nullptr, follow: false, sessions: none, hasSessions: false, sessionToken: String.new(nullptr), failure: String.new(nullptr) };
+        return TestClient { app: app, headers: Array<TestPair>.new(2), cookies: Array<TestPair>.new(0), plainCookies: Array<TestPair>.new(0), encrypter: nullptr, follow: false, sessions: none, hasSessions: false, sessionToken: String.new(nullptr), failure: String.new(nullptr), views: nullptr };
     }
 
     frame destroy(this: *TestClient) {
@@ -143,6 +146,14 @@ struct TestClient {
         this.ensureSession();
         local seed: Lambda<void>(string, string, string) = this.sessions.seed;
         seed(this.sessionToken.data, key, value);
+        return this;
+    }
+
+    # The recorder the application's Views record into
+    # (views.recordInto(&recorder)): responses then know the view they
+    # rendered, for assertViewIs and assertViewHas. Borrowed.
+    frame withViewRecorder(this: *TestClient, recorder: *ViewRecorder) ret *TestClient {
+        this.views = recorder;
         return this;
     }
 
@@ -427,6 +438,10 @@ struct TestClient {
         defer reqOwner.destroy();
         local res: Response = Response.new(-1);
         res.capture = &captured;
+        local viewsBefore: int = 0;
+        if (this.views != nullptr) {
+            viewsBefore = this.views.count();
+        }
         local resOwner: *Response = &res;
         defer resOwner.destroy();
         res.head_only = req.method == HttpMethod.HEAD;
@@ -463,6 +478,12 @@ struct TestClient {
             throw message.data;
         }
         local response: TestResponse = TestResponse.wrap(parsed, this.encrypter);
+        if ((this.views != nullptr) && (this.views.count() > viewsBefore)) {
+            # The last view rendered for the request is the response's.
+            local view: *RenderedView = this.views.at(this.views.count() - 1);
+            response.viewName = String.new(view.name.data);
+            response.viewData = Json.parse(view.data.data);
+        }
         if (this.hasSessions) {
             local issued: Option<String> = response.cookieValue(this.sessions.cookie, true);
             if (issued.isSome()) {
@@ -732,17 +753,107 @@ struct TestResponse {
     sessions: TestSessions,
     hasSessions: bool,
     sessionToken: String,
+    # The view behind the response, when the client has a view recorder.
+    viewName: String,
+    viewData: *JsonValue,
 
     frame wrap(inner: *HttpResponse, encrypter: *Encrypter) ret TestResponse {
         local none: TestSessions;
         none.cookie = nullptr;
-        return TestResponse { response: ClientResponse.wrap(inner), encrypter: encrypter, failure: String.new(nullptr), sessions: none, hasSessions: false, sessionToken: String.new(nullptr) };
+        return TestResponse { response: ClientResponse.wrap(inner), encrypter: encrypter, failure: String.new(nullptr), sessions: none, hasSessions: false, sessionToken: String.new(nullptr), viewName: String.new(nullptr), viewData: nullptr };
     }
 
     frame destroy(this: *TestResponse) {
         this.response.destroy();
         this.failure.destroy();
         this.sessionToken.destroy();
+        this.viewName.destroy();
+        if (this.viewData != nullptr) {
+            this.viewData.destroy();
+            this.viewData = nullptr;
+        }
+    }
+
+    frame requireView(this: *TestResponse) {
+        if (this.viewName.data == nullptr) {
+            local message: StringBuilder = StringBuilder.new(32);
+            message.append("The response is not a view.");
+            this.fail(&message);
+        }
+    }
+
+    # The view's data at a dotted key (null when absent); the response
+    # owns it.
+    frame viewValue(this: *TestResponse, key: string) ret *JsonValue {
+        this.requireView();
+        if (this.viewData == nullptr) {
+            return nullptr;
+        }
+        return this.viewData.path(key);
+    }
+
+    # assertViewIs($value): the response rendered this view.
+    frame assertViewIs(this: *TestResponse, name: string) ret *TestResponse {
+        this.requireView();
+        if (strcmp(this.viewName.data, name) != 0) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed asserting that two strings are equal.\nExpected: '");
+            message.append(name);
+            message.append("'\nActual: '");
+            message.append(this.viewName.data);
+            message.append("'");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # assertViewHas($key, $value = null): the view's data has the dotted
+    # key and, when `json` is given, that value (loosely, as assertEquals).
+    frame assertViewHas(this: *TestResponse, key: string, json: string) ret *TestResponse {
+        local actual: *JsonValue = this.viewValue(key);
+        if (actual == nullptr) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Failed asserting that an array has the key '");
+            message.append(key);
+            message.append("'.");
+            this.fail(&message);
+        }
+        if (json == nullptr) {
+            return this;
+        }
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local equal: bool = expected.equals(actual) || (jsonSubset(expected, actual) && jsonSubset(actual, expected));
+        if (!equal) {
+            local message: StringBuilder = StringBuilder.new(96);
+            if (expected.isString() && actual.isString()) {
+                message.append("Failed asserting that two strings are equal.\nExpected: '");
+                message.append(expected.asString(nullptr));
+                message.append("'\nActual: '");
+                message.append(actual.asString(nullptr));
+                message.append("'");
+            } else {
+                message.append("Failed asserting that ");
+                TestResponse.appendExported(&message, actual);
+                message.append(" matches expected ");
+                TestResponse.appendExported(&message, expected);
+                message.append(".");
+            }
+            expected.destroy();
+            this.fail(&message);
+        }
+        expected.destroy();
+        return this;
+    }
+
+    frame assertViewMissing(this: *TestResponse, key: string) ret *TestResponse {
+        if (this.viewValue(key) != nullptr) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Failed asserting that an array does not have the key '");
+            message.append(key);
+            message.append("'.");
+            this.fail(&message);
+        }
+        return this;
     }
 
     # Throws `message`, which this response keeps.
@@ -1573,13 +1684,20 @@ struct TestResponse {
             return nullptr;
         }
         local text: String = found.unwrap();
-        local errors: *JsonValue = Json.parse(text.data);
+        local parsed: *JsonValue = Json.parse(text.data);
         text.destroy();
-        if ((errors != nullptr) && !errors.isObject()) {
-            errors.destroy();
+        if (parsed == nullptr) {
             return nullptr;
         }
-        return errors;
+        # ValidationRedirect flashes the 422 body, {"errors":{field: message}}.
+        local errors: *JsonValue = parsed.get("errors");
+        if ((errors == nullptr) || !errors.isObject()) {
+            parsed.destroy();
+            return nullptr;
+        }
+        local copy: *JsonValue = errors.clone();
+        parsed.destroy();
+        return copy;
     }
 
     # assertSessionHasErrors($key): a validation error for `key`.

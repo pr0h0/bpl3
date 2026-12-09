@@ -1,6 +1,7 @@
 import [Request], [Response], [Routes], [RouteInfo] from "./index.bpl";
 import session, csrfToken, oldInput from "./session.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
+import [ViewRecorder] from "./src/view_recorder.bpl";
 import [TypeInfo], [FieldInfo], {TYPE_KIND_PRIMITIVE}, {TYPE_KIND_STRUCT}, {TYPE_KIND_ARRAY}, {TYPE_KIND_POINTER}, {TYPE_KIND_ENUM} from "std/reflection.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
@@ -3886,12 +3887,20 @@ struct Views {
     guards: Array<ViewGuard>,
     abilities: Array<ViewAbility>,
     translator: *Translator,
+    recorder: *ViewRecorder,
 
     frame new(root: string) ret Views {
         if ((root == nullptr) || (root[0] == 0)) {
             throw "Missing views directory";
         }
-        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr };
+        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr };
+    }
+
+    # Records each view rendered for a request (respond, renderFor) with
+    # its data, for bpl-laravel/testing's view assertions. Borrowed; null
+    # stops recording.
+    frame recordInto(this: *Views, recorder: *ViewRecorder) {
+        this.recorder = recorder;
     }
 
     # The translator behind __(), trans(), trans_choice(), @lang and
@@ -4169,6 +4178,19 @@ struct Views {
         local outOwner: *StringBuilder = &out;
         defer outOwner.destroy();
         context.renderTemplate(template, &out);
+        if ((this.recorder != nullptr) && (request != nullptr)) {
+            local snapshot: StringBuilder = StringBuilder.new(256);
+            local snapshotOwner: *StringBuilder = &snapshot;
+            defer snapshotOwner.destroy();
+            try {
+                context.encodeJson(loadValue(data, info), &snapshot, 0);
+            } catch {
+                # Data @json cannot encode is recorded as no data.
+                snapshot.clear();
+                snapshot.append("{}");
+            }
+            this.recorder.record(name, snapshot.toString());
+        }
         return String.new(out.toString());
     }
 

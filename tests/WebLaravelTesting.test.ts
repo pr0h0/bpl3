@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildNative } from "./helpers/webPackages";
@@ -349,7 +349,10 @@ import [HttpData] from "bpl-laravel/http";
 import [Encrypter], [EncryptCookies] from "bpl-laravel/encryption";
 import [SessionStore], [Session], session from "bpl-laravel/session";
 import [UserProvider], [SessionGuard] from "bpl-laravel/auth";
+import [Views] from "bpl-laravel/view";
+import [ViewRecorder] from "bpl-laravel/testing";
 import [SQLite] from "bpl-sqlite";
+import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -385,6 +388,27 @@ frame authenticate(credentials: *Credentials) ret Option<User> {
 }
 
 global GUARD: *SessionGuard<User, Credentials> = nullptr;
+global VIEWS: *Views = nullptr;
+
+struct Author {
+    name: string,
+    posts: int,
+}
+
+struct ShowPage {
+    title: string,
+    author: Author,
+    tags: Array<string>,
+}
+
+frame show(req: *Request, res: *Response) {
+    local tags: Array<string> = Array<string>.new(2);
+    tags.push("bpl");
+    tags.push("laravel");
+    local page: ShowPage = ShowPage { title: "Hello <World>", author: Author { name: "Ada", posts: 3 }, tags: tags };
+    VIEWS.respond<ShowPage>(req, res, "posts.show", &page);
+    tags.destroy();
+}
 
 frame dashboard(req: *Request, res: *Response) {
     local found: Option<String> = GUARD.id(req);
@@ -415,7 +439,7 @@ frame counter(req: *Request, res: *Response) {
 frame profile(req: *Request, res: *Response) {
     local data: *Session = session(req);
     if ((req.body == nullptr) || (strstr(req.body, "name=") == nullptr)) {
-        data.flash("errors", "{\"name\":[\"The name field is required.\"]}");
+        data.flash("errors", "{\"errors\":{\"name\":\"The name field is required.\"}}");
         data.flash("_old_input.email", "ada@example.com");
         res.redirect("/profile");
         return;
@@ -443,7 +467,10 @@ frame report(label: string, message: string) {
     }
 }
 
-frame main() ret int {
+frame main(argc: int, argv: *string) ret int {
+    if (argc != 2) {
+        return 2;
+    }
     local db: SQLite = SQLite.open(":memory:");
     SessionStore.install(&db);
     local store: SessionStore = SessionStore.new(&db, "laravel_session", 3600, false);
@@ -457,14 +484,49 @@ frame main() ret int {
     routes.appendMiddleware(cookies.handle);
     routes.appendMiddleware(store.handle);
     routes.get("/counter", "counter", counter);
+    routes.get("/posts/1", "posts.show", show);
     routes.post("/profile", "profile", profile);
     routes.post("/login", "login", login);
     routes.post("/logout", "logout", logout);
     routes.appendMiddleware(guard.requireAuth);
     routes.get("/dashboard", "dashboard", dashboard);
 
+    local views: Views = Views.new(argv[1]);
+    VIEWS = &views;
+    local recorder: ViewRecorder = ViewRecorder.new();
+    views.recordInto(&recorder);
     local client: TestClient = TestClient.new(&app);
-    client.withEncrypter(&encrypter).withSessionStore(store.forTesting());
+    client.withEncrypter(&encrypter).withSessionStore(store.forTesting()).withViewRecorder(&recorder);
+
+    local post: TestResponse = client.get("/posts/1");
+    post.assertOk().assertSee("Hello <World>").assertViewIs("posts.show").assertViewHas("title", "\"Hello <World>\"").assertViewHas("author.posts", "3").assertViewHas("author", "{\"posts\":3,\"name\":\"Ada\"}").assertViewHas("tags.1", nullptr).assertViewMissing("body");
+    report("view", nullptr);
+    try {
+        post.assertViewIs("posts.index");
+    } catch (e: string) {
+        report("view is", e);
+    }
+    try {
+        post.assertViewHas("author.name", "\"Bob\"");
+    } catch (e: string) {
+        report("view value", e);
+    }
+    try {
+        post.assertViewHas("author.posts", "4");
+    } catch (e: string) {
+        report("view number", e);
+    }
+    try {
+        post.assertViewHas("body", nullptr);
+    } catch (e: string) {
+        report("view key", e);
+    }
+    try {
+        post.assertViewMissing("title");
+    } catch (e: string) {
+        report("view missing", e);
+    }
+    post.destroy();
 
     local guest: TestResponse = client.get("/dashboard");
     guest.assertRedirect("/login").assertSessionHas("url.intended", "/dashboard");
@@ -478,6 +540,11 @@ frame main() ret int {
 
     local first: TestResponse = client.get("/counter");
     first.assertContent("1");
+    try {
+        first.assertViewIs("posts.show");
+    } catch (e: string) {
+        report("not a view", e);
+    }
     first.destroy();
     local second: TestResponse = client.get("/counter");
     second.assertContent("2").assertSessionHas("count", "2").assertSessionHas("count", nullptr).assertSessionMissing("nope");
@@ -578,6 +645,8 @@ frame main() ret int {
     plain.destroy();
 
     client.destroy();
+    recorder.destroy();
+    views.destroy();
     app.destroy();
     guard.destroy();
     cookies.destroy();
@@ -596,14 +665,26 @@ test.skipIf(skip || !sqlitePath.includes("/"))(
         "--clang-flag=-l:libsqlite3.so.0",
         "--clang-flag=-fsanitize=address",
       ]);
-      const run = spawnSync(exe, [], {
+      mkdirSync(join(dir, "views", "posts"), { recursive: true });
+      writeFileSync(
+        join(dir, "views", "posts", "show.blade.html"),
+        "<h1>{{ $title }}</h1><p>{{ $author->name }}</p>\n",
+      );
+      const run = spawnSync(exe, [join(dir, "views")], {
         encoding: "utf8",
         env: { ...process.env, ASAN_OPTIONS: "detect_leaks=1" },
       });
       expect(run.status, run.stdout + run.stderr).toBe(0);
       expect(run.stdout).toBe(
         [
+          "view: pass",
+          "view is: Failed asserting that two strings are equal.\nExpected: 'posts.index'\nActual: 'posts.show'",
+          "view value: Failed asserting that two strings are equal.\nExpected: 'Bob'\nActual: 'Ada'",
+          "view number: Failed asserting that 3 matches expected 4.",
+          "view key: Failed asserting that an array has the key 'body'.",
+          "view missing: Failed asserting that an array does not have the key 'title'.",
           "authenticated: The user is not authenticated",
+          "not a view: The response is not a view.",
           "session: pass",
           "has value: Failed asserting that two strings are equal.\nExpected: '3'\nActual: '2'",
           "has key: Session is missing expected key [nope].",
@@ -611,7 +692,7 @@ test.skipIf(skip || !sqlitePath.includes("/"))(
           "client session: 42",
           "errors: pass",
           "has errors: Session missing error: email",
-          'no errors: Session has unexpected errors: \n\n{"name":["The name field is required."]}',
+          'no errors: Session has unexpected errors: \n\n{"name":"The name field is required."}',
           "doesnt have: Session has unexpected error: name",
           "input: Session is missing expected key [phone].",
           "as: The currently authenticated user is not who was expected",

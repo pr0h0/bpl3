@@ -1973,8 +1973,28 @@ Responses then also have `assertSessionHas(key, value)`,
 the session after the request, flash data included. `assertInvalid` and
 `assertValid` read the session's errors for responses that are not JSON.
 
-View assertions and `assertJson` with closures (AssertableJson) are not
-available yet.
+### View assertions
+
+Views record what they render for a request once they have a recorder.
+Give the same recorder to the client, and each response knows its view:
+
+```bpl
+local recorder: ViewRecorder = ViewRecorder.new();
+views.recordInto(&recorder);
+client.withViewRecorder(&recorder);
+local page: TestResponse = client.get("/posts/1");
+page.assertViewIs("posts.show").assertViewHas("author.name", "\"Ada\"").assertViewMissing("draft");
+page.destroy();
+```
+
+`assertViewHas(key, json)` reads a dotted key from the view's data, which
+is encoded the way `@json` encodes it, and compares it with `json` loosely,
+as `assertEquals` does. A null `json` only requires the key.
+`assertViewMissing` requires the key to be absent. A response that
+rendered no view fails these assertions with "The response is not a
+view." Import `ViewRecorder` from `bpl-laravel/testing`.
+
+`assertJson` with closures (AssertableJson) is not available yet.
 
 ## Localization
 
