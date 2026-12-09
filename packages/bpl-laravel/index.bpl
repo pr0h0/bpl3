@@ -34,3 +34,6 @@ export allowAnyone;
 
 import [Form] from "bpl-web-middleware";
 export [Form];
+
+import [Environment] from "./src/environment.bpl";
+export [Environment];

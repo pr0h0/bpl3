@@ -162,6 +162,10 @@ describes shipped APIs.
 
 - [ ] Bootstrap and container resolution, service lifetimes, facades, contracts,
       provider discovery, and configuration.
+      Environment bootstrap loads `.env` or `.env.<APP_ENV>` without
+      overriding real variables and exposes `APP_ENV` and `APP_DEBUG`.
+      Variable interpolation, configuration caching, and a key generator
+      remain open.
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,

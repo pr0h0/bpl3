@@ -28,3 +28,27 @@ export function native(source: string, flags: string[] = []) {
     rmSync(outDir, { force: true, recursive: true });
   }
 }
+
+// Builds a program from source kept in the repository (so workspace packages
+// resolve) into `outDir` and returns the executable path.
+export function buildNative(
+  source: string,
+  outDir: string,
+  flags: string[] = [],
+): string {
+  const dir = makeRepoTempDir("web-package-build-");
+  try {
+    const file = join(dir, "main.bpl");
+    writeFileSync(file, source);
+    const exe = join(outDir, "main");
+    const build = spawnSync(
+      "bun",
+      [resolve("index.ts"), "build", file, "-o", exe, ...flags],
+      { encoding: "utf8", timeout: 90_000 },
+    );
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    return exe;
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+}

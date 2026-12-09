@@ -40,11 +40,14 @@ function create(destination: string): void {
       "main.bpl",
       "README.md",
       ".gitignore",
+      ".env.example",
     ]) {
       cpSync(join(starter, entry), join(destination, entry), {
         recursive: true,
       });
     }
+    // Like `laravel new`, start the application from the example settings.
+    cpSync(join(starter, ".env.example"), join(destination, ".env"));
     const manifest = JSON.parse(
       readFileSync(join(starter, "bpl.json"), "utf8"),
     );

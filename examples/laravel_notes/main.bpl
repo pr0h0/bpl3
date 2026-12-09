@@ -1,9 +1,17 @@
-import [Console] from "bpl-laravel";
+import [Console], [Environment] from "bpl-laravel";
 import [MigrationCommands] from "bpl-laravel/database";
 import registerCommands, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
+import printf from "std/c.bpl";
 
 frame main(argc: int, argv: *string) ret int {
+    # Load .env (or .env.<APP_ENV>) before any configuration is read.
+    try {
+        Environment.load(".");
+    } catch (message: string) {
+        printf("%s\n", message);
+        return 1;
+    }
     local console: Console = Console.new("notes");
     local owner: *Console = &console;
     defer owner.destroy();

@@ -49,6 +49,7 @@ examples/**
 !examples/college_web/.gitignore
 !examples/laravel_notes/README.md
 !examples/laravel_notes/.gitignore
+!examples/laravel_notes/.env.example
 !examples/laravel_notes/resources/**
 !examples/.bplignore
 !examples/college_web/public/**

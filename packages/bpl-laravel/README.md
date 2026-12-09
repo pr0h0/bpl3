@@ -24,6 +24,24 @@ install only the framework with
 `bpl install /absolute/path/to/packages/bpl-laravel/bpl-laravel-0.1.0.tgz`.
 Keep the checkout's sibling package archives available for transitive installs.
 
+## Environment
+
+Call `Environment.load(".")` at the start of `main`, before reading any
+configuration. When `APP_ENV` is set and `.env.<APP_ENV>` exists, that file
+is loaded; otherwise `.env` is. A missing file is skipped. Variables already
+in the process environment take precedence, so deployment settings override
+the file. Malformed lines throw. The file format is that of
+`Env.loadFile` from `std/env.bpl`: `KEY=value`, optional `export`, `#`
+comments, and single- or double-quoted values. Variable interpolation is
+not supported.
+
+`Environment.name()` returns `APP_ENV`, defaulting to `production`.
+`matches(name)`, `isLocal()`, and `isProduction()` compare it, and
+`debug()` reads `APP_DEBUG` as a boolean. Read individual settings with
+`Env.getOr` in typed configuration structs, as the Notes starter does in
+`config/app.bpl`. The scaffolder copies the starter's `.env.example` to
+`.env`.
+
 ## Application and routing
 
 ```bpl

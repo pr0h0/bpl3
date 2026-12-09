@@ -3,8 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { makeRepoTempDir } from "./helpers/repoTempDir";
+import { dirname, join } from "node:path";
+import { buildNative } from "./helpers/webPackages";
 
 const sqlitePath =
   spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
@@ -18,32 +18,6 @@ function writeViews(root: string, views: Record<string, string>) {
     const file = join(root, ...name.split(".")) + ".blade.html";
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, source);
-  }
-}
-
-// Builds the program in the repository so workspace packages resolve.
-function build(source: string, outDir: string): string {
-  const dir = makeRepoTempDir("laravel-view-test-");
-  try {
-    const file = join(dir, "main.bpl");
-    writeFileSync(file, source);
-    const exe = join(outDir, "main");
-    const result = spawnSync(
-      "bun",
-      [
-        resolve("index.ts"),
-        "build",
-        file,
-        "-o",
-        exe,
-        "--clang-flag=-l:libsqlite3.so.0",
-      ],
-      { encoding: "utf8", timeout: 90_000 },
-    );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
-    return exe;
-  } finally {
-    rmSync(dir, { force: true, recursive: true });
   }
 }
 
@@ -118,7 +92,7 @@ test.skipIf(skip)(
         "errors.include": `@include('layouts.child')`,
         "layouts.child": `@extends('layouts.app')`,
       });
-      const exe = build(
+      const exe = buildNative(
         String.raw`
 import [Views] from "bpl-laravel/view";
 import [Array] from "std/array.bpl";
@@ -220,6 +194,7 @@ frame main(argc: int, argv: *string) ret int {
 }
 `,
         out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
       );
       const run = spawnSync(exe, [views], {
         encoding: "utf8",
@@ -309,7 +284,7 @@ test.skipIf(skip)(
 </form>
 `,
       });
-      const exe = build(
+      const exe = buildNative(
         String.raw`
 import [Application], [RouteGroup], [Request], [Response], [Form], [FormRequest], allowAnyone from "bpl-laravel";
 import [SessionStore], verifyCsrf, [ValidationRedirect] from "bpl-laravel/session";
@@ -386,6 +361,7 @@ frame main(argc: int, argv: *string) ret int {
 }
 `,
         out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
       );
       const probe = createServer();
       await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));

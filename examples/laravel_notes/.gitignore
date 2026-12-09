@@ -3,3 +3,4 @@
 /notes.sqlite
 /notes.sqlite-*
 /bpl_modules/
+/.env

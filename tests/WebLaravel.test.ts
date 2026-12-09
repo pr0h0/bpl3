@@ -785,6 +785,8 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         { encoding: "utf8", timeout: 90_000 },
       );
       expect(create.status, create.stdout + create.stderr).toBe(0);
+      expect(existsSync(join(app, ".env"))).toBe(true);
+      expect(existsSync(join(app, ".env.example"))).toBe(true);
       const build = spawnSync(
         "bun",
         [
