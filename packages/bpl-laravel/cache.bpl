@@ -1,0 +1,611 @@
+# Laravel's cache repository over the database and array stores. Both use
+# Laravel's `cache` and `cache_locks` tables: the database store in the
+# application's SQLite database, the array store in a private in-memory one,
+# which gives the same per-process lifetime as Laravel's ArrayStore. Values
+# are stored PHP-serialized (s:N:"..."; and i:N; for counters) like
+# Illuminate\Cache\DatabaseStore, so a PHP application sharing the table
+# reads them.
+
+import [SQLite], [Statement] from "bpl-sqlite";
+import [Console] from "./src/console.bpl";
+import [Entropy] from "std/entropy.bpl";
+import [Env] from "std/env.bpl";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import free, malloc, printf, strlen, strncmp from "std/c.bpl";
+
+extern time(out: *long) ret long;
+extern usleep(microseconds: uint) ret int;
+
+export [Cache];
+export [CacheLock];
+export [CacheCommands];
+
+# DatabaseStore::forever stores items for ten years.
+global FOREVER_SECONDS: long = 315360000;
+# DatabaseLock's default timeout for a lock without one: one day.
+global LOCK_DEFAULT_SECONDS: long = 86400;
+
+frame systemClock() ret long {
+    return time(nullptr);
+}
+
+frame serializeString(value: string, out: *StringBuilder) {
+    out.clear();
+    out.append("s:");
+    out.appendLong(strlen(value));
+    out.append(":\"");
+    out.append(value);
+    out.append("\";");
+}
+
+frame serializeInteger(value: long, out: *StringBuilder) {
+    out.clear();
+    out.append("i:");
+    out.appendLong(value);
+    out.appendChar(';');
+}
+
+frame isDigit(ch: char) ret bool {
+    return (ch >= '0') && (ch <= '9');
+}
+
+# The string a stored value represents: s:N:"..."; gives its text, i:N; and
+# d:N; their digits, b:1;/b:0; "1" and "". Anything else (another PHP type)
+# is returned as stored.
+frame unserialize(stored: string) ret String {
+    local length: long = strlen(stored);
+    if ((length >= 4) && ((stored[0] == 'i') || (stored[0] == 'd') || (stored[0] == 'b')) && (stored[1] == ':') && (stored[length - cast<long>(1)] == ';')) {
+        if (stored[0] == 'b') {
+            if (stored[2] == '1') {
+                return String.new("1");
+            }
+            return String.new("");
+        }
+        local whole: String = String.new(stored);
+        local digits: String = whole.substring(2, cast<int>(length) - 3);
+        whole.destroy();
+        return digits;
+    }
+    if ((length >= 7) && (strncmp(stored, "s:", 2) == 0)) {
+        local i: int = 2;
+        local size: long = 0;
+        loop (isDigit(stored[i]) && (i < 12)) {
+            size = (size * cast<long>(10)) + cast<long>(cast<int>(stored[i]) - 48);
+            i = i + 1;
+        }
+        local start: int = i + 2;
+        if ((i > 2) && (stored[i] == ':') && (stored[i + 1] == '"') && (length == (cast<long>(start) + size + cast<long>(2))) && (stored[start + cast<int>(size)] == '"')) {
+            local text: String = String.new(stored);
+            local value: String = text.substring(start, cast<int>(size));
+            text.destroy();
+            return value;
+        }
+    }
+    return String.new(stored);
+}
+
+# An integer from a stored value, as PHP's (int) cast reads its leading
+# digits; non-numeric values count as 0.
+frame storedInteger(stored: string) ret long {
+    local value: String = unserialize(stored);
+    defer value.destroy();
+    local text: string = value.toString();
+    local i: int = 0;
+    loop ((text[i] == ' ') || (text[i] == '\t') || (text[i] == '\n')) {
+        i = i + 1;
+    }
+    local negative: bool = false;
+    if ((text[i] == '-') || (text[i] == '+')) {
+        negative = text[i] == '-';
+        i = i + 1;
+    }
+    local result: long = 0;
+    loop (isDigit(text[i])) {
+        result = (result * cast<long>(10)) + cast<long>(cast<int>(text[i]) - 48);
+        i = i + 1;
+    }
+    if (negative) {
+        return -result;
+    }
+    return result;
+}
+
+# Str::slug($value, '_') for ASCII names: letters and digits are kept
+# (lowercased), every other run becomes one separator, trimmed at the ends.
+frame appendSlug(out: *StringBuilder, value: string) {
+    local pending: bool = false;
+    local i: int = 0;
+    loop (value[i] != 0) {
+        local ch: char = value[i];
+        if ((ch >= 'A') && (ch <= 'Z')) {
+            ch = cast<char>(cast<int>(ch) + 32);
+        }
+        if (((ch >= 'a') && (ch <= 'z')) || isDigit(ch)) {
+            if (pending && (out.len() > 0)) {
+                out.appendChar('_');
+            }
+            pending = false;
+            out.appendChar(ch);
+        } else {
+            pending = true;
+        }
+        i = i + 1;
+    }
+}
+
+struct Cache {
+    db: *SQLite,
+    owned: bool,
+    prefix: String,
+    clock: Func<long>(),
+
+    # Creates Laravel's cache tables when they do not exist, as the
+    # create_cache_table migration does.
+    frame install(db: *SQLite) {
+        db.exec("CREATE TABLE IF NOT EXISTS \"cache\" (\"key\" varchar NOT NULL PRIMARY KEY, \"value\" text NOT NULL, \"expiration\" integer NOT NULL)");
+        db.exec("CREATE INDEX IF NOT EXISTS \"cache_expiration_index\" ON \"cache\" (\"expiration\")");
+        db.exec("CREATE TABLE IF NOT EXISTS \"cache_locks\" (\"key\" varchar NOT NULL PRIMARY KEY, \"owner\" varchar NOT NULL, \"expiration\" integer NOT NULL)");
+        db.exec("CREATE INDEX IF NOT EXISTS \"cache_locks_expiration_index\" ON \"cache_locks\" (\"expiration\")");
+    }
+
+    # config('cache.prefix'): CACHE_PREFIX, else the snake slug of APP_NAME
+    # (default "laravel") followed by "_cache_".
+    frame defaultPrefix() ret String {
+        local configured: string = Env.get("CACHE_PREFIX");
+        if (configured != nullptr) {
+            return String.new(configured);
+        }
+        local out: StringBuilder = StringBuilder.new(32);
+        appendSlug(&out, Env.getOr("APP_NAME", "laravel"));
+        out.append("_cache_");
+        local prefix: String = String.new(out.toString());
+        out.destroy();
+        return prefix;
+    }
+
+    # The database store on `db`, which it borrows; the tables must exist
+    # (run the cache migration or Cache.install). Keys are prefixed with
+    # `prefix`.
+    frame database(db: *SQLite, prefix: string) ret Cache {
+        if ((db == nullptr) || (prefix == nullptr)) {
+            throw "Invalid cache store";
+        }
+        return Cache { db: db, owned: false, prefix: String.new(prefix), clock: systemClock };
+    }
+
+    # The array store: entries last as long as this repository.
+    frame array() ret Cache {
+        local db: *SQLite = cast<*SQLite>(malloc(cast<long>(sizeof(SQLite))));
+        if (db == nullptr) {
+            throw "Out of memory";
+        }
+        *db = SQLite.open(":memory:");
+        Cache.install(db);
+        return Cache { db: db, owned: true, prefix: String.new(""), clock: systemClock };
+    }
+
+    frame destroy(this: *Cache) {
+        this.prefix.destroy();
+        if (this.owned) {
+            this.db.close();
+            free(cast<*void>(this.db));
+            this.owned = false;
+        }
+        this.db = nullptr;
+    }
+
+    # Replaces the clock (Unix seconds), for tests that travel in time.
+    frame useClock(this: *Cache, clock: Func<long>()) {
+        this.clock = clock;
+    }
+
+    frame now(this: *Cache) ret long {
+        return this.clock();
+    }
+
+    frame key(this: *Cache, key: string, out: *StringBuilder) {
+        if ((key == nullptr) || (key[0] == 0)) {
+            throw "Invalid cache key";
+        }
+        out.clear();
+        out.append(this.prefix.toString());
+        out.append(key);
+    }
+
+    # The stored (serialized) value of an unexpired item; an expired item
+    # is deleted, as DatabaseStore::get does.
+    frame stored(this: *Cache, key: string) ret Option<String> {
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        this.key(key, &name);
+        local row: Statement = this.db.prepare("SELECT value, expiration FROM cache WHERE key = ?");
+        local rowOwner: *Statement = &row;
+        defer rowOwner.close();
+        row.bindText(1, name.toString());
+        if (!row.step()) {
+            return Option<String>.None;
+        }
+        if (row.integer(1) <= this.now()) {
+            local drop: Statement = this.db.prepare("DELETE FROM cache WHERE key = ? AND expiration <= ?");
+            local dropOwner: *Statement = &drop;
+            defer dropOwner.close();
+            drop.bindText(1, name.toString()).bindInt(2, this.now());
+            drop.step();
+            return Option<String>.None;
+        }
+        return Option<String>.Some(String.new(row.text(0)));
+    }
+
+    frame get(this: *Cache, key: string) ret Option<String> {
+        local stored: Option<String> = this.stored(key);
+        if (!stored.isSome()) {
+            return Option<String>.None;
+        }
+        local raw: String = stored.unwrap();
+        local value: String = unserialize(raw.toString());
+        raw.destroy();
+        return Option<String>.Some(value);
+    }
+
+    frame getOr(this: *Cache, key: string, fallback: string) ret String {
+        local value: Option<String> = this.get(key);
+        if (value.isSome()) {
+            return value.unwrap();
+        }
+        return String.new(fallback);
+    }
+
+    frame has(this: *Cache, key: string) ret bool {
+        local stored: Option<String> = this.stored(key);
+        if (stored.isSome()) {
+            local raw: String = stored.unwrap();
+            raw.destroy();
+            return true;
+        }
+        return false;
+    }
+
+    frame missing(this: *Cache, key: string) ret bool {
+        return !this.has(key);
+    }
+
+    frame write(this: *Cache, key: string, serialized: string, seconds: long) {
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        this.key(key, &name);
+        local row: Statement = this.db.prepare("INSERT INTO cache (key, value, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expiration = excluded.expiration");
+        local rowOwner: *Statement = &row;
+        defer rowOwner.close();
+        row.bindText(1, name.toString()).bindText(2, serialized).bindInt(3, this.now() + seconds);
+        row.step();
+    }
+
+    # Stores `value` for `seconds`. As in Laravel, a TTL of zero or less
+    # removes the item instead.
+    frame put(this: *Cache, key: string, value: string, seconds: long) ret bool {
+        if (value == nullptr) {
+            throw "Invalid cache value";
+        }
+        if (seconds <= 0) {
+            return this.forget(key);
+        }
+        local serialized: StringBuilder = StringBuilder.new(cast<int>(strlen(value)) + 16);
+        local owner: *StringBuilder = &serialized;
+        defer owner.destroy();
+        serializeString(value, &serialized);
+        this.write(key, serialized.toString(), seconds);
+        return true;
+    }
+
+    frame forever(this: *Cache, key: string, value: string) ret bool {
+        return this.put(key, value, FOREVER_SECONDS);
+    }
+
+    # Stores the item only when it is missing (or expired). Returns whether
+    # it was stored.
+    frame add(this: *Cache, key: string, value: string, seconds: long) ret bool {
+        if (value == nullptr) {
+            throw "Invalid cache value";
+        }
+        if (seconds <= 0) {
+            return false;
+        }
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        this.key(key, &name);
+        local serialized: StringBuilder = StringBuilder.new(cast<int>(strlen(value)) + 16);
+        local owner: *StringBuilder = &serialized;
+        defer owner.destroy();
+        serializeString(value, &serialized);
+        local row: Statement = this.db.prepare("INSERT INTO cache (key, value, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expiration = excluded.expiration WHERE cache.expiration <= ?");
+        local rowOwner: *Statement = &row;
+        defer rowOwner.close();
+        local now: long = this.now();
+        row.bindText(1, name.toString()).bindText(2, serialized.toString()).bindInt(3, now + seconds).bindInt(4, now);
+        row.step();
+        return this.db.changes() > 0;
+    }
+
+    # Adds `amount` to the integer value and returns the result. A missing
+    # item starts from zero and is kept forever, as the array, file and
+    # Redis stores do; an existing item keeps its expiration.
+    frame increment(this: *Cache, key: string, amount: long) ret long {
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        this.key(key, &name);
+        local serialized: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &serialized;
+        defer owner.destroy();
+        this.db.exec("SAVEPOINT cache_increment");
+        local result: long = 0;
+        try {
+            local current: Option<String> = this.stored(key);
+            if (current.isSome()) {
+                local raw: String = current.unwrap();
+                result = storedInteger(raw.toString()) + amount;
+                raw.destroy();
+                serializeInteger(result, &serialized);
+                local row: Statement = this.db.prepare("UPDATE cache SET value = ? WHERE key = ?");
+                local rowOwner: *Statement = &row;
+                defer rowOwner.close();
+                row.bindText(1, serialized.toString()).bindText(2, name.toString());
+                row.step();
+            } else {
+                result = amount;
+                serializeInteger(result, &serialized);
+                this.write(key, serialized.toString(), FOREVER_SECONDS);
+            }
+        } catch (message: string) {
+            this.db.exec("ROLLBACK TO cache_increment");
+            this.db.exec("RELEASE cache_increment");
+            throw message;
+        }
+        this.db.exec("RELEASE cache_increment");
+        return result;
+    }
+
+    frame decrement(this: *Cache, key: string, amount: long) ret long {
+        return this.increment(key, -amount);
+    }
+
+    # The cached value, or the callback's result stored for `seconds`.
+    frame remember(this: *Cache, key: string, seconds: long, callback: Lambda<String>()) ret String {
+        local existing: Option<String> = this.get(key);
+        if (existing.isSome()) {
+            return existing.unwrap();
+        }
+        local value: String = callback();
+        try {
+            this.put(key, value.toString(), seconds);
+        } catch (message: string) {
+            value.destroy();
+            throw message;
+        }
+        return value;
+    }
+
+    frame rememberForever(this: *Cache, key: string, callback: Lambda<String>()) ret String {
+        return this.remember(key, FOREVER_SECONDS, callback);
+    }
+
+    # Laravel's sear: rememberForever.
+    frame sear(this: *Cache, key: string, callback: Lambda<String>()) ret String {
+        return this.rememberForever(key, callback);
+    }
+
+    # Returns the value and removes the item.
+    frame pull(this: *Cache, key: string) ret Option<String> {
+        local value: Option<String> = this.get(key);
+        this.forget(key);
+        return value;
+    }
+
+    # Removes the item. Returns true, as Laravel's DatabaseStore does,
+    # whether or not it existed.
+    frame forget(this: *Cache, key: string) ret bool {
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        this.key(key, &name);
+        local row: Statement = this.db.prepare("DELETE FROM cache WHERE key = ?");
+        local rowOwner: *Statement = &row;
+        defer rowOwner.close();
+        row.bindText(1, name.toString());
+        row.step();
+        return true;
+    }
+
+    # Removes every item of every prefix, like DatabaseStore::flush; locks
+    # are kept.
+    frame flush(this: *Cache) ret bool {
+        this.db.exec("DELETE FROM cache");
+        return true;
+    }
+
+    # An atomic lock named `name` held for `seconds` (zero: one day).
+    # Acquire it with get() or block(); the lock borrows this repository.
+    frame lock(this: *Cache, name: string, seconds: long) ret CacheLock {
+        local owner: string = Entropy.hexToken(16);
+        local lock: CacheLock = CacheLock.restore(this, name, owner, seconds);
+        free(cast<*void>(owner));
+        return lock;
+    }
+
+    # Laravel's restoreLock: a handle on a lock acquired elsewhere with
+    # the given owner token, for example by an earlier request.
+    frame restoreLock(this: *Cache, name: string, owner: string) ret CacheLock {
+        return CacheLock.restore(this, name, owner, 0);
+    }
+}
+
+# Illuminate\Cache\DatabaseLock over the cache_locks table.
+struct CacheLock {
+    cache: *Cache,
+    name: String,
+    holder: String,
+    seconds: long,
+
+    frame restore(cache: *Cache, name: string, owner: string, seconds: long) ret CacheLock {
+        if ((name == nullptr) || (name[0] == 0) || (owner == nullptr) || (owner[0] == 0) || (seconds < 0)) {
+            throw "Invalid cache lock";
+        }
+        local prefixed: StringBuilder = StringBuilder.new(64);
+        cache.key(name, &prefixed);
+        local lock: CacheLock = CacheLock { cache: cache, name: String.new(prefixed.toString()), holder: String.new(owner), seconds: seconds };
+        prefixed.destroy();
+        return lock;
+    }
+
+    frame destroy(this: *CacheLock) {
+        this.name.destroy();
+        this.holder.destroy();
+    }
+
+    # The owner token, to restore the lock later.
+    frame owner(this: *CacheLock) ret string {
+        return this.holder.toString();
+    }
+
+    frame expiresAt(this: *CacheLock) ret long {
+        local timeout: long = this.seconds;
+        if (timeout <= 0) {
+            timeout = LOCK_DEFAULT_SECONDS;
+        }
+        return this.cache.now() + timeout;
+    }
+
+    # Tries once to acquire the lock: a free or expired lock is taken, and
+    # the current owner may take it again.
+    frame get(this: *CacheLock) ret bool {
+        local now: long = this.cache.now();
+        local row: Statement = this.cache.db.prepare("INSERT INTO cache_locks (key, owner, expiration) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET owner = excluded.owner, expiration = excluded.expiration WHERE cache_locks.owner = excluded.owner OR cache_locks.expiration <= ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, this.name.toString()).bindText(2, this.holder.toString()).bindInt(3, this.expiresAt()).bindInt(4, now);
+        row.step();
+        return this.cache.db.changes() > 0;
+    }
+
+    # Acquires the lock, runs `callback` and releases the lock. Returns
+    # false without running it when the lock is held elsewhere.
+    frame run(this: *CacheLock, callback: Lambda<void>()) ret bool {
+        if (!this.get()) {
+            return false;
+        }
+        try {
+            callback();
+        } catch (message: string) {
+            this.release();
+            throw message;
+        }
+        this.release();
+        return true;
+    }
+
+    # Retries every 250 ms for up to `seconds`, then throws "Unable to
+    # acquire lock." (LockTimeoutException).
+    frame block(this: *CacheLock, seconds: long) {
+        local deadline: long = time(nullptr) + seconds;
+        loop (!this.get()) {
+            if (time(nullptr) >= deadline) {
+                throw "Unable to acquire lock.";
+            }
+            usleep(250000);
+        }
+    }
+
+    frame isOwnedByCurrentProcess(this: *CacheLock) ret bool {
+        local row: Statement = this.cache.db.prepare("SELECT owner FROM cache_locks WHERE key = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, this.name.toString());
+        if (!row.step()) {
+            return false;
+        }
+        local holder: String = String.new(row.text(0));
+        local same: bool = (holder.length == this.holder.length) && (strncmp(holder.toString(), this.holder.toString(), cast<long>(holder.length + 1)) == 0);
+        holder.destroy();
+        return same;
+    }
+
+    # Releases the lock if this owner holds it.
+    frame release(this: *CacheLock) ret bool {
+        local row: Statement = this.cache.db.prepare("DELETE FROM cache_locks WHERE key = ? AND owner = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, this.name.toString()).bindText(2, this.holder.toString());
+        row.step();
+        return this.cache.db.changes() > 0;
+    }
+
+    # Releases the lock whoever holds it.
+    frame forceRelease(this: *CacheLock) {
+        local row: Statement = this.cache.db.prepare("DELETE FROM cache_locks WHERE key = ?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, this.name.toString());
+        row.step();
+    }
+}
+
+# cache:clear and cache:forget for the database store, opening the
+# database through `connect` (as MigrationCommands does) for each command.
+struct CacheCommands {
+    connect: Lambda<SQLite>(),
+
+    frame new(connect: Lambda<SQLite>()) ret CacheCommands {
+        return CacheCommands { connect: connect };
+    }
+
+    frame register(this: *CacheCommands, console: *Console) {
+        console.register("cache:clear", "Flush the application cache", this.clear);
+        console.register("cache:forget", "Remove an item from the cache <key>", this.forget);
+    }
+
+    frame clear(this: *CacheCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            printf("Usage: cache:clear\n");
+            return 2;
+        }
+        local db: SQLite = this.connect();
+        local dbOwner: *SQLite = &db;
+        defer dbOwner.close();
+        local prefix: String = Cache.defaultPrefix();
+        local cache: Cache = Cache.database(&db, prefix.toString());
+        prefix.destroy();
+        local cacheOwner: *Cache = &cache;
+        defer cacheOwner.destroy();
+        try {
+            cache.flush();
+        } catch (message: string) {
+            printf("Failed to clear cache. Make sure you have the appropriate permissions. (%s)\n", message);
+            return 1;
+        }
+        printf("Application cache cleared successfully.\n");
+        return 0;
+    }
+
+    frame forget(this: *CacheCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || (argv[0][0] == 0)) {
+            printf("Usage: cache:forget <key>\n");
+            return 2;
+        }
+        local db: SQLite = this.connect();
+        local dbOwner: *SQLite = &db;
+        defer dbOwner.close();
+        local prefix: String = Cache.defaultPrefix();
+        local cache: Cache = Cache.database(&db, prefix.toString());
+        prefix.destroy();
+        local cacheOwner: *Cache = &cache;
+        defer cacheOwner.destroy();
+        cache.forget(argv[0]);
+        printf("The [%s] key has been removed from the cache.\n", argv[0]);
+        return 0;
+    }
+}

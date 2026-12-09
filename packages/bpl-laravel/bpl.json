@@ -17,6 +17,7 @@
     "authorization.bpl",
     "database.bpl",
     "view.bpl",
-    "encryption.bpl"
+    "encryption.bpl",
+    "cache.bpl"
   ]
 }

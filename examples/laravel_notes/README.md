@@ -29,7 +29,9 @@ it (add `--force` in production). `APP_HOST` defaults to `127.0.0.1`, `APP_PORT`
 `DB_DATABASE` to `notes.sqlite` in the working directory. Use the same
 `DB_DATABASE` for migration and serving. `route:list` runs without a database.
 
-`./notes migrate` applies pending migrations as one batch. Use
+`./notes migrate` applies pending migrations as one batch, including the
+cache tables used by `bpl-laravel/cache` (`./notes cache:clear` empties
+them). Use
 `migrate:status` to list them, `migrate:rollback` to revert the last batch,
 and `migrate:fresh` to drop every table and migrate again. Run
 `./notes --help` for the complete list.

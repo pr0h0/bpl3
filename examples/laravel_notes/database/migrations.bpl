@@ -2,9 +2,11 @@
 # exports `up` and `down`; the file names give the run order.
 import [Migrator] from "bpl-laravel/database";
 import * as migration1 from "./migrations/0001_01_01_000000_create_notes_table.bpl";
+import * as migration2 from "./migrations/0001_01_01_000001_create_cache_table.bpl";
 
 export defineMigrations;
 
 frame defineMigrations(migrator: *Migrator) {
     migrator.add("0001_01_01_000000_create_notes_table", migration1.up, migration1.down);
+    migrator.add("0001_01_01_000001_create_cache_table", migration2.up, migration2.down);
 }

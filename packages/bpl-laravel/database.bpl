@@ -401,6 +401,15 @@ struct Blueprint {
         return this.addColumn(name, "text");
     }
 
+    # SQLite has one text type, so these match Laravel's SQLite grammar.
+    frame mediumText(this: *Blueprint, name: string) ret *ColumnDefinition {
+        return this.addColumn(name, "text");
+    }
+
+    frame longText(this: *Blueprint, name: string) ret *ColumnDefinition {
+        return this.addColumn(name, "text");
+    }
+
     frame boolean(this: *Blueprint, name: string) ret *ColumnDefinition {
         return this.addColumn(name, "tinyint(1)");
     }

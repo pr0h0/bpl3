@@ -1,5 +1,6 @@
 import [Console], [Environment], [KeyCommands], [MakeCommands] from "bpl-laravel";
 import [MigrationCommands] from "bpl-laravel/database";
+import [CacheCommands] from "bpl-laravel/cache";
 import registerCommands, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
 import printf from "std/c.bpl";
@@ -21,6 +22,8 @@ frame main(argc: int, argv: *string) ret int {
     generators.register(&console);
     local keys: KeyCommands = KeyCommands.new(".");
     keys.register(&console);
+    local cache: CacheCommands = CacheCommands.new(openDatabase);
+    cache.register(&console);
     registerCommands(&console);
     return console.run(argc, argv);
 }

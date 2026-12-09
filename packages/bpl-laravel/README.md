@@ -505,6 +505,65 @@ relatedKey)` reads linked models through the pivot table. `attach`
   pointers for one parent and `firstFor(key)` the first. The `foreignOf` and
   `keyOf` frames read the grouping key from each loaded model.
 
+## Cache
+
+`bpl-laravel/cache` provides Laravel's cache repository with the `database`
+and `array` stores. Both use Laravel's `cache` and `cache_locks` tables:
+
+- **Database store:** the tables live in the application's SQLite
+  database. Run the `create_cache_table` migration (`make:cache-table`) or
+  call `Cache.install(&db)`.
+- **Array store:** the tables live in a private in-memory database, so
+  entries last as long as the repository.
+
+```bpl
+import [Cache], [CacheLock] from "bpl-laravel/cache";
+
+local prefix: String = Cache.defaultPrefix(); # CACHE_PREFIX or <app>_cache_
+local cache: Cache = Cache.database(&db, prefix.toString());
+cache.put("greeting", "hello", 600);
+local value: Option<String> = cache.get("greeting");
+local views: long = cache.increment("views", 1);
+local stats: String = cache.remember("stats", 60, computeStats);
+
+local lock: CacheLock = cache.lock("reports", 10);
+if (lock.get()) {
+    # ... exclusive work ...
+    lock.release();
+}
+```
+
+- **Reading:** `get`, `getOr`, `has`, `missing` and `pull`.
+- **Writing:**
+  - `put(key, value, seconds)`. A TTL of zero or less forgets the item, as
+    in Laravel.
+  - `add` stores only when the item is missing or expired.
+  - `forever` stores for ten years, as DatabaseStore does.
+  - `forget` removes one item. `flush` removes every item but keeps locks.
+- **Computed values:** `remember`, `rememberForever` and `sear` store a
+  callback's `String` result.
+- **Counters:** `increment` and `decrement` start a missing counter from
+  zero, as the array, file and Redis stores do. An existing counter keeps
+  its expiration.
+- **Value format:** values are stored PHP-serialized (`s:5:"hello";`, and
+  `i:3;` for counters) with the configured key prefix. A PHP application
+  sharing the table reads them.
+- **Atomic locks:** `lock(name, seconds)` returns a `CacheLock`.
+  - `get()` tries once and lets the current owner take the lock again.
+    Expired locks can be taken by anyone.
+  - `block(seconds)` retries every 250 ms, then throws
+    `Unable to acquire lock.`.
+  - `run(callback)` runs a callback while holding the lock.
+  - `release()` releases a lock this owner holds. `forceRelease()` releases
+    it whoever holds it.
+  - `restoreLock(name, owner())` returns a handle on a lock acquired in an
+    earlier request.
+- **Testing:** `useClock(clock)` replaces the clock, so tests can move
+  through time.
+
+`CacheCommands.new(connect).register(&console)` adds `cache:clear` and
+`cache:forget <key>` for the database store. They print Laravel's messages.
+
 ## Schema builder and migrations
 
 Import `Schema`, `Blueprint`, `Migrator`, and `MigrationCommands` from
@@ -538,7 +597,8 @@ frame down(schema: *Schema) {
 `schema.create(table, configure)` and `schema.table(table, configure)` pass a
 borrowed `*Blueprint` to the callback and execute the compiled statements in
 declaration order. Column types are `id`, `increments`, `integer`,
-`bigInteger`, `foreignId`, `string(name, length)`, `text`, `boolean`,
+`bigInteger`, `foreignId`, `string(name, length)`, `text`, `mediumText`,
+`longText`, `boolean`,
 `double`, `decimal`, `date`, `dateTime`, `timestamp`, `json`, and `binary`,
 with the `timestamps()` and `softDeletes()` shortcuts. They map to Laravel's
 SQLite column types. Columns are NOT NULL unless marked `nullable()`.
@@ -787,6 +847,7 @@ starter layout under `basePath`:
 | `make:request StorePostRequest`                      | `app/http/requests/store_post_request.bpl`                             |
 | `make:middleware EnsureTokenIsValid`                 | `app/http/middleware/ensure_token_is_valid.bpl`                        |
 | `make:view posts.index`                              | `resources/views/posts/index.blade.html`                               |
+| `make:cache-table`                                   | a `create_cache_table` migration for the database cache store          |
 
 Class names are StudlyCase and file names are their snake_case form.
 Migration names are snake_case. As in Laravel, `create_<table>_table` gets a
@@ -840,4 +901,5 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes queues, events, cache, mail, and the remaining Artisan generators.
+includes queues, events, mail, other cache stores, and the remaining
+Artisan generators.

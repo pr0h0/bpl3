@@ -189,6 +189,7 @@ struct MakeCommands {
         console.register("make:request", "Create a form request <Name>", this.makeRequest);
         console.register("make:middleware", "Create a middleware <Name>", this.makeMiddleware);
         console.register("make:view", "Create a Blade view <name.path>", this.makeView);
+        console.register("make:cache-table", "Create a migration for the cache database tables", this.makeCacheTable);
     }
 
     frame path(this: *MakeCommands, out: *StringBuilder, directory: string) {
@@ -247,7 +248,9 @@ struct MakeCommands {
     # Migrations
     # -------------------------------------------------------------------
 
-    frame migration(this: *MakeCommands, name: string) ret bool {
+    # Writes the migration `<timestamp>_<name>.bpl`: `contents` when given,
+    # otherwise a stub chosen from the name, and rewrites the registry.
+    frame migration(this: *MakeCommands, name: string, contents: *StringBuilder) ret bool {
         local now: DateTime = DateTime.now();
         local stamp: String = now.formatPattern("%Y_%m_%d_%H%M%S");
         local stampOwner: *String = &stamp;
@@ -295,7 +298,9 @@ struct MakeCommands {
         line(&out, "export up;");
         line(&out, "export down;");
         line(&out, "");
-        if (known && creating) {
+        if (contents != nullptr) {
+            out.append(contents.toString());
+        } else if (known && creating) {
             line(&out, "frame columns(table: *Blueprint) {");
             line(&out, "    table.id();");
             line(&out, "    table.timestamps();");
@@ -422,11 +427,47 @@ struct MakeCommands {
         return true;
     }
 
+    # Laravel's make:cache-table: the cache and cache_locks tables the
+    # database cache store and its locks use.
+    frame makeCacheTable(this: *MakeCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            return this.usage("make:cache-table");
+        }
+        local body: StringBuilder = StringBuilder.new(768);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        line(&body, "frame cache(table: *Blueprint) {");
+        line(&body, "    table.string(\"key\", 255).primary();");
+        line(&body, "    table.mediumText(\"value\");");
+        line(&body, "    table.integer(\"expiration\").index();");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame cacheLocks(table: *Blueprint) {");
+        line(&body, "    table.string(\"key\", 255).primary();");
+        line(&body, "    table.string(\"owner\", 255);");
+        line(&body, "    table.integer(\"expiration\").index();");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame up(schema: *Schema) {");
+        line(&body, "    schema.create(\"cache\", cache);");
+        line(&body, "    schema.create(\"cache_locks\", cacheLocks);");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame down(schema: *Schema) {");
+        line(&body, "    schema.dropIfExists(\"cache\");");
+        line(&body, "    schema.dropIfExists(\"cache_locks\");");
+        line(&body, "}");
+        if (this.migration("create_cache_table", &body)) {
+            return 0;
+        }
+        return 1;
+    }
+
     frame makeMigration(this: *MakeCommands, argc: int, argv: *string) ret int {
         if ((argc != 1) || !validSnake(argv[0])) {
             return this.usage("make:migration <snake_case_name>");
         }
-        if (this.migration(argv[0])) {
+        if (this.migration(argv[0], nullptr)) {
             return 0;
         }
         return 1;
@@ -548,7 +589,7 @@ struct MakeCommands {
             migration.append("create_");
             migration.append(table.toString());
             migration.append("_table");
-            if (!this.migration(migration.toString())) {
+            if (!this.migration(migration.toString(), nullptr)) {
                 return 1;
             }
         }

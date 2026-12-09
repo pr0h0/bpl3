@@ -227,7 +227,10 @@ describes shipped APIs.
       (`--resource`, `--api`), `make:request`, `make:middleware`, and
       `make:view` generate starter-layout files that build unchanged;
       `make:migration` regenerates the ordered migration registry, and
-      `key:generate` sets the application key. Other
+      `key:generate` sets the application key. The database and array
+      cache stores support Laravel's repository API, PHP-serialized values,
+      atomic locks, `make:cache-table`, `cache:clear` and `cache:forget`;
+      file, Redis and tagged caches remain open. Other
       generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows.
