@@ -27,6 +27,11 @@ struct Application {
         return RouteGroup.new(&this.routes, &this.http.router, prefix);
     }
 
+    # Route::pattern(): constrains `name` in every route registered later.
+    frame pattern(this: *Application, name: string, source: string) {
+        this.routes.pattern(name, source);
+    }
+
     frame middleware(this: *Application, handler: RouteHandler) {
         this.http.beforeRequest(handler);
     }

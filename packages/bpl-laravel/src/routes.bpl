@@ -1,14 +1,16 @@
 import [Router], [RouteHandler], [Request], [Response], [HttpMethod], knownHttpMethods from "bpl-express";
+import [Regex] from "std/regex.bpl";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
 import [Map] from "std/map.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import malloc, free, strcmp from "std/c.bpl";
+import malloc, free, strcmp, strncmp, strlen from "std/c.bpl";
 
 export [Routes];
 export [RouteGroup];
 export [RouteInfo];
+export [RouteDefinition];
 export [RouteMethods];
 export [ApiResourceActions];
 export [ResourceForms];
@@ -69,6 +71,111 @@ struct RouteInfo {
     pattern: string,
     name: string,
     methods: RouteMethods,
+    # The last parameter when a where() constraint lets it span several path
+    # segments, or nullptr.
+    catchAll: string,
+}
+
+# A where() constraint: the whole decoded parameter value has to match
+# `regex`, compiled from `source`.
+struct RouteConstraint {
+    name: String,
+    source: String,
+    regex: Regex,
+
+    frame create(name: string, source: string) ret RouteConstraint {
+        if ((name == nullptr) || (name[0] == 0) || (source == nullptr) || (source[0] == 0)) {
+            throw "A route constraint requires a parameter name and a pattern";
+        }
+        local regex: Regex = Regex.compile(source);
+        return RouteConstraint { name: String.new(name), source: String.new(source), regex: regex };
+    }
+
+    frame copy(this: *RouteConstraint) ret RouteConstraint {
+        return RouteConstraint.create(this.name.data, this.source.data);
+    }
+
+    frame destroy(this: *RouteConstraint) {
+        this.name.destroy();
+        this.source.destroy();
+        this.regex.destroy();
+    }
+
+    # Whether a value containing "/" can match, so the parameter may span
+    # several path segments, as Laravel allows with where('path', '.*').
+    frame spansSegments(this: *RouteConstraint) ret bool {
+        return this.regex.matches("/") || this.regex.matches("a/b") || this.regex.matches("0/0") || this.regex.matches("A/B");
+    }
+}
+
+frame releaseConstraints(constraints: *Array<RouteConstraint>) {
+    loop (local i: int = 0; i < constraints.len(); i = i + 1) {
+        constraints.getRef(i).destroy();
+    }
+    constraints.destroy();
+}
+
+# A RouteGroup.where() constraint, inherited by the group's later routes and
+# nested groups. Routes owns every layer.
+struct ConstraintLayer {
+    parent: *ConstraintLayer,
+    constraint: RouteConstraint,
+}
+
+# Whether `pattern` has the {name} parameter.
+frame patternHasParameter(pattern: string, name: string) ret bool {
+    local length: int = cast<int>(strlen(name));
+    loop (local i: int = 0; pattern[i] != 0; i = i + 1) {
+        if ((pattern[i] == '{') && (strncmp(&pattern[i + 1], name, cast<long>(length)) == 0) && (pattern[i + 1 + length] == '}')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# Whether {name} is the pattern's whole last segment.
+frame lastSegmentIs(pattern: string, name: string) ret bool {
+    local length: int = cast<int>(strlen(name));
+    local total: int = cast<int>(strlen(pattern));
+    local start: int = total - length - 3;
+    return (start >= 0) && (pattern[start] == '/') && (pattern[start + 1] == '{') && (strncmp(&pattern[start + 2], name, cast<long>(length)) == 0) && (pattern[total - 1] == '}');
+}
+
+frame regexSpecial(ch: char) ret bool {
+    local special: string = "\\.[](){}|*+?^$";
+    loop (local i: int = 0; special[i] != 0; i = i + 1) {
+        if (special[i] == ch) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# A regular expression matching exactly one of `values`, each taken
+# literally.
+frame alternationOf(values: *Array<string>) ret String {
+    if ((values == nullptr) || (values.len() == 0)) {
+        throw "whereIn requires at least one value";
+    }
+    local out: StringBuilder = StringBuilder.new(64);
+    local outOwner: *StringBuilder = &out;
+    defer outOwner.destroy();
+    loop (local i: int = 0; i < values.len(); i = i + 1) {
+        local value: string = values.get(i);
+        if ((value == nullptr) || (value[0] == 0)) {
+            throw "whereIn values must be nonempty";
+        }
+        if (i > 0) {
+            out.appendChar('|');
+        }
+        loop (local c: int = 0; value[c] != 0; c = c + 1) {
+            if (regexSpecial(value[c])) {
+                out.appendChar('\\');
+            }
+            out.appendChar(value[c]);
+        }
+    }
+    return String.new(out.toString());
 }
 
 struct ApiResourceActions {
@@ -157,9 +264,28 @@ frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBu
     }
 }
 
-frame appendEncoded(builder: *StringBuilder, value: string) {
+# Percent-encodes a parameter value. A catch-all parameter (`spans`) keeps
+# its "/" separators, so each of its segments has to be valid on its own.
+frame appendEncoded(builder: *StringBuilder, value: string, spans: bool) {
     if ((value == nullptr) || (value[0] == 0) || dotSegment(value)) {
         throw "Route parameter must be a nonempty path segment";
+    }
+    if (spans) {
+        local segment: StringBuilder = StringBuilder.new(32);
+        local segmentOwner: *StringBuilder = &segment;
+        defer segmentOwner.destroy();
+        loop (local i: int = 0; ; i = i + 1) {
+            if ((value[i] == '/') || (value[i] == 0)) {
+                appendEncoded(builder, segment.toString(), false);
+                if (value[i] == 0) {
+                    return;
+                }
+                builder.appendChar('/');
+                segment.clear();
+            } else {
+                segment.appendChar(value[i]);
+            }
+        }
     }
     local digits: string = "0123456789ABCDEF";
     loop (local i: int = 0; value[i] != 0; i = i + 1) {
@@ -296,8 +422,113 @@ struct RouteEntry {
     handler: RouteHandler,
     before: RouteHandler,
     steps: Array<*MiddlewareLayer>,
+    constraints: Array<RouteConstraint>,
+    router: *Router,
+
+    # The route guard: every constrained parameter has to match. A catch-all
+    # parameter arrives as the router's "*" capture and must be nonempty.
+    frame accepts(this: *RouteEntry, params: *Map<string, string>) ret bool {
+        loop (local i: int = 0; i < this.constraints.len(); i = i + 1) {
+            local constraint: *RouteConstraint = this.constraints.getRef(i);
+            local key: string = constraint.name.data;
+            if ((this.info.catchAll != nullptr) && (strcmp(key, this.info.catchAll) == 0)) {
+                key = "*";
+            }
+            local value: string = params.get(key).unwrapOr(nullptr);
+            if ((value == nullptr) || (value[0] == 0) || !constraint.regex.matches(value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    # Stores the router's "*" capture under the catch-all parameter's name.
+    frame nameCatchAll(this: *RouteEntry, req: *Request) {
+        if (this.info.catchAll == nullptr) {
+            return;
+        }
+        local value: string = req.params.get("*").unwrapOr(nullptr);
+        if (value == nullptr) {
+            return;
+        }
+        local keys: Array<string> = req.params.keys();
+        local starKey: string = nullptr;
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            if (strcmp(keys.get(i), "*") == 0) {
+                starKey = keys.get(i);
+            }
+        }
+        keys.destroy();
+        local name: String = String.new(this.info.catchAll);
+        local copy: String = String.new(value);
+        req.params.set(name.data, copy.data);
+        req.params.remove("*");
+        free(starKey);
+        free(value);
+    }
+
+    frame constraintIndex(this: *RouteEntry, name: string) ret int {
+        loop (local i: int = 0; i < this.constraints.len(); i = i + 1) {
+            if (strcmp(this.constraints.getRef(i).name.data, name) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    # Adds or replaces the constraint for one of the route's parameters.
+    frame constrain(this: *RouteEntry, constraint: RouteConstraint) {
+        local index: int = this.constraintIndex(constraint.name.data);
+        if (index >= 0) {
+            this.constraints.getRef(index).destroy();
+            this.constraints.set(index, constraint);
+        } else {
+            this.constraints.push(constraint);
+        }
+    }
+
+    # The router path: the Express form of the pattern, whose last
+    # parameter becomes a trailing "*" when its constraint spans segments.
+    frame routerPath(this: *RouteEntry, compiled: string) ret String {
+        this.info.catchAll = nullptr;
+        loop (local i: int = 0; i < this.constraints.len(); i = i + 1) {
+            local constraint: *RouteConstraint = this.constraints.getRef(i);
+            if (lastSegmentIs(this.info.pattern, constraint.name.data) && constraint.spansSegments()) {
+                this.info.catchAll = constraint.name.data;
+            }
+        }
+        if (this.info.catchAll == nullptr) {
+            return String.new(compiled);
+        }
+        local out: StringBuilder = StringBuilder.new(64);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        local cut: int = cast<int>(strlen(compiled)) - cast<int>(strlen(this.info.catchAll)) - 1;
+        loop (local i: int = 0; i < cut; i = i + 1) {
+            out.appendChar(compiled[i]);
+        }
+        out.appendChar('*');
+        return String.new(out.toString());
+    }
+
+    # Recomputes the router path after a constraint change and updates this
+    # route's router registrations, which borrow the path.
+    frame refresh(this: *RouteEntry) {
+        local plain: StringBuilder = StringBuilder.new(64);
+        local plainOwner: *StringBuilder = &plain;
+        defer plainOwner.destroy();
+        local shape: StringBuilder = StringBuilder.new(64);
+        local shapeOwner: *StringBuilder = &shape;
+        defer shapeOwner.destroy();
+        compilePattern(this.info.pattern, &plain, &shape);
+        local next: String = this.routerPath(plain.toString());
+        this.router.retarget(this.compiled.data, next.data, this.accepts);
+        this.compiled.destroy();
+        this.compiled = next;
+    }
 
     frame handle(this: *RouteEntry, req: *Request, res: *Response) {
+        this.nameCatchAll(req);
         req.setState("route.name", this.info.name);
         # Register the matched route's entire completion stack, even when a
         # handler short-circuits the incoming middleware pipeline.
@@ -313,6 +544,7 @@ struct RouteEntry {
 
     frame destroy(this: *RouteEntry) {
         this.steps.destroy();
+        releaseConstraints(&this.constraints);
         this.compiled.destroy();
         this.shape.destroy();
         free(this.info.pattern);
@@ -329,6 +561,8 @@ struct Routes {
     named: Array<NamedMiddleware>,
     arguments: Array<String>,
     priority: Array<string>,
+    patterns: Array<RouteConstraint>,
+    constraintLayers: Array<*ConstraintLayer>,
 
     frame new() ret Routes {
         local routes: Routes;
@@ -337,6 +571,8 @@ struct Routes {
         routes.named = Array<NamedMiddleware>.new(0);
         routes.arguments = Array<String>.new(0);
         routes.priority = Array<string>.new(0);
+        routes.patterns = Array<RouteConstraint>.new(0);
+        routes.constraintLayers = Array<*ConstraintLayer>.new(0);
         return routes;
     }
 
@@ -361,6 +597,60 @@ struct Routes {
         }
         this.arguments.destroy();
         this.priority.destroy();
+        releaseConstraints(&this.patterns);
+        loop (local i: int = 0; i < this.constraintLayers.len(); i = i + 1) {
+            local layer: *ConstraintLayer = this.constraintLayers.get(i);
+            layer.constraint.destroy();
+            free(layer);
+        }
+        this.constraintLayers.destroy();
+    }
+
+    # Route::pattern(): a constraint for every route registered afterwards
+    # with this parameter, unless a group or the route constrains it.
+    frame pattern(this: *Routes, name: string, source: string) {
+        local constraint: RouteConstraint = RouteConstraint.create(name, source);
+        loop (local i: int = 0; i < this.patterns.len(); i = i + 1) {
+            local existing: *RouteConstraint = this.patterns.getRef(i);
+            if (strcmp(existing.name.data, name) == 0) {
+                existing.destroy();
+                this.patterns.set(i, constraint);
+                return;
+            }
+        }
+        this.patterns.push(constraint);
+    }
+
+    frame addConstraintLayer(this: *Routes, parent: *ConstraintLayer, name: string, source: string) ret *ConstraintLayer {
+        local constraint: RouteConstraint = RouteConstraint.create(name, source);
+        local layer: *ConstraintLayer = malloc(cast<ulong>(sizeof<ConstraintLayer>()));
+        if (layer == nullptr) {
+            constraint.destroy();
+            throw "Route constraint allocation failed";
+        }
+        layer[0] = ConstraintLayer { parent: parent, constraint: constraint };
+        this.constraintLayers.push(layer);
+        return layer;
+    }
+
+    # The inherited constraints for `pattern`'s parameters: the innermost
+    # group's, then Route::pattern()'s.
+    frame inheritConstraints(this: *Routes, entry: *RouteEntry, layers: *ConstraintLayer) {
+        local layer: *ConstraintLayer = layers;
+        loop (layer != nullptr) {
+            local name: string = layer.constraint.name.data;
+            if (patternHasParameter(entry.info.pattern, name) && (entry.constraintIndex(name) < 0)) {
+                entry.constraints.push(layer.constraint.copy());
+            }
+            layer = layer.parent;
+        }
+        loop (local i: int = 0; i < this.patterns.len(); i = i + 1) {
+            local shared: *RouteConstraint = this.patterns.getRef(i);
+            local name: string = shared.name.data;
+            if (patternHasParameter(entry.info.pattern, name) && (entry.constraintIndex(name) < 0)) {
+                entry.constraints.push(shared.copy());
+            }
+        }
     }
 
     frame appendLayer(this: *Routes, previous: *MiddlewareLayer, step: MiddlewareStep) ret *MiddlewareLayer {
@@ -629,7 +919,7 @@ struct Routes {
         loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
             local info: RouteInfo = this.info(i);
             if (strcmp(info.name, name) == 0) {
-                return buildUrl(info.pattern, parameters);
+                return buildUrl(info, parameters);
             }
         }
         throw "Unknown route name";
@@ -640,7 +930,7 @@ struct Routes {
     }
 
     frame addWithMiddleware(this: *Routes, router: *Router, method: HttpMethod, pattern: string, name: string, layers: *MiddlewareLayer, middleware: RouteHandler, handler: RouteHandler) {
-        this.addMethods(router, RouteMethods.one(method), pattern, name, layers, middleware, handler);
+        this.addMethods(router, RouteMethods.one(method), pattern, name, layers, nullptr, middleware, handler);
     }
 
     frame rollback(this: *Routes, router: *Router, registered: int, entries: int) {
@@ -651,7 +941,7 @@ struct Routes {
         }
     }
 
-    frame addMethods(this: *Routes, router: *Router, methods: RouteMethods, pattern: string, name: string, layers: *MiddlewareLayer, middleware: RouteHandler, handler: RouteHandler) {
+    frame addMethods(this: *Routes, router: *Router, methods: RouteMethods, pattern: string, name: string, layers: *MiddlewareLayer, constraints: *ConstraintLayer, middleware: RouteHandler, handler: RouteHandler) ret *RouteEntry {
         if ((name == nullptr) || (name[0] == 0) || !methods.includes(methods.primary) || (methods.mask > 255)) {
             throw "A route requires a name and known HTTP methods";
         }
@@ -667,7 +957,9 @@ struct Routes {
             if (strcmp(name, route.info.name) == 0) {
                 throw "Duplicate route name";
             }
-            if (((route.info.methods.mask & methods.mask) != 0) && (strcmp(shape.toString(), route.shape.data) == 0)) {
+            # An earlier route with the same shape shadows this one, unless
+            # its constraints let requests fall through.
+            if (((route.info.methods.mask & methods.mask) != 0) && (route.constraints.len() == 0) && (strcmp(shape.toString(), route.shape.data) == 0)) {
                 throw "Duplicate route pattern for this HTTP method";
             }
         }
@@ -676,8 +968,8 @@ struct Routes {
         if (entry == nullptr) {
             throw "Route allocation failed";
         }
-        local info: RouteInfo = RouteInfo { method: methods.primary, pattern: nullptr, name: nullptr, methods: methods };
-        entry[0] = RouteEntry { info: info, compiled: String.new(nullptr), shape: String.new(nullptr), steps: Array<*MiddlewareLayer>.new(0), handler: handler, before: middleware };
+        local info: RouteInfo = RouteInfo { method: methods.primary, pattern: nullptr, name: nullptr, methods: methods, catchAll: nullptr };
+        entry[0] = RouteEntry { info: info, compiled: String.new(nullptr), shape: String.new(nullptr), steps: Array<*MiddlewareLayer>.new(0), handler: handler, before: middleware, constraints: Array<RouteConstraint>.new(0), router: router };
         local registered: bool = false;
         local completed: *bool = &registered;
         defer {
@@ -686,10 +978,12 @@ struct Routes {
             }
         }
         this.middlewareSteps(layers, &entry.steps);
-        entry.compiled.assign(compiled.toString());
         entry.shape.assign(shape.toString());
         local pathCopy: String = String.new(pattern);
         entry.info.pattern = pathCopy.data;
+        this.inheritConstraints(entry, constraints);
+        entry.compiled.destroy();
+        entry.compiled = entry.routerPath(compiled.toString());
         local nameCopy: String = String.new(name);
         entry.info.name = nameCopy.data;
         local previous: int = router.routes.len();
@@ -700,16 +994,23 @@ struct Routes {
         }
         local known: HttpMethod[8] = RouteMethods.known();
         loop (local i: int = 0; i < 8; i = i + 1) {
-            if (methods.includes(known[i])) {
+            if (!methods.includes(known[i])) {
+                continue;
+            }
+            if (entry.constraints.len() > 0) {
+                router.onGuarded(known[i], entry.compiled.data, entry.handle, entry.accepts);
+            } else {
                 router.on(known[i], entry.compiled.data, entry.handle);
             }
         }
         this.entries.push(entry);
         registered = true;
+        return entry;
     }
 }
 
-frame buildUrl(pattern: string, parameters: *Map<string, string>) ret String {
+frame buildUrl(info: RouteInfo, parameters: *Map<string, string>) ret String {
+    local pattern: string = info.pattern;
     local result: StringBuilder = StringBuilder.new(64);
     local resultOwner: *StringBuilder = &result;
     defer resultOwner.destroy();
@@ -730,7 +1031,7 @@ frame buildUrl(pattern: string, parameters: *Map<string, string>) ret String {
                 throw "Missing route parameter";
             }
             local value: string = parameters.get(key.toString()).unwrapOr(nullptr);
-            appendEncoded(&result, value);
+            appendEncoded(&result, value, (info.catchAll != nullptr) && (strcmp(info.catchAll, key.toString()) == 0));
             used = used + 1;
         } else {
             result.appendChar(pattern[i]);
@@ -750,9 +1051,16 @@ struct RouteGroup {
     prefix: string,
     middleware: RouteHandler,
     layers: *MiddlewareLayer,
+    constraints: *ConstraintLayer,
 
     frame new(routes: *Routes, router: *Router, prefix: string) ret RouteGroup {
-        return RouteGroup { routes: routes, router: router, prefix: prefix, middleware: noMiddleware, layers: nullptr };
+        return RouteGroup { routes: routes, router: router, prefix: prefix, middleware: noMiddleware, layers: nullptr, constraints: nullptr };
+    }
+
+    # Route::where() on a group: constrains `name` in the group's later
+    # routes and nested groups that have that parameter.
+    frame where(this: *RouteGroup, name: string, source: string) {
+        this.constraints = this.routes.addConstraintLayer(this.constraints, name, source);
     }
 
     frame use(this: *RouteGroup, middleware: RouteHandler) {
@@ -788,14 +1096,15 @@ struct RouteGroup {
         }
         local child: RouteGroup = RouteGroup.new(this.routes, this.router, path.toString());
         child.layers = this.routes.appendLayer(this.layers, MiddlewareStep.Before(this.middleware));
+        child.constraints = this.constraints;
         configure(&child);
     }
 
-    frame on(this: *RouteGroup, method: HttpMethod, path: string, name: string, handler: RouteHandler) {
-        this.matchMethods(RouteMethods.one(method), path, name, handler);
+    frame on(this: *RouteGroup, method: HttpMethod, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.matchMethods(RouteMethods.one(method), path, name, handler);
     }
 
-    frame matchMethods(this: *RouteGroup, methods: RouteMethods, path: string, name: string, handler: RouteHandler) {
+    frame matchMethods(this: *RouteGroup, methods: RouteMethods, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
         if ((path == nullptr) || (path[0] != '/')) {
             throw "Route paths must begin with /";
         }
@@ -806,7 +1115,7 @@ struct RouteGroup {
         if ((strcmp(path, "/") != 0) || (full.len() == 0)) {
             full.append(path);
         }
-        this.routes.addMethods(this.router, methods, full.toString(), name, this.layers, this.middleware, handler);
+        return RouteDefinition { entry: this.routes.addMethods(this.router, methods, full.toString(), name, this.layers, this.constraints, this.middleware, handler) };
     }
 
     frame apiResource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions) {
@@ -881,38 +1190,83 @@ struct RouteGroup {
         this.matchMethods(methods, path, full.toString(), handler);
     }
 
-    frame get(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.GET, path, name, handler);
+    frame get(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.GET, path, name, handler);
     }
 
-    frame post(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.POST, path, name, handler);
+    frame post(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.POST, path, name, handler);
     }
-    frame put(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.PUT, path, name, handler);
-    }
-
-    frame patch(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.PATCH, path, name, handler);
+    frame put(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.PUT, path, name, handler);
     }
 
-    frame delete(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.DELETE, path, name, handler);
+    frame patch(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.PATCH, path, name, handler);
     }
 
-    frame options(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.OPTIONS, path, name, handler);
+    frame delete(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.DELETE, path, name, handler);
     }
 
-    frame head(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.HEAD, path, name, handler);
+    frame options(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.OPTIONS, path, name, handler);
     }
 
-    frame query(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.on(HttpMethod.QUERY, path, name, handler);
+    frame head(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.HEAD, path, name, handler);
     }
 
-    frame any(this: *RouteGroup, path: string, name: string, handler: RouteHandler) {
-        this.matchMethods(RouteMethods.all(), path, name, handler);
+    frame query(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.on(HttpMethod.QUERY, path, name, handler);
+    }
+
+    frame any(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
+        return this.matchMethods(RouteMethods.all(), path, name, handler);
+    }
+}
+
+# A registered route, returned by RouteGroup.get() and the other verbs so
+# where() constraints can follow, as in Laravel's fluent Route API. A
+# constraint applies to the whole decoded parameter value; a route whose
+# constraints fail is skipped, so a later route may match the request.
+struct RouteDefinition {
+    entry: *RouteEntry,
+
+    frame where(this: RouteDefinition, name: string, source: string) ret RouteDefinition {
+        if ((name == nullptr) || !patternHasParameter(this.entry.info.pattern, name)) {
+            throw "A where() constraint must name one of the route's parameters";
+        }
+        this.entry.constrain(RouteConstraint.create(name, source));
+        this.entry.refresh();
+        return this;
+    }
+
+    frame whereNumber(this: RouteDefinition, name: string) ret RouteDefinition {
+        return this.where(name, "[0-9]+");
+    }
+
+    frame whereAlpha(this: RouteDefinition, name: string) ret RouteDefinition {
+        return this.where(name, "[a-zA-Z]+");
+    }
+
+    frame whereAlphaNumeric(this: RouteDefinition, name: string) ret RouteDefinition {
+        return this.where(name, "[a-zA-Z0-9]+");
+    }
+
+    frame whereUuid(this: RouteDefinition, name: string) ret RouteDefinition {
+        return this.where(name, "[\\da-fA-F]{8}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{4}-[\\da-fA-F]{12}");
+    }
+
+    frame whereUlid(this: RouteDefinition, name: string) ret RouteDefinition {
+        return this.where(name, "[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}");
+    }
+
+    # One of `values`, each matched literally.
+    frame whereIn(this: RouteDefinition, name: string, values: *Array<string>) ret RouteDefinition {
+        local source: String = alternationOf(values);
+        local owner: *String = &source;
+        defer owner.destroy();
+        return this.where(name, source.data);
     }
 }

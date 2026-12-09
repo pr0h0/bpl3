@@ -198,10 +198,52 @@ configured not-found response.
 
 Routes have unique names and use whole-segment parameters such as
 `"/notes/{note}"`. Literal segments use URL-unreserved characters. Omit
-trailing slashes except for the root. Routes with the same method and shape
-are rejected even if their parameter names differ. Otherwise matching uses
-registration order, with explicit HEAD routes taking priority over the GET
-fallback. Register specific paths before overlapping parameterized paths.
+trailing slashes except for the root. A route with the same method and
+shape as an earlier unconstrained route is rejected, even if the parameter
+names differ, because the earlier route would always win. Otherwise
+matching uses registration order, with explicit HEAD routes taking priority
+over the GET fallback. Register specific paths before overlapping
+parameterized paths.
+
+### Route constraints
+
+The verb methods return a `RouteDefinition` for Laravel's fluent `where`
+constraints:
+
+```bpl
+web.get("/users/{id}", "users.show", showUser).whereNumber("id");
+web.get("/users/{name}", "users.byName", showByName).whereAlpha("name");
+web.get("/files/{path}", "files.show", showFile).where("path", ".*");
+web.get("/colors/{color}", "colors", showColor).whereIn("color", &colors);
+```
+
+`where(name, pattern)` takes a `std/regex.bpl` expression that the whole
+percent-decoded parameter value must match. The shortcuts are
+`whereNumber`, `whereAlpha`, `whereAlphaNumeric`, `whereUuid` and
+`whereUlid`, which use Laravel's patterns. `whereIn(name, &values)` accepts
+exactly one of an `Array<string>` of values, each matched literally. Laravel
+joins the values into a regular expression without escaping them.
+
+If any constraint fails, the route is skipped and later routes may match, so
+`/users/42` and `/users/ada` above reach different controllers. Method
+discovery for 405 responses and automatic OPTIONS also skips rejected routes.
+A constraint that names a parameter the route does not have throws, where
+Laravel would ignore it. An invalid pattern throws `Regex.compile`'s error.
+
+A constraint that can match a value containing `/`, such as `.*`, turns the
+route's last parameter into a catch-all when that parameter is the whole
+final segment. `/files/{path}` then matches `/files/docs/2024/a.pdf` with
+`path` = `docs/2024/a.pdf`. An empty catch-all value does not match.
+`app.routes.url` and `UrlGenerator.route` keep the `/` separators in a
+catch-all value and encode each segment. Only the last parameter can span
+segments. In Laravel, any parameter can.
+
+`app.pattern("id", "[0-9]+")` is `Route::pattern`. It constrains `{id}` in
+every route registered afterwards. Within a group, `group.where(name,
+pattern)` constrains that parameter in the group's later routes and nested
+groups. A route's own `where` takes precedence over its innermost group's
+constraint, which takes precedence over `app.pattern`. Constraints are
+attached when a route is registered, so declare patterns first.
 
 `app.routes.url("notes.show", &parameters)` returns a caller-owned `String`
 that percent-encodes each parameter. Supply a `Map<string, string>` with

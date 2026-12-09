@@ -177,6 +177,11 @@ describes shipped APIs.
       implemented. Global request hooks, middleware aliases, nested named
       stacks, parameterized aliases, route priorities, exclusions scoped
       to route groups, and route and global termination callbacks are supported.
+      Route constraints (`where`, `whereNumber`, `whereAlpha`,
+      `whereAlphaNumeric`, `whereUuid`, `whereUlid`, `whereIn`, group
+      `where` and `Route::pattern`) fall through to later routes when they
+      fail. A slash-capable constraint makes the last parameter a catch-all.
+      Multi-segment parameters elsewhere in a route remain open.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
       Runtime Blade views render struct data through reflection with

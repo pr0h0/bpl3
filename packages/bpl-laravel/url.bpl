@@ -44,15 +44,16 @@ frame rawUrlEncode(out: *StringBuilder, value: string) {
 
 # A route parameter: rawurlencode, then the characters Laravel's
 # RouteUrlGenerator leaves readable (except "/", "?", "#" and "%", which
-# would change the URL's structure).
-frame encodeSegment(out: *StringBuilder, value: string) {
+# would change the URL's structure). A catch-all parameter (`spans`) also
+# keeps "/".
+frame encodeSegment(out: *StringBuilder, value: string, spans: bool) {
     if ((value == nullptr) || (value[0] == 0)) {
         throw "Missing required parameter for route";
     }
     local digits: string = "0123456789ABCDEF";
     loop (local i: int = 0; value[i] != 0; i = i + 1) {
         local ch: char = value[i];
-        local keep: bool = urlUnreserved(ch) || (ch == '@') || (ch == ':') || (ch == ';') || (ch == ',') || (ch == '=') || (ch == '+') || (ch == '!') || (ch == '*') || (ch == '|') || (ch == '&');
+        local keep: bool = urlUnreserved(ch) || (spans && (ch == '/')) || (ch == '@') || (ch == ':') || (ch == ';') || (ch == ',') || (ch == '=') || (ch == '+') || (ch == '!') || (ch == '*') || (ch == '|') || (ch == '&');
         if (keep) {
             out.appendChar(ch);
         } else {
@@ -195,13 +196,18 @@ struct UrlGenerator {
     }
 
     frame pattern(this: *UrlGenerator, name: string) ret string {
+        local info: RouteInfo = this.lookup(name);
+        return info.pattern;
+    }
+
+    frame lookup(this: *UrlGenerator, name: string) ret RouteInfo {
         if (name == nullptr) {
             throw "Missing route name";
         }
         loop (local i: int = 0; i < this.routes.count(); i = i + 1) {
             local info: RouteInfo = this.routes.info(i);
             if (strcmp(info.name, name) == 0) {
-                return info.pattern;
+                return info;
             }
         }
         local message: StringBuilder = StringBuilder.new(64);
@@ -218,7 +224,8 @@ struct UrlGenerator {
     # string, sorted by key. `trailing` (or null) is appended to the
     # query as the last parameter, already encoded.
     frame build(this: *UrlGenerator, name: string, parameters: *Map<string, string>, absolute: bool, trailing: string) ret String {
-        local pattern: string = this.pattern(name);
+        local info: RouteInfo = this.lookup(name);
+        local pattern: string = info.pattern;
         local out: StringBuilder = StringBuilder.new(96);
         local outOwner: *StringBuilder = &out;
         defer outOwner.destroy();
@@ -267,7 +274,7 @@ struct UrlGenerator {
                 message.destroy();
                 throw text.data;
             }
-            encodeSegment(&path, value);
+            encodeSegment(&path, value, (info.catchAll != nullptr) && (strcmp(info.catchAll, key.toString()) == 0));
             used.push(String.new(key.toString()));
         }
         # UrlGenerator::format: no trailing slash on an absolute URL.

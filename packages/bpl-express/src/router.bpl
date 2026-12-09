@@ -1,4 +1,4 @@
-import [HttpParser] from "bpl-http-parser";
+import [HttpParser], releaseStrings from "bpl-http-parser";
 import [Request], [Response], [HttpMethod], httpMethodName, knownHttpMethods from "./http.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
@@ -7,13 +7,24 @@ import strcmp, strncmp, strlen, printf, malloc, free from "./libc.bpl";
 
 export [Router];
 export [RouteHandler];
+export [RouteGuard];
 
 type RouteHandler = Lambda<void>(*Request, *Response);
+# Decides whether a route whose path matched accepts the request, given the
+# route's decoded parameters. A rejected route falls through to later routes,
+# as if its path had not matched.
+type RouteGuard = Lambda<bool>(*Map<string, string>);
+
+frame acceptAllRoutes(_params: *Map<string, string>) ret bool {
+    return true;
+}
 
 struct Route {
     method: HttpMethod,
     path: string,
     handler: RouteHandler,
+    guard: RouteGuard,
+    guarded: bool,
 }
 
 struct SubRouter {
@@ -91,43 +102,59 @@ struct Router {
     }
 
     frame get(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.GET;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.GET, path, handler);
     }
 
     frame post(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.POST;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.POST, path, handler);
     }
 
     frame put(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.PUT;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.PUT, path, handler);
     }
 
     frame delete(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.DELETE;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.DELETE, path, handler);
     }
 
     frame on(this: *Router, method: HttpMethod, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = method;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.routes.push(Route { method: method, path: path, handler: handler, guard: acceptAllRoutes, guarded: false });
+    }
+
+    # Registers a route that also has to pass `guard` once its path matches.
+    frame onGuarded(this: *Router, method: HttpMethod, path: string, handler: RouteHandler, guard: RouteGuard) {
+        this.routes.push(Route { method: method, path: path, handler: handler, guard: guard, guarded: true });
+    }
+
+    # Points every route registered with the path pointer `previous` at
+    # `path` and guards it with `guard`. Routes borrow their paths, so a
+    # caller that rebuilds a path calls this before releasing the old one.
+    frame retarget(this: *Router, previous: string, path: string, guard: RouteGuard) {
+        loop (local i: int = 0; i < this.routes.len(); i = i + 1) {
+            local route: *Route = this.routes.getRef(i);
+            if (cast<*void>(route.path) == cast<*void>(previous)) {
+                route.path = path;
+                route.guard = guard;
+                route.guarded = true;
+            }
+        }
+    }
+
+    # Whether `route` matches `path`, including its guard. The guard sees the
+    # parameters in a scratch map, so a rejected route leaves none behind.
+    frame accepts(this: *Router, route: *Route, path: string) ret bool {
+        if (!this.matchPath(route.path, path, nullptr)) {
+            return false;
+        }
+        if (!route.guarded) {
+            return true;
+        }
+        local scratch: Map<string, string> = Map<string, string>.new();
+        local scratchOwner: *Map<string, string> = &scratch;
+        defer releaseStrings(scratchOwner);
+        this.matchPath(route.path, path, &scratch);
+        local guard: RouteGuard = route.guard;
+        return guard(&scratch);
     }
     # Registers `handler` for GET, POST, PUT, DELETE, PATCH, OPTIONS and QUERY (HEAD
     # falls back to GET).
@@ -190,7 +217,8 @@ struct Router {
         if (req.method == HttpMethod.HEAD) {
             loop (local h: int = 0; h < this.routes.len(); h = h + 1) {
                 local candidate: Route = this.routes.get(h);
-                if ((candidate.method == HttpMethod.HEAD) && this.matchPath(candidate.path, req.path, &req.params)) {
+                if ((candidate.method == HttpMethod.HEAD) && this.accepts(&candidate, req.path)) {
+                    this.matchPath(candidate.path, req.path, &req.params);
                     req.setState("request.route", candidate.path);
                     candidate.handler(req, res);
                     return true;
@@ -201,7 +229,8 @@ struct Router {
         loop (i < this.routes.len()) {
             local route: Route = this.routes.get(i);
             if ((route.method == req.method) || ((req.method == HttpMethod.HEAD) && (route.method == HttpMethod.GET))) {
-                if (this.matchPath(route.path, req.path, &req.params)) {
+                if (this.accepts(&route, req.path)) {
+                    this.matchPath(route.path, req.path, &req.params);
                     req.setState("request.route", route.path);
                     route.handler(req, res);
                     return true;
@@ -221,7 +250,7 @@ struct Router {
     frame collectMethods(this: *Router, path: string, methods: *Array<HttpMethod>) {
         loop (local i: int = 0; i < this.routes.len(); i = i + 1) {
             local route: Route = this.routes.get(i);
-            if (!methods.contains(route.method) && this.matchPath(route.path, path, nullptr)) {
+            if (!methods.contains(route.method) && this.accepts(&route, path)) {
                 methods.push(route.method);
             }
         }
