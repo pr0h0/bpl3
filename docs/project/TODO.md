@@ -215,11 +215,12 @@ describes shipped APIs.
       get, count, exists, simple and length-aware pagination, and
       insert, update, and delete, with nested and negated filter groups,
       range and column comparisons, sum/avg/min/max, pluck and value
-      reads, find/findOrFail, chunking, and increment/decrement.
+      reads, find/findOrFail, chunking, increment/decrement, inner, left,
+      right and cross joins with JoinClause callbacks, and distinct.
       Typed has-many, has-one, belongs-to, and many-to-many relationships
       support relation queries, creation, `has`/`doesntHave` filters,
-      pivot attach/detach/sync, and eager loading in one query. Joins,
-      other database drivers, column changes requiring table rebuilds,
+      pivot attach/detach/sync, and eager loading in one query. Other
+      database drivers, column changes requiring table rebuilds,
       model events, casts, and factories remain open.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.

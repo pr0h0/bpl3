@@ -410,7 +410,8 @@ Import `ModelQuery<T>`, `ModelPage<T>`, `ModelCollection<T>`, `SqlRow`, and
 a query with a connection, table name, comma-separated projection such as
 `"id,title"`, row decoder, and model release callback. Projection order
 matches the decoder's column indices. Query identifiers accept letters,
-digits, and underscores. The query borrows names, text values, and
+digits, and underscores, optionally qualified with a table as
+`table.column`. The query borrows names, text values, and
 `whereIn` lists until execution. Every value is a bound SQLite parameter.
 
 `where(column, value)` adds an equality filter, and `SqlValue.Null` matches
@@ -439,6 +440,33 @@ query.where("user_id", SqlValue.Integer(id)).where(popular);
 
 `where(callback)`, `orWhere(callback)`, `whereNot(callback)`, and
 `orWhereNot(callback)` add groups; a group with no filters is omitted.
+
+### Joins
+
+`join(table, first, operator, second)`, `leftJoin`, and `rightJoin` add a
+joined table, and `crossJoin(table)` adds one without a condition. The
+table may carry an alias, as in `"users as u"`. Name joined columns as
+`table.column` anywhere a column is accepted; an unqualified column always
+names the model's own table, so the projection and the decoder keep their
+meaning. Pass a `Lambda<void>(*JoinClause)` instead of the columns to build
+the ON clause, as Laravel's `join($table, function ($join) { ... })`:
+
+```bpl
+frame activeAuthors(join: *JoinClause) {
+    join.on("users.id", "=", "posts.user_id").where("users.active", "=", SqlValue.Integer(1));
+}
+
+posts.join("users", activeAuthors).where("users.name", SqlValue.Text("ada"));
+# SELECT "posts"."id","posts"."title" FROM "posts"
+#   INNER JOIN "users" ON "users"."id" = "posts"."user_id" AND "users"."active" = ?
+#   WHERE "users"."name" IS ?
+```
+
+`JoinClause` has `on`, `orOn`, `where`, `orWhere`, `whereNull`, and
+`whereNotNull`; ON values bind before the WHERE values. A join can repeat
+model rows, so `distinct()` selects distinct rows and makes `count()` count
+them. `pluckText("users.name")` reads a joined column. Updates, deletes,
+and increments reject queries with joins.
 
 `orderBy(column, descending)` adds a sort key; call it again for secondary
 keys. `latest(column)` and `oldest(column)` are shorthands. `limit`/`take`

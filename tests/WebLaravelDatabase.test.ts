@@ -792,3 +792,147 @@ delete-without-posts: 1
   },
   90_000,
 );
+
+test.skipIf(skip)(
+  "Query builder joins qualify columns and bind ON values first",
+  () => {
+    const out = mkdtempSync(join(tmpdir(), "bpl-laravel-joins-"));
+    try {
+      const exe = buildNative(
+        String.raw`import [SQLite], [Statement] from "bpl-sqlite";
+import [ModelQuery], [ModelCollection], [JoinClause], [SqlValue] from "bpl-laravel/sqlite";
+import [Array] from "std/array.bpl";
+import [String] from "std/string.bpl";
+import free, printf from "std/c.bpl";
+
+struct Post {
+    id: long,
+    title: string,
+}
+
+frame decode(row: *Statement) ret Post {
+    local title: String = String.new(row.text(1));
+    return Post { id: row.integer(0), title: title.data };
+}
+
+frame release(post: *Post) {
+    free(post.title);
+}
+
+frame posts(db: *SQLite) ret ModelQuery<Post> {
+    return ModelQuery<Post>.new(db, "posts", "id,title", decode, release);
+}
+
+frame show(label: string, query: *ModelQuery<Post>) {
+    local list: ModelCollection<Post> = query.get();
+    printf("%s:", label);
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        printf(" %s", list.getRef(i).title);
+    }
+    printf(" (%d)\n", cast<int>(query.count()));
+    list.destroy();
+    query.destroy();
+}
+
+frame activeAuthors(join: *JoinClause) {
+    join.on("users.id", "=", "posts.user_id").where("users.active", "=", SqlValue.Integer(1));
+}
+
+frame byName(join: *JoinClause) {
+    join.on("u.id", "=", "posts.user_id").orOn("u.id", "=", "posts.editor_id");
+}
+
+frame main() ret int {
+    local db: SQLite = SQLite.open(":memory:");
+    db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, active INTEGER)");
+    db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER, editor_id INTEGER, title TEXT)");
+    db.exec("INSERT INTO users VALUES (1,'ada',1),(2,'bob',0),(3,'cy',1)");
+    db.exec("INSERT INTO posts VALUES (1,1,NULL,'one'),(2,2,3,'two'),(3,9,NULL,'orphan'),(4,1,2,'four')");
+
+    local q: ModelQuery<Post> = posts(&db);
+    q.join("users", "users.id", "=", "posts.user_id").where("users.name", SqlValue.Text("ada")).orderBy("id", false);
+    show("join", &q);
+
+    q = posts(&db);
+    q.leftJoin("users", "users.id", "=", "user_id").whereNull("users.id");
+    show("left", &q);
+
+    q = posts(&db);
+    q.join("users", activeAuthors).where("title", "!=", SqlValue.Text("four"));
+    show("closure", &q);
+
+    q = posts(&db);
+    q.join("users as u", byName).where("u.name", SqlValue.Text("cy")).orderBy("id", false);
+    show("alias", &q);
+
+    q = posts(&db);
+    q.join("users as u", byName).distinct().orderBy("id", false);
+    show("distinct", &q);
+
+    q = posts(&db);
+    q.rightJoin("users", "users.id", "=", "posts.user_id").orderBy("users.id", false);
+    local names: Array<String> = q.pluckText("users.name");
+    printf("right:");
+    loop (local i: int = 0; i < names.len(); i = i + 1) {
+        printf(" %s", names.getRef(i).data);
+        names.getRef(i).destroy();
+    }
+    printf("\n");
+    names.destroy();
+    q.destroy();
+
+    q = posts(&db);
+    q.crossJoin("users").where("users.id", SqlValue.Integer(2));
+    printf("cross: %d\n", cast<int>(q.count()));
+    q.destroy();
+
+    q = posts(&db);
+    q.join("users", "users.id", "=", "posts.user_id");
+    try {
+        q.delete();
+    } catch (message: string) {
+        printf("delete: %s\n", message);
+    }
+    try {
+        q.join("users; DROP", "a", "=", "b");
+    } catch (message: string) {
+        printf("table: %s\n", message);
+    }
+    try {
+        q.join("users", "users.id", "~", "posts.user_id");
+    } catch (message: string) {
+        printf("operator: %s\n", message);
+    }
+    try {
+        q.where("users..id", SqlValue.Integer(1)).count();
+    } catch (message: string) {
+        printf("column: %s\n", message);
+    }
+    q.destroy();
+    db.close();
+    return 0;
+}
+`,
+        out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
+      );
+      const run = spawnSync(exe, [], { encoding: "utf8", timeout: 10_000 });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      expect(run.stdout).toBe(`join: one four (2)
+left: orphan (1)
+closure: one (1)
+alias: two (1)
+distinct: one two four (3)
+right: ada ada bob cy
+cross: 4
+delete: Updates and deletes do not support joins
+table: Invalid SQL identifier
+operator: Invalid query operator
+column: Invalid SQL identifier
+`);
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+    }
+  },
+  90_000,
+);

@@ -8,6 +8,7 @@ import strcmp from "std/c.bpl";
 export [SqlValue];
 export [SqlRow];
 export [ModelQuery];
+export [JoinClause];
 export [ModelPage];
 export [ModelCollection];
 export [Related];
@@ -67,7 +68,7 @@ global PREDICATE_BETWEEN: int = 4;
 # column operator other.
 global PREDICATE_COLUMNS: int = 5;
 # [NOT] EXISTS (SELECT 1 FROM other AS related WHERE related.foreign =
-# source.column), or column IN (SELECT foreign FROM other WHERE pivot = ?)
+# table.column), or column IN (SELECT foreign FROM other WHERE pivot = ?)
 # when `pivot` is set.
 global PREDICATE_RELATED: int = 6;
 
@@ -120,29 +121,151 @@ struct Ordering {
     descending: bool,
 }
 
+# One ON condition: `first operator second` over two columns, or
+# `first operator ?` with a bound value when `hasValue` is set.
+struct JoinCondition {
+    disjunction: bool,
+    first: string,
+    operator: string,
+    second: string,
+    value: SqlValue,
+    hasValue: bool,
+}
+
+# A joined table and its ON conditions, as Laravel's JoinClause. Identifiers
+# and text values are borrowed until the query runs.
+struct JoinClause {
+    kind: string,
+    table: string,
+    conditions: Array<JoinCondition>,
+
+    frame new(kind: string, table: string) ret JoinClause {
+        if (table == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        local checked: StringBuilder = StringBuilder.new(32);
+        try {
+            appendTable(&checked, table);
+        } catch (message: string) {
+            checked.destroy();
+            throw message;
+        }
+        checked.destroy();
+        return JoinClause { kind: kind, table: table, conditions: Array<JoinCondition>.new(1) };
+    }
+
+    frame destroy(this: *JoinClause) {
+        this.conditions.destroy();
+    }
+
+    frame addColumns(this: *JoinClause, disjunction: bool, first: string, operator: string, second: string) ret *JoinClause {
+        if ((first == nullptr) || (second == nullptr)) {
+            throw "Missing SQL identifier";
+        }
+        this.conditions.push(JoinCondition { disjunction: disjunction, first: first, operator: columnOperator(operator), second: second, value: SqlValue.Null, hasValue: false });
+        return this;
+    }
+
+    # ON first operator second, comparing two columns.
+    frame on(this: *JoinClause, first: string, operator: string, second: string) ret *JoinClause {
+        return this.addColumns(false, first, operator, second);
+    }
+
+    frame orOn(this: *JoinClause, first: string, operator: string, second: string) ret *JoinClause {
+        return this.addColumns(true, first, operator, second);
+    }
+
+    frame addValue(this: *JoinClause, disjunction: bool, column: string, operator: string, value: SqlValue) ret *JoinClause {
+        if (column == nullptr) {
+            throw "Missing SQL identifier";
+        }
+        local sql: string = comparison(operator, value);
+        this.conditions.push(JoinCondition { disjunction: disjunction, first: column, operator: sql, second: nullptr, value: value, hasValue: !isNull(value) });
+        return this;
+    }
+
+    # A condition against a bound value, as $join->where(...). A null value
+    # with = or != becomes IS NULL or IS NOT NULL.
+    frame where(this: *JoinClause, column: string, operator: string, value: SqlValue) ret *JoinClause {
+        return this.addValue(false, column, operator, value);
+    }
+
+    frame orWhere(this: *JoinClause, column: string, operator: string, value: SqlValue) ret *JoinClause {
+        return this.addValue(true, column, operator, value);
+    }
+
+    frame whereNull(this: *JoinClause, column: string) ret *JoinClause {
+        return this.addValue(false, column, "=", SqlValue.Null);
+    }
+
+    frame whereNotNull(this: *JoinClause, column: string) ret *JoinClause {
+        return this.addValue(false, column, "!=", SqlValue.Null);
+    }
+
+    frame append(this: *JoinClause, sql: *StringBuilder, prefix: string) {
+        sql.appendChar(' ');
+        sql.append(this.kind);
+        sql.appendChar(' ');
+        appendTable(sql, this.table);
+        if (strcmp(this.kind, "CROSS JOIN") == 0) {
+            return;
+        }
+        if (this.conditions.len() == 0) {
+            throw "Join requires at least one condition";
+        }
+        sql.append(" ON ");
+        loop (local i: int = 0; i < this.conditions.len(); i = i + 1) {
+            local condition: *JoinCondition = this.conditions.getRef(i);
+            if (i > 0) {
+                if (condition.disjunction) {
+                    sql.append(" OR ");
+                } else {
+                    sql.append(" AND ");
+                }
+            }
+            appendIdentifiers(sql, condition.first, false, prefix);
+            sql.append(condition.operator);
+            if (condition.second != nullptr) {
+                appendIdentifiers(sql, condition.second, false, prefix);
+            }
+        }
+    }
+
+    frame bind(this: *JoinClause, statement: *Statement, first: int) ret int {
+        local index: int = first;
+        loop (local i: int = 0; i < this.conditions.len(); i = i + 1) {
+            local condition: *JoinCondition = this.conditions.getRef(i);
+            if (condition.hasValue) {
+                bindValue(statement, index, condition.value);
+                index = index + 1;
+            }
+        }
+        return index;
+    }
+}
+
 frame identifierChar(ch: char) ret bool {
     return ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '_');
 }
 
 # A projection contains comma-separated identifiers. All identifiers are
-# checked and quoted so keywords work as column names.
+# checked and quoted so keywords work as column names. A qualified
+# `table.column` names another table (such as a joined one) and is written
+# without `prefix`.
 frame appendIdentifiers(out: *StringBuilder, names: string, list: bool, prefix: string) {
     if (names == nullptr) {
         throw "Missing SQL identifier";
     }
     local i: int = 0;
     loop {
-        out.append(prefix);
-        out.appendChar('"');
-        local start: int = i;
-        loop (identifierChar(names[i])) {
-            out.appendChar(names[i]);
-            i = i + 1;
+        if (!qualifiedAt(names, i)) {
+            out.append(prefix);
         }
-        if (i == start) {
-            throw "Invalid SQL identifier";
+        i = appendSegment(out, names, i);
+        if (names[i] == '.') {
+            out.appendChar('.');
+            i = appendSegment(out, names, i + 1);
         }
-        out.appendChar('"');
         if (names[i] == 0) {
             return;
         }
@@ -151,6 +274,49 @@ frame appendIdentifiers(out: *StringBuilder, names: string, list: bool, prefix: 
         }
         out.appendChar(',');
         i = i + 1;
+    }
+}
+
+# Whether the identifier starting at `start` is qualified with a table.
+frame qualifiedAt(names: string, start: int) ret bool {
+    local i: int = start;
+    loop (identifierChar(names[i])) {
+        i = i + 1;
+    }
+    return names[i] == '.';
+}
+
+# Quotes one identifier segment and returns the index after it.
+frame appendSegment(out: *StringBuilder, names: string, start: int) ret int {
+    local i: int = start;
+    out.appendChar('"');
+    loop (identifierChar(names[i])) {
+        out.appendChar(names[i]);
+        i = i + 1;
+    }
+    if (i == start) {
+        throw "Invalid SQL identifier";
+    }
+    out.appendChar('"');
+    return i;
+}
+
+# A table reference, optionally aliased as Laravel writes it: "users as u".
+frame appendTable(out: *StringBuilder, name: string) {
+    if (name == nullptr) {
+        throw "Missing SQL identifier";
+    }
+    local i: int = appendSegment(out, name, 0);
+    if (name[i] == 0) {
+        return;
+    }
+    if ((name[i] != ' ') || ((name[i + 1] != 'a') && (name[i + 1] != 'A')) || ((name[i + 2] != 's') && (name[i + 2] != 'S')) || (name[i + 3] != ' ')) {
+        throw "Invalid SQL identifier";
+    }
+    out.append(" AS ");
+    i = appendSegment(out, name, i + 4);
+    if (name[i] != 0) {
+        throw "Invalid SQL identifier";
     }
 }
 
@@ -268,15 +434,80 @@ struct ModelQuery<T> {
     limitCount: long,
     offsetCount: long,
     writePrefix: String,
+    joins: Array<JoinClause>,
+    distinctRows: bool,
 
     frame new(database: *SQLite, table: string, projection: string, decode: Func<T>(*Statement), release: Func<void>(*T)) ret ModelQuery<T> {
-        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr) };
+        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr), joins: Array<JoinClause>.new(0), distinctRows: false };
     }
 
     frame destroy(this: *ModelQuery<T>) {
         this.predicates.destroy();
         this.orders.destroy();
         this.writePrefix.destroy();
+        loop (local i: int = 0; i < this.joins.len(); i = i + 1) {
+            this.joins.getRef(i).destroy();
+        }
+        this.joins.destroy();
+    }
+
+    # Joins `table` ON first operator second, as Laravel's join(). Unqualified
+    # columns elsewhere in the query name this model's table; qualify joined
+    # columns as "table.column". The table may carry an alias: "users as u".
+    frame join(this: *ModelQuery<T>, table: string, first: string, operator: string, second: string) ret *ModelQuery<T> {
+        return this.addJoin("INNER JOIN", table, first, operator, second);
+    }
+
+    frame leftJoin(this: *ModelQuery<T>, table: string, first: string, operator: string, second: string) ret *ModelQuery<T> {
+        return this.addJoin("LEFT JOIN", table, first, operator, second);
+    }
+
+    frame rightJoin(this: *ModelQuery<T>, table: string, first: string, operator: string, second: string) ret *ModelQuery<T> {
+        return this.addJoin("RIGHT JOIN", table, first, operator, second);
+    }
+
+    frame crossJoin(this: *ModelQuery<T>, table: string) ret *ModelQuery<T> {
+        this.joins.push(JoinClause.new("CROSS JOIN", table));
+        return this;
+    }
+
+    # A join whose ON clause the callback builds, as join($table, function
+    # ($join) { ... }); the callback adds on(), orOn() and where() conditions.
+    frame join(this: *ModelQuery<T>, table: string, build: Lambda<void>(*JoinClause)) ret *ModelQuery<T> {
+        return this.joinWith("INNER JOIN", table, build);
+    }
+
+    frame leftJoin(this: *ModelQuery<T>, table: string, build: Lambda<void>(*JoinClause)) ret *ModelQuery<T> {
+        return this.joinWith("LEFT JOIN", table, build);
+    }
+
+    frame rightJoin(this: *ModelQuery<T>, table: string, build: Lambda<void>(*JoinClause)) ret *ModelQuery<T> {
+        return this.joinWith("RIGHT JOIN", table, build);
+    }
+
+    frame addJoin(this: *ModelQuery<T>, kind: string, table: string, first: string, operator: string, second: string) ret *ModelQuery<T> {
+        local clause: JoinClause = JoinClause.new(kind, table);
+        try {
+            clause.on(first, operator, second);
+        } catch (message: string) {
+            clause.destroy();
+            throw message;
+        }
+        this.joins.push(clause);
+        return this;
+    }
+
+    frame joinWith(this: *ModelQuery<T>, kind: string, table: string, build: Lambda<void>(*JoinClause)) ret *ModelQuery<T> {
+        this.joins.push(JoinClause.new(kind, table));
+        build(this.joins.getRef(this.joins.len() - 1));
+        return this;
+    }
+
+    # Selects distinct rows, as Laravel's distinct(). count() then counts the
+    # distinct projected rows.
+    frame distinct(this: *ModelQuery<T>) ret *ModelQuery<T> {
+        this.distinctRows = true;
+        return this;
     }
 
     frame addPredicate(this: *ModelQuery<T>, disjunction: bool, column: string, operator: string, value: SqlValue, values: *Array<SqlValue>, arity: int) ret *ModelQuery<T> {
@@ -625,6 +856,14 @@ struct ModelQuery<T> {
         }
     }
 
+    frame bindJoins(this: *ModelQuery<T>, statement: *Statement, first: int) ret int {
+        local index: int = first;
+        loop (local i: int = 0; i < this.joins.len(); i = i + 1) {
+            index = this.joins.getRef(i).bind(statement, index);
+        }
+        return index;
+    }
+
     # Binds filter parameters starting at `first` and returns the next index.
     # Omitted empty groups hold no parameters.
     frame bindWhere(this: *ModelQuery<T>, statement: *Statement, first: int) ret int {
@@ -656,7 +895,7 @@ struct ModelQuery<T> {
                 sql.append(", ");
             }
             local order: Ordering = this.orders.get(i);
-            appendIdentifiers(sql, order.column, false, "source.");
+            appendIdentifiers(sql, order.column, false, this.qualifier());
             if (order.descending) {
                 sql.append(" DESC");
             }
@@ -667,7 +906,7 @@ struct ModelQuery<T> {
     frame prepareWith(this: *ModelQuery<T>, sql: *StringBuilder, trailing: int, first: long, second: long) ret Statement {
         local statement: Statement = this.database.prepare(sql.toString());
         try {
-            local next: int = this.bindWhere(&statement, 1);
+            local next: int = this.bindWhere(&statement, this.bindJoins(&statement, 1));
             if (trailing > 0) {
                 statement.bindInt(next, first);
             }
@@ -684,8 +923,11 @@ struct ModelQuery<T> {
     frame appendSource(this: *ModelQuery<T>, sql: *StringBuilder) {
         sql.append(" FROM ");
         appendIdentifiers(sql, this.table, false, "");
-        sql.append(" AS source");
-        this.appendWhere(sql, "source.");
+        local prefix: string = this.qualifier();
+        loop (local i: int = 0; i < this.joins.len(); i = i + 1) {
+            this.joins.getRef(i).append(sql, prefix);
+        }
+        this.appendWhere(sql, prefix);
     }
 
     frame prepare(this: *ModelQuery<T>, limit: long, offset: long) ret Statement {
@@ -697,7 +939,10 @@ struct ModelQuery<T> {
         local owner: *StringBuilder = &sql;
         defer owner.destroy();
         sql.append("SELECT ");
-        appendIdentifiers(&sql, columns, true, "source.");
+        if (this.distinctRows) {
+            sql.append("DISTINCT ");
+        }
+        appendIdentifiers(&sql, columns, true, this.qualifier());
         this.appendSource(&sql);
         this.appendOrders(&sql);
         sql.append(" LIMIT ? OFFSET ?");
@@ -757,8 +1002,15 @@ struct ModelQuery<T> {
         local sql: StringBuilder = StringBuilder.new(96);
         local owner: *StringBuilder = &sql;
         defer owner.destroy();
-        sql.append("SELECT COUNT(*)");
-        this.appendSource(&sql);
+        if (this.distinctRows) {
+            sql.append("SELECT COUNT(*) FROM (SELECT DISTINCT ");
+            appendIdentifiers(&sql, this.projection, true, this.qualifier());
+            this.appendSource(&sql);
+            sql.appendChar(')');
+        } else {
+            sql.append("SELECT COUNT(*)");
+            this.appendSource(&sql);
+        }
         local statement: Statement = this.prepareWith(&sql, 0, 0, 0);
         local statementOwner: *Statement = &statement;
         defer statementOwner.close();
@@ -788,7 +1040,7 @@ struct ModelQuery<T> {
         sql.append("SELECT ");
         sql.append(function);
         sql.appendChar('(');
-        appendIdentifiers(&sql, column, false, "source.");
+        appendIdentifiers(&sql, column, false, this.qualifier());
         sql.appendChar(')');
         this.appendSource(&sql);
         local statement: Statement = this.prepareWith(&sql, 0, 0, 0);
@@ -1029,6 +1281,9 @@ struct ModelQuery<T> {
     frame rejectWriteModifiers(this: *ModelQuery<T>) {
         if ((this.orders.len() > 0) || (this.limitCount >= 0) || (this.offsetCount > 0)) {
             throw "Updates and deletes do not support order, limit, or offset";
+        }
+        if (this.joins.len() > 0) {
+            throw "Updates and deletes do not support joins";
         }
     }
 
