@@ -32,7 +32,10 @@ import [ModelQuery], [ModelCollection] from "bpl-laravel/sqlite";
 import [Factory] from "bpl-laravel/factory";
 import * as categoryFactory from "./database/factories/category_factory.bpl";
 import * as orderShipped from "./app/mail/order_shipped.bpl";
+import * as invoicePaid from "./app/notifications/invoice_paid.bpl";
+import [Notifiable], [Notification], [Notifier] from "bpl-laravel/notifications";
 import [Mailer], [MailMessage] from "bpl-laravel/mail";
+import [String] from "std/string.bpl";
 import printf from "std/c.bpl";
 
 frame accept(_input: *StorePostRequest, _req: *Request, _res: *Response) {
@@ -60,6 +63,15 @@ frame main() ret int {
     mailer.assertSent("OrderShipped");
     printf("mail=%s\n", mailer.sent().get(0).getSubject());
     mail.destroy();
+    local notifier: Notifier = Notifier.new(&mailer, &db);
+    local user: Notifiable = Notifiable.new("App\\Models\\User", 1, "taylor@example.com", nullptr);
+    local notification: Notification = invoicePaid.create();
+    local notificationId: String = notifier.send(&user, &notification);
+    notificationId.destroy();
+    printf("notification=%s\n", mailer.sent().get(1).getSubject());
+    notification.destroy();
+    user.destroy();
+    notifier.destroy();
     mailer.destroy();
     local posts: PostController = PostController { status: 200 };
     local _web: RouteHandler[7] = [posts.index, posts.create, posts.store, posts.show, posts.edit, posts.update, posts.destroy];
@@ -149,6 +161,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "Factory [database/factories/category_factory.bpl] created successfully.\n",
       );
       expect(run("make:factory", "Category").status).toBe(2);
+      expect(ok("make:notification", "InvoicePaid")).toBe(
+        "Notification [app/notifications/invoice_paid.bpl] created successfully.\n",
+      );
+      ok("make:notifications-table");
       expect(ok("make:mail", "OrderShipped")).toBe(
         "Mail [app/mail/order_shipped.bpl] created successfully.\n",
       );
@@ -228,6 +244,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "database", "seeders", "category_seeder.bpl"),
         join(app, "database", "factories", "category_factory.bpl"),
         join(app, "app", "mail", "order_shipped.bpl"),
+        join(app, "app", "notifications", "invoice_paid.bpl"),
       ];
       const format = spawnSync(
         "bun",
@@ -241,6 +258,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       const migrated = ok("migrate");
       expect(migrated).toContain(created.slice(0, -4));
       expect(migrated).toContain(changed.slice(0, -4));
+      expect(migrated).toContain("_create_notifications_table");
       expect(ok("migrate:status")).toContain(created.slice(0, -4));
       expect(ok("db:seed", "--class=CategorySeeder")).toBe(
         "Seeding database.\n",
@@ -260,7 +278,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       });
       expect(probeRun.status, probeRun.stderr).toBe(0);
       expect(probeRun.stdout).toBe(
-        "categories=1\nfactory=2 count=3\nmail=Order Shipped\n",
+        "categories=1\nfactory=2 count=3\nmail=Order Shipped\nnotification=Invoice Paid\n",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

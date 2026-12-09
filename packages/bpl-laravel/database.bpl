@@ -437,6 +437,51 @@ struct Blueprint {
         return this.addColumn(name, "datetime");
     }
 
+    # Laravel's SQLite grammar stores UUIDs and ULIDs as varchar.
+    frame uuid(this: *Blueprint, name: string) ret *ColumnDefinition {
+        return this.addColumn(name, "varchar");
+    }
+
+    frame ulid(this: *Blueprint, name: string) ret *ColumnDefinition {
+        return this.addColumn(name, "varchar");
+    }
+
+    # `{name}_type` and `{name}_id` columns with a composite index, as
+    # Laravel's morphs(); `idType` is "integer" or "varchar" (uuidMorphs).
+    frame addMorphs(this: *Blueprint, name: string, idType: string, nullable: bool) {
+        local typeColumn: StringBuilder = StringBuilder.new(32);
+        local typeOwner: *StringBuilder = &typeColumn;
+        defer typeOwner.destroy();
+        typeColumn.append(name);
+        typeColumn.append("_type");
+        local idColumn: StringBuilder = StringBuilder.new(32);
+        local idOwner: *StringBuilder = &idColumn;
+        defer idOwner.destroy();
+        idColumn.append(name);
+        idColumn.append("_id");
+        local first: *ColumnDefinition = this.addColumn(typeColumn.toString(), "varchar");
+        local second: *ColumnDefinition = this.addColumn(idColumn.toString(), idType);
+        if (nullable) {
+            first.nullable();
+            second.nullable();
+        }
+        typeColumn.appendChar(',');
+        typeColumn.append(idColumn.toString());
+        this.index(typeColumn.toString(), nullptr);
+    }
+
+    frame morphs(this: *Blueprint, name: string) {
+        this.addMorphs(name, "integer", false);
+    }
+
+    frame nullableMorphs(this: *Blueprint, name: string) {
+        this.addMorphs(name, "integer", true);
+    }
+
+    frame uuidMorphs(this: *Blueprint, name: string) {
+        this.addMorphs(name, "varchar", false);
+    }
+
     frame json(this: *Blueprint, name: string) ret *ColumnDefinition {
         return this.addColumn(name, "text");
     }

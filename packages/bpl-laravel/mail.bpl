@@ -483,6 +483,11 @@ struct MailMessage {
         return this;
     }
 
+    # Whether any To, Cc or Bcc address is set.
+    frame hasRecipients(this: *MailMessage) ret bool {
+        return (this.recipients.len() + this.copies.len() + this.blindCopies.len()) > 0;
+    }
+
     frame hasTo(this: *MailMessage, address: string) ret bool {
         return listHas(&this.recipients, address);
     }

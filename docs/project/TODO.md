@@ -252,9 +252,14 @@ describes shipped APIs.
       headers, header-injection checks) and sends them over SMTP with
       STARTTLS or implicit TLS and AUTH PLAIN/LOGIN, to the log, or to the
       array transport with MailFake's assertions, configured from the
-      `MAIL_*` environment; `make:mail` generates a mailable. Markdown
-      mail, queued mail, failover/SES/Postmark transports and
-      notifications remain open. Other generators, custom stubs, and the
+      `MAIL_*` environment; `make:mail` generates a mailable.
+      Notifications go through the mail channel (Laravel's greeting,
+      lines, action and salutation layout, or a custom message) and the
+      database channel (`notifications` table with read/unread helpers),
+      with on-demand notifiables, Notification::fake() assertions,
+      `make:notification` and `make:notifications-table`. Markdown mail,
+      queued mail and notifications, failover/SES/Postmark transports and
+      broadcast/SMS/Slack channels remain open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads

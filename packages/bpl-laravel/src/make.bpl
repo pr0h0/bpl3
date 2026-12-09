@@ -193,6 +193,8 @@ struct MakeCommands {
         console.register("make:job", "Create a queued job <Name>", this.makeJob);
         console.register("make:seeder", "Create a seeder <Name>", this.makeSeeder);
         console.register("make:mail", "Create a mailable <Name>", this.makeMail);
+        console.register("make:notification", "Create a notification <Name>", this.makeNotification);
+        console.register("make:notifications-table", "Create a migration for the notifications table", this.makeNotificationsTable);
         console.register("make:factory", "Create a model factory <Name>Factory [--model=Name]", this.makeFactory);
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
@@ -706,6 +708,75 @@ struct MakeCommands {
             return 1;
         }
         return 0;
+    }
+
+    # Laravel's make:notification: app/notifications/<snake>.bpl with a
+    # create frame holding the stub's mail channel, lines and action.
+    frame makeNotification(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:notification <StudlyName>");
+        }
+        local name: string = argv[0];
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, name);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(768);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [Notification] from \"bpl-laravel/notifications\";");
+        line(&out, "");
+        line(&out, "export create;");
+        line(&out, "");
+        out.append("# The ");
+        out.append(name);
+        line(&out, " notification. Choose channels with via(\"mail\") and");
+        line(&out, "# via(\"database\"), describe the mail with greeting, line, action and");
+        line(&out, "# subject, and the stored row with data(json) or dataFrom<T>(&value).");
+        line(&out, "# Send it with notifier.send(&notifiable, &notification), then destroy it.");
+        line(&out, "frame create() ret Notification {");
+        out.append("    local notification: Notification = Notification.new(\"");
+        out.append(name);
+        line(&out, "\");");
+        line(&out, "    notification.via(\"mail\");");
+        line(&out, "    notification.line(\"The introduction to the notification.\").action(\"Notification Action\", \"https://laravel.com\").line(\"Thank you for using our application!\");");
+        line(&out, "    return notification;");
+        line(&out, "}");
+        if (!this.create("app/notifications", &file, &out, "Notification")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:notifications-table: the database channel's table.
+    frame makeNotificationsTable(this: *MakeCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            return this.usage("make:notifications-table");
+        }
+        local body: StringBuilder = StringBuilder.new(768);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        line(&body, "frame notifications(table: *Blueprint) {");
+        line(&body, "    table.uuid(\"id\").primary();");
+        line(&body, "    table.string(\"type\", 255);");
+        line(&body, "    table.morphs(\"notifiable\");");
+        line(&body, "    table.text(\"data\");");
+        line(&body, "    table.timestamp(\"read_at\").nullable();");
+        line(&body, "    table.timestamps();");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame up(schema: *Schema) {");
+        line(&body, "    schema.create(\"notifications\", notifications);");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame down(schema: *Schema) {");
+        line(&body, "    schema.dropIfExists(\"notifications\");");
+        line(&body, "}");
+        if (this.migration("create_notifications_table", &body)) {
+            return 0;
+        }
+        return 1;
     }
 
     # Laravel's make:factory: database/factories/<snake>.bpl with a

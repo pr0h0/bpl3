@@ -789,8 +789,10 @@ borrowed `*Blueprint` to the callback and execute the compiled statements in
 declaration order. Column types are `id`, `increments`, `integer`,
 `bigInteger`, `foreignId`, `string(name, length)`, `text`, `mediumText`,
 `longText`, `boolean`,
-`double`, `decimal`, `date`, `dateTime`, `timestamp`, `json`, and `binary`,
-with the `timestamps()` and `softDeletes()` shortcuts. They map to Laravel's
+`double`, `decimal`, `date`, `dateTime`, `timestamp`, `json`, `binary`,
+`uuid`, and `ulid`, with the `timestamps()` and `softDeletes()` shortcuts.
+`morphs(name)`, `nullableMorphs(name)`, and `uuidMorphs(name)` add
+`{name}_type` and `{name}_id` columns with their composite index. They map to Laravel's
 SQLite column types. Columns are NOT NULL unless marked `nullable()`.
 Chain `unique()`, `index()`, `primary()`, `defaultInt`, `defaultBool`,
 `defaultText`, `useCurrent()`, `references(column).on(table)` or
@@ -1125,6 +1127,52 @@ when the message has no body, no recipient, or no sender.
 matching the name passed to `mailable`. Markdown mail, queued mail,
 failover transports, and notifications are not implemented yet.
 
+## Notifications
+
+Import `Notifiable`, `Notification`, and `Notifier` from
+`bpl-laravel/notifications`. A `Notifiable` stands for a notifiable model:
+its morph type, key, and the address the mail channel routes to.
+`Notifiable.route(address, name)` is an on-demand notifiable, as
+`Notification::route('mail', ...)`.
+
+```bpl
+local notification: Notification = Notification.new("App\\Notifications\\InvoicePaid");
+notification.via("mail").via("database");
+notification.greeting("Hello!").line("One of your invoices has been paid!").action("View Invoice", url).line("Thank you for using our application!");
+notification.dataFrom<InvoiceData>(&invoice);
+local notifier: Notifier = Notifier.new(&mailer, &db);
+local id: String = notifier.send(&user, &notification);
+```
+
+`via` accepts `mail` and `database`. Other drivers throw Laravel's `Driver
+[x] not supported.`. The mail channel builds Laravel's notification email
+as text and HTML parts. It starts with the greeting (`Hello!`, or
+`Whoops!` after `error()`), then lists the intro lines and the action
+button colored by level (`success()`, `error()`), then the outro lines and
+the salutation (`Regards,` and `APP_NAME` by default). When there is an
+action, a subcopy repeats its URL. HTML parts escape every value. The
+subject defaults to the type's base name in title case (`Invoice Paid`).
+`mailUsing(&message)` sends a copy of your own `MailMessage` instead, as
+`toMail()` returning a mailable. Notifiables without an address get no
+mail, as in Laravel.
+
+The database channel inserts a row into Laravel's `notifications` table
+(`make:notifications-table`). The row holds a UUID, the type, the
+notifiable's morph type and key, the `data` JSON from `data(json)` or
+compact `dataFrom<T>`, a null `read_at`, and `Y-m-d H:i:s` UTC timestamps.
+`notifications(&user)` and `unreadNotifications(&user)` return
+`DatabaseNotification` rows, newest first. `count`, `unreadCount`,
+`markAsRead(id)`, `markAsUnread(id)`, `markAllAsRead(&user)`, and
+`deleteNotification(id)` cover the Notifiable trait's helpers.
+
+`notifier.fake()` records sends instead, as `Notification::fake()`.
+`assertSentTo`, `assertSentToTimes`, `assertNotSentTo`,
+`assertSentOnDemand`, `assertSentTimes`, `assertNothingSent`,
+`assertNothingSentTo`, and `assertCount` throw Laravel's messages, and
+`sentVia(&user, type, channel)` checks the channels used. Queued
+notifications and other channels, such as broadcast, SMS, and Slack, are
+not implemented yet.
+
 ## Localization
 
 Import `Translator`, `Replacements`, and `Lang` from
@@ -1202,6 +1250,8 @@ starter layout under `basePath`:
 | `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
 | `make:factory PostFactory [--model=Post]`            | `database/factories/post_factory.bpl`                                  |
 | `make:mail OrderShipped`                             | `app/mail/order_shipped.bpl`                                           |
+| `make:notification InvoicePaid`                      | `app/notifications/invoice_paid.bpl`                                   |
+| `make:notifications-table`                           | a `create_notifications_table` migration for the database channel      |
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
 | `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
 
@@ -1228,7 +1278,8 @@ rewrites `database/seeders.bpl`, whose `defineSeeders(seeders)` the starter
 passes to `MigrationCommands.seeders`. `make:factory` writes a
 `definition` and a `factory(&repository)` frame for the model named by
 `--model` or by the class name without `Factory`. `make:mail` writes a `build(message)` frame that names the mailable and
-sets its subject from the class name ("Order Shipped").
+sets its subject from the class name ("Order Shipped"). `make:notification`
+writes a `create()` frame with the stub's mail channel, lines, and action.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in
