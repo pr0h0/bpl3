@@ -192,6 +192,7 @@ struct MakeCommands {
         console.register("make:cache-table", "Create a migration for the cache database tables", this.makeCacheTable);
         console.register("make:job", "Create a queued job <Name>", this.makeJob);
         console.register("make:seeder", "Create a seeder <Name>", this.makeSeeder);
+        console.register("make:mail", "Create a mailable <Name>", this.makeMail);
         console.register("make:factory", "Create a model factory <Name>Factory [--model=Name]", this.makeFactory);
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
@@ -659,6 +660,49 @@ struct MakeCommands {
             return 1;
         }
         if (!this.writeSeederRegistry()) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:mail: app/mail/<snake>.bpl with a build frame that
+    # names the mailable and sets its default subject, the class name as a
+    # headline ("OrderShipped" becomes "Order Shipped").
+    frame makeMail(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:mail <StudlyName>");
+        }
+        local name: string = argv[0];
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, name);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(512);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [MailMessage] from \"bpl-laravel/mail\";");
+        line(&out, "");
+        line(&out, "export build;");
+        line(&out, "");
+        out.append("# The ");
+        out.append(name);
+        line(&out, " mailable. Add the recipients and content, such as");
+        line(&out, "# message.recipient(address, name).html(views.render(...)), then send it");
+        line(&out, "# with mailer.send(message).");
+        line(&out, "frame build(message: *MailMessage) {");
+        out.append("    message.mailable(\"");
+        out.append(name);
+        out.append("\").subject(\"");
+        loop (local i: int = 0; name[i] != 0; i = i + 1) {
+            if ((i > 0) && isUpper(name[i]) && !isUpper(name[i - 1])) {
+                out.appendChar(' ');
+            }
+            out.appendChar(name[i]);
+        }
+        line(&out, "\");");
+        line(&out, "}");
+        if (!this.create("app/mail", &file, &out, "Mail")) {
             return 1;
         }
         return 0;

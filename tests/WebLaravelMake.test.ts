@@ -31,6 +31,8 @@ import [SQLite], [Statement] from "bpl-sqlite";
 import [ModelQuery], [ModelCollection] from "bpl-laravel/sqlite";
 import [Factory] from "bpl-laravel/factory";
 import * as categoryFactory from "./database/factories/category_factory.bpl";
+import * as orderShipped from "./app/mail/order_shipped.bpl";
+import [Mailer], [MailMessage] from "bpl-laravel/mail";
 import printf from "std/c.bpl";
 
 frame accept(_input: *StorePostRequest, _req: *Request, _res: *Response) {
@@ -49,6 +51,16 @@ frame main() ret int {
     made.destroy();
     factory.destroy();
     query.destroy();
+    local mailer: Mailer = Mailer.array();
+    mailer.alwaysFrom("hello@example.com", nullptr);
+    local mail: MailMessage = MailMessage.new();
+    orderShipped.build(&mail);
+    mail.recipient("taylor@example.com", nullptr).text("Shipped");
+    mailer.send(&mail);
+    mailer.assertSent("OrderShipped");
+    printf("mail=%s\n", mailer.sent().get(0).getSubject());
+    mail.destroy();
+    mailer.destroy();
     local posts: PostController = PostController { status: 200 };
     local _web: RouteHandler[7] = [posts.index, posts.create, posts.store, posts.show, posts.edit, posts.update, posts.destroy];
     local photos: ApiPhotoController = ApiPhotoController { status: 200 };
@@ -137,6 +149,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "Factory [database/factories/category_factory.bpl] created successfully.\n",
       );
       expect(run("make:factory", "Category").status).toBe(2);
+      expect(ok("make:mail", "OrderShipped")).toBe(
+        "Mail [app/mail/order_shipped.bpl] created successfully.\n",
+      );
       expect(ok("make:seeder", "CategorySeeder")).toBe(
         "Seeder [database/seeders/category_seeder.bpl] created successfully.\n",
       );
@@ -212,6 +227,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "database", "seeders.bpl"),
         join(app, "database", "seeders", "category_seeder.bpl"),
         join(app, "database", "factories", "category_factory.bpl"),
+        join(app, "app", "mail", "order_shipped.bpl"),
       ];
       const format = spawnSync(
         "bun",
@@ -243,7 +259,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         timeout: 10_000,
       });
       expect(probeRun.status, probeRun.stderr).toBe(0);
-      expect(probeRun.stdout).toBe("categories=1\nfactory=2 count=3\n");
+      expect(probeRun.stdout).toBe(
+        "categories=1\nfactory=2 count=3\nmail=Order Shipped\n",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -247,8 +247,15 @@ describes shipped APIs.
       task scheduler runs commands and callbacks on cron expressions with
       Laravel's frequency helpers, time windows, filters, environments,
       hooks and overlap locks through `schedule:run`, `schedule:list`,
-      `schedule:test` and `schedule:work` (UTC only). Other
-      generators, custom stubs, and the remaining subsystems are open.
+      `schedule:test` and `schedule:work` (UTC only). The mailer builds
+      MIME messages (multipart text/HTML, base64 attachments, RFC 2047
+      headers, header-injection checks) and sends them over SMTP with
+      STARTTLS or implicit TLS and AUTH PLAIN/LOGIN, to the log, or to the
+      array transport with MailFake's assertions, configured from the
+      `MAIL_*` environment; `make:mail` generates a mailable. Markdown
+      mail, queued mail, failover/SES/Postmark transports and
+      notifications remain open. Other generators, custom stubs, and the
+      remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads
       Laravel-style JSON locale and group files with fallback locales,

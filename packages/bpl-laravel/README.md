@@ -1077,6 +1077,54 @@ renders `components/alert.blade.html`, `<x-forms.input>` renders
   markup that `{{ }}` writes unescaped; `isEmpty()`, `isNotEmpty()`, and
   `hasActualContent()` test them.
 
+## Mail
+
+Import `Mailer` and `MailMessage` from `bpl-laravel/mail`. A `MailMessage`
+holds what a Laravel mailable's envelope, content, and attachments
+describe. `from` and `to` are reserved words in BPL, so the sender and
+recipient setters are `sender` and `recipient`:
+
+```bpl
+local message: MailMessage = MailMessage.new();
+message.mailable("OrderShipped").recipient("taylor@example.com", "Taylor").cc("ops@example.com", nullptr).subject("Order Shipped").text("Your order shipped.").html(page.data);
+message.attach("storage/invoice.pdf", nullptr, "application/pdf");
+mailer.send(&message);
+message.destroy();
+```
+
+`bcc`, `replyTo`, `header(name, value)`, and `attachData(name, bytes,
+length, mime)` complete the builder. Every value is copied. Addresses and
+header values that contain CR or LF are rejected. `render(timestamp)`
+produces the MIME message: quoted-printable text and HTML parts (as
+`multipart/alternative` when both are set), base64 attachments in
+`multipart/mixed`, RFC 2047 encoded words for non-ASCII subjects and
+names, a `Message-ID` on the sender's domain, and no `Bcc` header.
+
+`Mailer.fromEnvironment()` follows `config/mail.php`. `MAIL_MAILER` is
+`smtp`, `log` (the default), or `array`. The SMTP mailer reads `MAIL_HOST`
+(`127.0.0.1`), `MAIL_PORT` (`2525`), `MAIL_USERNAME`, `MAIL_PASSWORD`,
+`MAIL_SCHEME` (`smtp` upgrades with STARTTLS when the server offers it, and
+`smtps` uses TLS from the start), and `MAIL_EHLO_DOMAIN`. The log mailer
+appends each message to `MAIL_LOG_PATH` (`storage/logs/laravel.log`) as a
+`[Y-m-d H:i:s] <env>.DEBUG:` entry. `MAIL_FROM_ADDRESS`
+(`hello@example.com`) and `MAIL_FROM_NAME` (`APP_NAME`) set the default
+sender, as `alwaysFrom(address, name)` does. `Mailer.smtp(host, port,
+username, password, scheme)`, `Mailer.log(path)`, and `Mailer.array()`
+create a mailer directly. SMTP delivery follows Symfony's ESMTP transport:
+EHLO (or HELO when EHLO is refused), STARTTLS when offered, AUTH PLAIN or LOGIN, one `RCPT TO`
+per To, Cc, and Bcc address, dot-stuffed `DATA`, and `QUIT`. A rejected
+command throws Symfony's `Expected response code "250" but got code "550",
+with message "..."`. `send` first throws Symfony's validation messages
+when the message has no body, no recipient, or no sender.
+
+`mailer.fake()` switches to the array transport, as `Mail::fake()` does.
+`sent()` lists the kept messages, whose `hasTo`, `hasCc`, `hasBcc`,
+`hasReplyTo`, `hasFrom`, `hasSubject`, and `hasAttachment` inspect them.
+`assertSent(name)`, `assertSentTimes(name, n)`, `assertNotSent(name)`,
+`assertNothingSent()`, and `assertSentCount(n)` throw Laravel's messages,
+matching the name passed to `mailable`. Markdown mail, queued mail,
+failover transports, and notifications are not implemented yet.
+
 ## Localization
 
 Import `Translator`, `Replacements`, and `Lang` from
@@ -1153,6 +1201,7 @@ starter layout under `basePath`:
 | `make:job SendWelcomeEmail`                          | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry    |
 | `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
 | `make:factory PostFactory [--model=Post]`            | `database/factories/post_factory.bpl`                                  |
+| `make:mail OrderShipped`                             | `app/mail/order_shipped.bpl`                                           |
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
 | `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
 
@@ -1178,7 +1227,8 @@ calls every job's `register`. The starter passes it to `QueueCommands`.
 rewrites `database/seeders.bpl`, whose `defineSeeders(seeders)` the starter
 passes to `MigrationCommands.seeders`. `make:factory` writes a
 `definition` and a `factory(&repository)` frame for the model named by
-`--model` or by the class name without `Factory`.
+`--model` or by the class name without `Factory`. `make:mail` writes a `build(message)` frame that names the mailable and
+sets its subject from the class name ("Order Shipped").
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in
