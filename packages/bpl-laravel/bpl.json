@@ -18,6 +18,7 @@
     "database.bpl",
     "view.bpl",
     "encryption.bpl",
-    "cache.bpl"
+    "cache.bpl",
+    "events.bpl"
   ]
 }

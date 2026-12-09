@@ -564,6 +564,54 @@ if (lock.get()) {
 `CacheCommands.new(connect).register(&console)` adds `cache:clear` and
 `cache:forget <key>` for the database store. They print Laravel's messages.
 
+## Events
+
+`bpl-laravel/events` provides Laravel's event dispatcher.
+
+- **Typed events:** events are structs, and listeners receive a borrowed
+  pointer to the dispatched value. Listeners run in registration order.
+- **Named events:** `listenNamed(pattern, handler)` and
+  `dispatchNamed(name, payload)` carry a string payload. Patterns may use
+  `*` wildcards (`user.*`), as with `Str::is`.
+
+```bpl
+import [Events] from "bpl-laravel/events";
+
+struct OrderShipped {
+    id: int,
+}
+
+local events: Events = Events.new();
+events.listen<OrderShipped>(mailer.onShipped);  # bound method or frame
+events.listenStoppable<OrderShipped>(audit);    # return false to stop
+events.listenNamed("user.*", logActivity);      # handler(name, payload)
+
+local event: OrderShipped = OrderShipped { id: 7 };
+events.dispatch<OrderShipped>(&event);
+events.dispatchNamed("user.login", "42");
+```
+
+- **Stopping propagation:** a stoppable listener that returns `false` stops
+  later listeners, as returning `false` does in Laravel. `dispatch` then
+  returns `false`.
+- **Exceptions:** a listener's exception propagates to the dispatcher.
+- **Changing listeners:** listeners cannot be added or removed while an
+  event is being dispatched.
+- **Inspecting and removing:** `hasListeners<T>()`,
+  `hasNamedListeners(name)`, `forget<T>()` and `forgetNamed(pattern)`.
+- **Faking for tests:**
+  - `fake()` records every later event instead of running listeners.
+    `fakeOnly<T>()` and `fakeNamed(pattern)` fake selected events and let
+    the rest run. `unfake()` restores dispatching.
+  - Assertions throw Laravel's messages: `assertDispatched<T>()`,
+    `assertDispatchedTimes<T>(n)`, `assertNotDispatched<T>()`,
+    `assertDispatchedNamed(name)`, `assertNotDispatchedNamed(name)` and
+    `assertNothingDispatched()`. `dispatched<T>()` and
+    `dispatchedNamed(name)` return counts.
+- **Subscribers:** a subscriber is a struct whose `subscribe(&events)`
+  method registers its bound listeners.
+- **Not yet supported:** queued listeners.
+
 ## Schema builder and migrations
 
 Import `Schema`, `Blueprint`, `Migrator`, and `MigrationCommands` from
@@ -901,5 +949,5 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes queues, events, mail, other cache stores, and the remaining
+includes queues, queued listeners, mail, other cache stores, and the remaining
 Artisan generators.

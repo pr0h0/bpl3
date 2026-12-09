@@ -230,7 +230,9 @@ describes shipped APIs.
       `key:generate` sets the application key. The database and array
       cache stores support Laravel's repository API, PHP-serialized values,
       atomic locks, `make:cache-table`, `cache:clear` and `cache:forget`;
-      file, Redis and tagged caches remain open. Other
+      file, Redis and tagged caches remain open. The event dispatcher
+      supports typed and named (wildcard) events, stoppable listeners and
+      fakes with Laravel's assertions; queued listeners remain open. Other
       generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows.
