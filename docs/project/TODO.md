@@ -290,8 +290,10 @@ describes shipped APIs.
       token/basic auth, JSON/form/raw bodies, query data, timeouts,
       retries, RequestException) and Http::fake() with URL stubs,
       sequences, stray-request prevention and assertions, and multipart
-      uploads (attach/asMultipart in Guzzle's format, hasFile); pools,
-      middleware and redirects remain open. Other generators, custom stubs, and the
+      uploads (attach/asMultipart in Guzzle's format, hasFile), and
+      Guzzle's redirect following (method/body rewriting, cross-origin
+      credential stripping, maxRedirects/withoutRedirecting, recorded
+      hops); pools, middleware and cookies remain open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads

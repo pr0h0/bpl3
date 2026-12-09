@@ -504,6 +504,114 @@ frame setPair(list: *Array<HeaderPair>, name: string, value: string) {
     list.push(HeaderPair { name: String.new(name), value: String.new(value) });
 }
 
+frame removePair(list: *Array<HeaderPair>, name: string) {
+    local index: int = findPair(list, name);
+    if (index >= 0) {
+        list.getRef(index).name.destroy();
+        list.getRef(index).value.destroy();
+        list.removeAt(index);
+    }
+}
+
+# Bytes copied into a String that keeps its exact length.
+frame bytesString(data: string, length: int) ret String {
+    local bytes: string = cast<string>(malloc(cast<long>(length) + cast<long>(1)));
+    if (bytes == nullptr) {
+        throw "Out of memory";
+    }
+    if (length > 0) {
+        memcpy(cast<*void>(bytes), cast<*void>(data), cast<ulong>(length));
+    }
+    bytes[length] = 0;
+    return String { data: bytes, length: length };
+}
+
+# The index just past "scheme://authority" in `url`, or 0.
+frame originEnd(url: string) ret int {
+    local i: int = 0;
+    loop ((url[i] != 0) && (url[i] != ':') && (url[i] != '/')) {
+        i = i + 1;
+    }
+    if ((url[i] != ':') || (url[i + 1] != '/') || (url[i + 2] != '/')) {
+        return 0;
+    }
+    i = i + 3;
+    loop ((url[i] != 0) && (url[i] != '/') && (url[i] != '?') && (url[i] != '#')) {
+        i = i + 1;
+    }
+    return i;
+}
+
+# UriComparator::isCrossOrigin: a different scheme, host or port.
+frame crossOrigin(source: string, target: string) ret bool {
+    local a: int = originEnd(source);
+    local b: int = originEnd(target);
+    return (a != b) || (strncasecmp(source, target, cast<ulong>(a)) != 0);
+}
+
+# Resolves a Location header against the request URL (RFC 3986 reference
+# resolution, without dot-segment removal).
+frame resolveLocation(base: string, location: string) ret String {
+    local out: StringBuilder = StringBuilder.new(128);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    local origin: int = originEnd(base);
+    if (originEnd(location) > 0) {
+        out.append(location);
+    } else if ((location[0] == '/') && (location[1] == '/')) {
+        local colon: int = 0;
+        loop ((base[colon] != 0) && (base[colon] != ':')) {
+            colon = colon + 1;
+        }
+        loop (local i: int = 0; i <= colon; i = i + 1) {
+            out.appendChar(base[i]);
+        }
+        out.append(location);
+    } else if (location[0] == '/') {
+        loop (local i: int = 0; i < origin; i = i + 1) {
+            out.appendChar(base[i]);
+        }
+        out.append(location);
+    } else {
+        # The base without its query and fragment.
+        local end: int = origin;
+        loop ((base[end] != 0) && (base[end] != '?') && (base[end] != '#')) {
+            end = end + 1;
+        }
+        if (location[0] == '?') {
+            loop (local i: int = 0; i < end; i = i + 1) {
+                out.appendChar(base[i]);
+            }
+        } else {
+            # Up to the last slash of the path ("/" when it has none).
+            local slash: int = -1;
+            loop (local i: int = origin; i < end; i = i + 1) {
+                if (base[i] == '/') {
+                    slash = i;
+                }
+            }
+            loop (local i: int = 0; i < origin; i = i + 1) {
+                out.appendChar(base[i]);
+            }
+            if (slash < 0) {
+                out.appendChar('/');
+            } else {
+                loop (local i: int = origin; i <= slash; i = i + 1) {
+                    out.appendChar(base[i]);
+                }
+            }
+            local rest: string = location;
+            if ((rest[0] == '.') && (rest[1] == '/')) {
+                rest = cast<string>(&rest[2]);
+            }
+            out.append(rest);
+            return String.new(out.toString());
+        }
+        out.append(location);
+    }
+    return String.new(out.toString());
+}
+
 frame copyPairs(list: *Array<HeaderPair>) ret Array<HeaderPair> {
     local copy: Array<HeaderPair> = Array<HeaderPair>.new(list.len());
     loop (local i: int = 0; i < list.len(); i = i + 1) {
@@ -1018,9 +1126,11 @@ struct PendingRequest {
     retryDelay: int,
     retryThrows: bool,
     files: Array<HttpPart>,
+    followRedirects: bool,
+    redirectLimit: int,
 
     frame new(factory: *Http) ret PendingRequest {
-        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1) };
+        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1), followRedirects: true, redirectLimit: 5 };
         setPair(&request.headers, "User-Agent", "GuzzleHttp/7");
         return request;
     }
@@ -1097,6 +1207,22 @@ struct PendingRequest {
 
     frame asForm(this: *PendingRequest) ret *PendingRequest {
         this.format = BODY_FORM;
+        return this;
+    }
+
+    # withoutRedirecting(): a redirect response is returned as it is.
+    frame withoutRedirecting(this: *PendingRequest) ret *PendingRequest {
+        this.followRedirects = false;
+        return this;
+    }
+
+    # maxRedirects(n): follow at most `n` redirects (Guzzle's default is 5).
+    frame maxRedirects(this: *PendingRequest, count: int) ret *PendingRequest {
+        if (count < 0) {
+            throw "Invalid redirect limit";
+        }
+        this.followRedirects = true;
+        this.redirectLimit = count;
         return this;
     }
 
@@ -1348,10 +1474,9 @@ struct PendingRequest {
         }
         local attempt: int = 1;
         loop {
-            local inner: *HttpResponse = this.factory.fakeResponse(target.data);
-            if (inner == nullptr) {
-                inner = this.transmit(verb, target.data, &headers, body.toString(), cast<long>(body.len()));
-            }
+            local hopsRecorded: bool = false;
+            local inner: *HttpResponse = this.exchange(verb, target.data, &headers, body.toString(), body.len(), &recorded, &hopsRecorded);
+
             if ((inner.status == 0) && (attempt >= this.tries)) {
                 local error: String = String.new(inner.error);
                 inner.destroy();
@@ -1367,7 +1492,8 @@ struct PendingRequest {
                 }
                 continue;
             }
-            if (this.factory.faking) {
+            # A redirected request recorded each of its hops instead.
+            if (this.factory.faking && !hopsRecorded) {
                 this.factory.record(&recorded);
                 keep = true;
             }
@@ -1382,6 +1508,91 @@ struct PendingRequest {
             return response;
         }
         return ClientResponse.wrap(nullptr);
+    }
+
+    # Sends one request, following redirects as Guzzle's RedirectMiddleware
+    # does: a 303, or a 301/302 of a method other than GET, HEAD or
+    # OPTIONS, becomes a GET without a body; 307 and 308 keep the method
+    # and body; Authorization and Cookie are dropped across origins. While
+    # faking, a redirected request records every hop (the first as
+    # `original`) and sets `hopsRecorded`.
+    frame exchange(this: *PendingRequest, verb: string, url: string, headers: *Array<HeaderPair>, body: string, length: int, original: *RecordedRequest, hopsRecorded: *bool) ret *HttpResponse {
+        local hopVerb: String = String.new(verb);
+        local hopUrl: String = String.new(url);
+        local hopHeaders: Array<HeaderPair> = copyPairs(headers);
+        local hopBody: string = body;
+        local hopLength: int = length;
+        local redirects: int = 0;
+        local verbOwner: *String = &hopVerb;
+        local urlOwner: *String = &hopUrl;
+        local headersOwner: *Array<HeaderPair> = &hopHeaders;
+        defer {
+            verbOwner.destroy();
+            urlOwner.destroy();
+            destroyPairs(headersOwner);
+        }
+        loop {
+            local inner: *HttpResponse = this.factory.fakeResponse(hopUrl.data);
+            if (inner == nullptr) {
+                inner = this.transmit(hopVerb.data, hopUrl.data, &hopHeaders, hopBody, cast<long>(hopLength));
+            }
+            local status: int = inner.status;
+            local location: string = nullptr;
+            local values: Array<string> = inner.headers.getAll("location");
+            if (values.len() > 0) {
+                location = values.get(0);
+            }
+            values.destroy();
+            local redirect: bool = ((status == 301) || (status == 302) || (status == 303) || (status == 307) || (status == 308)) && (location != nullptr) && (location[0] != 0);
+            if (!this.followRedirects || !redirect) {
+                if ((redirects > 0) && this.factory.faking) {
+                    local last: RecordedRequest = RecordedRequest { verb: String.new(hopVerb.data), target: String.new(hopUrl.data), headers: copyPairs(&hopHeaders), payload: bytesString(hopBody, hopLength), fields: HttpData.new(), format: this.format, parts: Array<HttpPart>.new(1) };
+                    this.factory.record(&last);
+                }
+                return inner;
+            }
+            if (redirects >= this.redirectLimit) {
+                inner.destroy();
+                local message: StringBuilder = StringBuilder.new(64);
+                message.append("Will not follow more than ");
+                message.appendInt(this.redirectLimit);
+                message.append(" redirects");
+                local text: String = String.new(message.toString());
+                message.destroy();
+                throw text.data;
+            }
+            if (this.factory.faking) {
+                if (redirects == 0) {
+                    local first: RecordedRequest = RecordedRequest { verb: String.new(original.verb.data), target: String.new(original.target.data), headers: copyPairs(&original.headers), payload: bytesString(original.payload.data, original.payload.length), fields: original.fields.clone(), format: original.format, parts: copyParts(&original.parts) };
+                    this.factory.record(&first);
+                } else {
+                    local hop: RecordedRequest = RecordedRequest { verb: String.new(hopVerb.data), target: String.new(hopUrl.data), headers: copyPairs(&hopHeaders), payload: bytesString(hopBody, hopLength), fields: HttpData.new(), format: this.format, parts: Array<HttpPart>.new(1) };
+                    this.factory.record(&hop);
+                }
+                hopsRecorded[0] = true;
+            }
+            local next: String = resolveLocation(hopUrl.data, location);
+            inner.destroy();
+            if ((status == 303) || (status <= 302)) {
+                local safe: bool = (strcmp(hopVerb.data, "GET") == 0) || (strcmp(hopVerb.data, "HEAD") == 0) || (strcmp(hopVerb.data, "OPTIONS") == 0);
+                if (!safe) {
+                    hopVerb.destroy();
+                    hopVerb = String.new("GET");
+                }
+                # The body is dropped, so its type no longer describes it.
+                removePair(&hopHeaders, "Content-Type");
+                hopBody = "";
+                hopLength = 0;
+            }
+            if (crossOrigin(hopUrl.data, next.data)) {
+                removePair(&hopHeaders, "Authorization");
+                removePair(&hopHeaders, "Cookie");
+            }
+            hopUrl.destroy();
+            hopUrl = next;
+            redirects = redirects + 1;
+        }
+        return nullptr;
     }
 
     frame transmit(this: *PendingRequest, verb: string, url: string, headers: *Array<HeaderPair>, body: string, length: long) ret *HttpResponse {

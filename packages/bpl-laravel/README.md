@@ -1690,7 +1690,22 @@ While faking, `assertSent(|r: *RecordedRequest| ret bool { ... })`,
 exposes `method`, `url`, `body` (`bodyLength` counts its bytes), `header`,
 `hasHeader`, `isJson`, `isForm`, `isMultipart`, `hasFile(name, contents,
 filename)` (null arguments match anything), and `data(key)`. Concurrent
-pools, middleware, cookies, and redirects are not implemented yet.
+pools, middleware, and cookies are not implemented yet.
+
+Redirects are followed as Guzzle's `RedirectMiddleware` does, up to five
+times:
+
+- A 303, or a 301/302 for a method other than GET, HEAD, or OPTIONS,
+  becomes a GET without a body or `Content-Type`. A 301/302 for a safe
+  method also drops the body. A 307 or 308 keeps the method and body.
+- A relative `Location` resolves against the request URL.
+- `Authorization` and `Cookie` headers are dropped when the redirect
+  changes the scheme, host, or port.
+- Past the limit, the request throws `Will not follow more than N
+redirects`. `maxRedirects(count)` changes the limit, and
+  `withoutRedirecting()` returns the 3xx response itself.
+- While faking, stub responses redirect too, and every hop is recorded
+  as its own request.
 
 ## Localization
 
