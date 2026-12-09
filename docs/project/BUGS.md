@@ -152,6 +152,24 @@ identifier. A local with the same name as the member does not shadow it.
 `tests/NamespaceFunctionValues.test.ts` covers calls, `Func` and `Lambda`
 arguments, stored values, and a shadowing local.
 
+### BUG-839: Every caught struct exception leaked its heap box
+
+**Status**: Fixed
+
+`throw` copies a struct payload, such as `IOError`, into a `malloc`'d box and
+stores its address in `exception_value`. No handler freed the box. Each
+caught struct exception leaked its size (40 bytes for `IOError`), whether a
+typed clause bound it or a catch-all handled it. LeakSanitizer found this in
+the Laravel storage disk, which probes paths with `FS.lstat` inside
+`try`/`catch`.
+
+Struct exception type ids now carry a boxed-payload bit. A typed struct
+clause frees the box after copying the value into its binding. A catch-all
+frees it when the bit is set. A clause that does not match still forwards
+the original box to the next handler. `tests/CaughtExceptionBoxRelease.test.ts`
+runs typed, catch-all, propagated, rethrown, and string exceptions under
+LeakSanitizer.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

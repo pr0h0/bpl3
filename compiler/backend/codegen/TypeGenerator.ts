@@ -15,6 +15,9 @@ import {
   isIntegerType as isLLVMIntegerType,
 } from "./utils";
 
+/** Exception type id bit marking a heap-boxed (struct) payload. */
+export const BOXED_EXCEPTION_TYPE = 0x40000000;
+
 /**
  * DWARF basic type information: [displayName, sizeInBits, encoding]
  * Encoding values: 2=boolean, 4=float, 5=signed, 6=signed_char, 7=unsigned, 8=unsigned_char
@@ -959,7 +962,10 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     if (!this.typeIdMap.has(typeName)) {
       this.typeIdMap.set(typeName, this.nextTypeId++);
     }
-    return this.typeIdMap.get(typeName)!;
+    const id = this.typeIdMap.get(typeName)!;
+    // Thrown structs travel in a heap box; the tag lets every handler,
+    // including catch-alls, release it.
+    return typeName.startsWith("%struct.") ? id | BOXED_EXCEPTION_TYPE : id;
   }
 
   protected getAllStructFields(decl: AST.StructDecl): AST.StructField[] {

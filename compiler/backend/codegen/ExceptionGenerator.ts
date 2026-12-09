@@ -14,6 +14,7 @@
  */
 import * as AST from "../../common/AST";
 import { ExpressionGenerator } from "./ExpressionGenerator";
+import { BOXED_EXCEPTION_TYPE } from "./TypeGenerator";
 
 export abstract class ExceptionGenerator extends ExpressionGenerator {
   protected abstract generateBlock(
@@ -239,6 +240,12 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
           this.emit(
             `  store ${targetTypeStr} ${structVal}, ${targetTypeStr}* ${localVar}`,
           );
+          // The binding holds the value now; release the throw's heap box.
+          const boxVoid = this.newRegister();
+          this.emit(
+            `  ${boxVoid} = bitcast ${targetTypeStr}* ${structPtr} to i8*`,
+          );
+          this.emit(`  call void @free(i8* ${boxVoid})`);
 
           // The handler holds the only copy of the caught value once the
           // exception storage is released, so the binding owns it.
@@ -278,7 +285,26 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         // recorded type, so the binding needs one like any other local.
         this.localTypes.set(clause.variable!, clause.type!);
       }
-      // For catch-all, no variable binding needed
+      // A catch-all binds nothing; release a boxed struct payload.
+      if (isCatchAll) {
+        const tagged = this.newRegister();
+        const boxed = this.newRegister();
+        const freeLabel = this.newLabel(`catch.free.${i}`);
+        const keepLabel = this.newLabel(`catch.freed.${i}`);
+        this.emit(
+          `  ${tagged} = and i32 ${exceptionTypeReg}, ${BOXED_EXCEPTION_TYPE}`,
+        );
+        this.emit(`  ${boxed} = icmp ne i32 ${tagged}, 0`);
+        this.emit(`  br i1 ${boxed}, label %${freeLabel}, label %${keepLabel}`);
+        this.emit(`${freeLabel}:`);
+        const boxBits = this.newRegister();
+        const boxVoid = this.newRegister();
+        this.emit(`  ${boxBits} = load i64, i64* @exception_value`);
+        this.emit(`  ${boxVoid} = inttoptr i64 ${boxBits} to i8*`);
+        this.emit(`  call void @free(i8* ${boxVoid})`);
+        this.emit(`  br label %${keepLabel}`);
+        this.emit(`${keepLabel}:`);
+      }
 
       this.generateBlock(
         clause.body,
