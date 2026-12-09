@@ -117,6 +117,21 @@ skip emitting a concrete layout in this case.
 Renaming the package's type parameters to `TUser` and `TCredentials` fixed
 both the reduced build and the installed authentication fixture.
 
+### BUG-837: bpl-express sent "Response" as every status line's reason phrase
+
+**Status**: Fixed
+
+Every response started with `HTTP/1.1 <code> Response`, so a 404 read
+`404 Response` and a 304 read `304 Response`. HTTP/1.1 clients ignore the
+reason phrase, but logs, proxies and people reading raw responses saw a
+misleading status line. It surfaced while checking the Laravel Blade home
+page with `curl -i`.
+
+Responses now use the RFC 9110 phrase for common codes (`200 OK`,
+`404 Not Found`, `419 Page Expired`) and an empty phrase otherwise.
+`tests/WebPackages.test.ts` and `tests/WebCompression.test.ts` assert the
+new 304 and 406 status lines.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of

@@ -158,7 +158,7 @@ test.skipIf(process.platform !== "linux")(
       const cached = await request([
         `GET /assets/data.bin HTTP/1.1\r\nHost: x\r\nIf-None-Match: ${staticTag}\r\n\r\n`,
       ]);
-      expect(cached.toString("latin1")).toContain("304 Response\r\n");
+      expect(cached.toString("latin1")).toContain("304 Not Modified\r\n");
       expect(cached.subarray(cached.indexOf("\r\n\r\n") + 4)).toHaveLength(0);
       const partial = await request([
         "GET /assets/data.bin HTTP/1.1\r\nHost: x\r\nRange: bytes=1-2\r\n\r\n",
@@ -176,7 +176,7 @@ test.skipIf(process.platform !== "linux")(
       const dated = await request([
         `GET /assets/data.bin HTTP/1.1\r\nHost: x\r\nIf-Modified-Since: ${modified}\r\n\r\n`,
       ]);
-      expect(dated.toString("latin1")).toContain("304 Response\r\n");
+      expect(dated.toString("latin1")).toContain("304 Not Modified\r\n");
       for (const path of [
         "/assets/../private.txt",
         "/assets/%2e%2e/private.txt",
