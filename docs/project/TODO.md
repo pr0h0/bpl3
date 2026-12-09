@@ -243,7 +243,8 @@ describes shipped APIs.
       cache stores support Laravel's repository API, PHP-serialized values,
       atomic locks, `make:cache-table`, `cache:clear` and `cache:forget`;
       the file store keeps FileStore's on-disk layout and FileLock locks,
-      selected by `CACHE_STORE`; Redis and tagged caches remain open.
+      selected by `CACHE_STORE`; the array store supports cache tags
+      (TagSet ids and namespaced keys, flush by tag); Redis remains open.
       The event dispatcher supports typed and named (wildcard) events,
       stoppable listeners, queued (ShouldQueue) listeners pushed as jobs
       named after the listener, and fakes with Laravel's assertions

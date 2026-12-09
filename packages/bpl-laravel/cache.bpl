@@ -27,6 +27,7 @@ extern unlink(path: string) ret int;
 
 export [Cache];
 export [CacheLock];
+export [TaggedCache];
 export [CacheCommands];
 export [RateLimiter];
 export [Limit];
@@ -739,6 +740,244 @@ struct Cache {
     # the given owner token, for example by an earlier request.
     frame restoreLock(this: *Cache, name: string, owner: string) ret CacheLock {
         return CacheLock.restore(this, name, owner, 0);
+    }
+
+    # Cache::tags([...]): a tagged repository over this one, which it
+    # borrows. As in Laravel, only the array store supports tags; the
+    # database and file stores throw.
+    frame tags(this: *Cache, names: *Array<string>) ret TaggedCache {
+        if (!this.owned) {
+            throw "This cache store does not support tagging.";
+        }
+        if ((names == nullptr) || (names.len() == 0)) {
+            throw "At least one cache tag is required";
+        }
+        local tagged: TaggedCache = TaggedCache { cache: this, names: Array<String>.new(names.len()) };
+        loop (local i: int = 0; i < names.len(); i = i + 1) {
+            tagged.names.push(String.new(names.get(i)));
+        }
+        return tagged;
+    }
+
+    # Cache::tags('name'): a single tag.
+    frame tag(this: *Cache, name: string) ret TaggedCache {
+        local names: Array<string> = Array<string>.new(1);
+        names.push(name);
+        local owner: *Array<string> = &names;
+        defer owner.destroy();
+        return this.tags(&names);
+    }
+}
+
+# A tag's id: uniqid('', true) without its dot, as TagSet::resetTag
+# stores it (13 hexadecimal digits of the time, then 8 more digits).
+frame newTagId() ret String {
+    local out: StringBuilder = StringBuilder.new(24);
+    local seconds: long = time(nullptr);
+    local hex: string = "0123456789abcdef";
+    loop (local shift: int = 28; shift >= 0; shift = shift - 4) {
+        out.appendChar(hex[cast<int>((seconds >> cast<long>(shift)) & cast<long>(15))]);
+    }
+    local random: string = Entropy.hexToken(8);
+    loop (local i: int = 0; i < 5; i = i + 1) {
+        out.appendChar(random[i]);
+    }
+    loop (local i: int = 5; i < 13; i = i + 1) {
+        local digit: int = cast<int>(random[i]) % 10;
+        out.appendChar(cast<char>(48 + digit));
+    }
+    free(cast<*void>(random));
+    local id: String = String.new(out.toString());
+    out.destroy();
+    return id;
+}
+
+# Illuminate\Cache\TaggedCache with its TagSet. Each tag has an id stored
+# forever under "tag:{name}:key"; items live under sha1 of the ids joined
+# by "|", then ":" and the key. flush() gives every tag a new id, so items
+# stored under any of the tags (in any combination) become unreachable
+# and expire in place.
+struct TaggedCache {
+    cache: *Cache,
+    names: Array<String>,
+
+    frame destroy(this: *TaggedCache) {
+        loop (local i: int = 0; i < this.names.len(); i = i + 1) {
+            this.names.getRef(i).destroy();
+        }
+        this.names.destroy();
+    }
+
+    frame tagKey(name: string) ret String {
+        local out: StringBuilder = StringBuilder.new(32);
+        out.append("tag:");
+        out.append(name);
+        out.append(":key");
+        local key: String = String.new(out.toString());
+        out.destroy();
+        return key;
+    }
+
+    # TagSet::resetTag: a new id for the tag, stored forever.
+    frame resetTag(this: *TaggedCache, name: string) ret String {
+        local key: String = TaggedCache.tagKey(name);
+        local id: String = newTagId();
+        this.cache.forever(key.data, id.data);
+        key.destroy();
+        return id;
+    }
+
+    # TagSet::tagId: the tag's current id, created when missing.
+    frame tagId(this: *TaggedCache, name: string) ret String {
+        local key: String = TaggedCache.tagKey(name);
+        local stored: Option<String> = this.cache.get(key.data);
+        key.destroy();
+        if (stored.isSome()) {
+            return stored.unwrap();
+        }
+        return this.resetTag(name);
+    }
+
+    # TagSet::getNamespace: the tags' ids joined by "|".
+    frame getNamespace(this: *TaggedCache) ret String {
+        local out: StringBuilder = StringBuilder.new(64);
+        loop (local i: int = 0; i < this.names.len(); i = i + 1) {
+            if (i > 0) {
+                out.appendChar('|');
+            }
+            local id: String = this.tagId(this.names.getRef(i).data);
+            out.append(id.data);
+            id.destroy();
+        }
+        local namespace: String = String.new(out.toString());
+        out.destroy();
+        return namespace;
+    }
+
+    # TaggedCache::taggedItemKey: sha1 of the namespace, ":" and the key.
+    frame itemKey(this: *TaggedCache, key: string) ret String {
+        local namespace: String = this.getNamespace();
+        local hash: string = Sha1.hex(namespace.data);
+        namespace.destroy();
+        if (hash == nullptr) {
+            throw "Out of memory";
+        }
+        local out: StringBuilder = StringBuilder.new(64);
+        out.append(hash);
+        out.appendChar(':');
+        out.append(key);
+        free(cast<*void>(hash));
+        local item: String = String.new(out.toString());
+        out.destroy();
+        return item;
+    }
+
+    frame get(this: *TaggedCache, key: string) ret Option<String> {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.get(item.data);
+    }
+
+    frame getOr(this: *TaggedCache, key: string, fallback: string) ret String {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.getOr(item.data, fallback);
+    }
+
+    frame has(this: *TaggedCache, key: string) ret bool {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.has(item.data);
+    }
+
+    frame missing(this: *TaggedCache, key: string) ret bool {
+        return !this.has(key);
+    }
+
+    frame put(this: *TaggedCache, key: string, value: string, seconds: long) ret bool {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.put(item.data, value, seconds);
+    }
+
+    frame forever(this: *TaggedCache, key: string, value: string) ret bool {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.forever(item.data, value);
+    }
+
+    frame add(this: *TaggedCache, key: string, value: string, seconds: long) ret bool {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.add(item.data, value, seconds);
+    }
+
+    frame putInteger(this: *TaggedCache, key: string, value: long, seconds: long) ret bool {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.putInteger(item.data, value, seconds);
+    }
+
+    frame getInteger(this: *TaggedCache, key: string, fallback: long) ret long {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.getInteger(item.data, fallback);
+    }
+
+    frame increment(this: *TaggedCache, key: string, amount: long) ret long {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.increment(item.data, amount);
+    }
+
+    frame decrement(this: *TaggedCache, key: string, amount: long) ret long {
+        return this.increment(key, -amount);
+    }
+
+    frame remember(this: *TaggedCache, key: string, seconds: long, callback: Lambda<String>()) ret String {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.remember(item.data, seconds, callback);
+    }
+
+    frame rememberForever(this: *TaggedCache, key: string, callback: Lambda<String>()) ret String {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.rememberForever(item.data, callback);
+    }
+
+    frame pull(this: *TaggedCache, key: string) ret Option<String> {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.pull(item.data);
+    }
+
+    frame forget(this: *TaggedCache, key: string) ret bool {
+        local item: String = this.itemKey(key);
+        local itemOwner: *String = &item;
+        defer itemOwner.destroy();
+        return this.cache.forget(item.data);
+    }
+
+    # TaggedCache::flush: resets every tag of this set.
+    frame flush(this: *TaggedCache) ret bool {
+        loop (local i: int = 0; i < this.names.len(); i = i + 1) {
+            local id: String = this.resetTag(this.names.getRef(i).data);
+            id.destroy();
+        }
+        return true;
     }
 }
 

@@ -686,6 +686,32 @@ if (lock.get()) {
 - **Testing:** `useClock(clock)` replaces the clock, so tests can move
   through time.
 
+### Cache tags
+
+`cache.tags(&names)` (an `Array<string>`) or `cache.tag(name)` returns a
+`TaggedCache`, which borrows the repository. As in Laravel, only the array
+store supports tags; the database and file stores throw `This cache store
+does not support tagging.`.
+
+A `TaggedCache` offers `get`, `getOr`, `has`, `missing`, `put`,
+`forever`, `add`, `putInteger`, `getInteger`, `increment`, `decrement`,
+`remember`, `rememberForever`, `pull`, `forget`, and `flush`. Destroy it
+after use. Laravel's `TagSet` layout is kept:
+
+- Each tag's id (`uniqid` without its dot) is stored forever under
+  `tag:<name>:key`.
+- An item lives under the SHA-1 of the ids joined by `|`, then `:` and
+  the key. Only the same tags, in the same order, reach it.
+- `flush()` gives each of its tags a new id. Every item stored under any
+  of those tags, in any combination, becomes unreachable.
+
+```bpl
+local people: TaggedCache = cache.tag("people");
+people.put("John", "Doe", 60);
+people.flush();
+people.destroy();
+```
+
 `CacheCommands.new(connect).register(&console)` adds `cache:clear` and
 `cache:forget <key>` for the `CACHE_STORE` store, connecting to the
 database only for the database store. They print Laravel's messages.
