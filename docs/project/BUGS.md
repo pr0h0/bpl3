@@ -4,6 +4,30 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-840: `defer f(&local)` acts on a snapshot of the local
+
+**Status**: Open (language usability); worked around in `bpl-laravel/auth`
+
+Deferred code runs against copies of the values it uses (R-DEFER-5), and
+`&local` inside a `defer` takes the address of that copy. The compiler
+accepts the call without a warning. Code that changes the local after the
+`defer` (an owned field replaced and its old buffer freed) then runs the
+deferred cleanup on the stale copy and frees the old buffer a second time:
+
+```bpl
+local user: User = found.unwrap();
+defer release(&user);          # releases the copy taken here
+cycleToken(&user);             # frees user.token, stores a new one
+# exit: release frees the old token again (double free), leaks the new one
+```
+
+`SessionGuard.attempt` hit this once `login` could give the user a new
+remember token. The guard now uses the existing idiom of capturing a
+pointer (`local owner: *User = &user; defer release(owner);`). R-DEFER-5
+already rejects assignments to captured locals. A diagnostic for
+address-of a captured local in deferred code would catch this class of
+error, as would treating `&local` in a `defer` as the original's address.
+
 ### BUG-828: A null HTTP listener host crashes bpl-express
 
 **Status**: Fixed

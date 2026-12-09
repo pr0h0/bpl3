@@ -201,7 +201,7 @@ struct Actions {
     admin: *SessionGuard<User,Credentials>,
 
     frame submit(this: *Actions, credentials: *Credentials, req: *Request, res: *Response) {
-        if (!this.guard.attempt(req, credentials)) {
+        if (!this.guard.attempt(req, credentials, false)) {
             res.status(422).json("{\"message\":\"Invalid credentials.\"}");
             return;
         }

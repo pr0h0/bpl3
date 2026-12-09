@@ -200,8 +200,9 @@ describes shipped APIs.
       protected routes, intended redirects, and JSON guest responses.
       Typed gates support named abilities, default denials, explicit guest
       abilities, and before and after hooks. Bound model policies support
-      route checks and custom denial statuses. Remember-me cookies,
-      authentication events, automatic policy discovery, and
+      route checks and custom denial statuses. Remember-me cookies
+      (`remember_web_*` recallers, viaRemember, token cycling on logout)
+      are implemented; authentication events, automatic policy discovery, and
       account-management workflows remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.

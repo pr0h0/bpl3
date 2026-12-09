@@ -1,13 +1,20 @@
 import [Request], [Response], [HttpMethod], [MiddlewareNext] from "./index.bpl";
+import [Cookies], [CookieOptions] from "bpl-express";
+import [Entropy] from "std/entropy.bpl";
 import [Session], session, previousUrl from "./session.bpl";
 import localRedirectPath, prefersJson from "./src/responses.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
+import free, malloc, memcpy, strlen from "std/c.bpl";
 
 export [UserProvider];
 export [SessionGuard];
 export redirectIntended;
+
+# sha1('Illuminate\Auth\SessionGuard'), the suffix of Laravel's
+# remember-me cookie name: remember_{guard}_{sha1(SessionGuard::class)}.
+global RECALLER_SUFFIX: string = "_59ba36addc2b2f9401580f014c7f58ea4e30989d";
 
 # The provider transfers ownership of resolved users. Their identifiers are
 # borrowed from the model while the guard writes the authenticated session.
@@ -16,16 +23,68 @@ struct UserProvider<TUser, TCredentials> {
     retrieve: Lambda<Option<TUser>>(string),
     identify: Func<string>(*TUser),
     release: Func<void>(*TUser),
+    # Remember-me support (rememberUsing).
+    remembers: bool,
+    retrieveByToken: Lambda<Option<TUser>>(string, string),
+    rememberToken: Func<string>(*TUser),
+    updateRememberToken: Lambda<void>(*TUser, string),
 
     frame new(authenticate: Lambda<Option<TUser>>(*TCredentials), retrieve: Lambda<Option<TUser>>(string), identify: Func<string>(*TUser), release: Func<void>(*TUser)) ret UserProvider<TUser, TCredentials> {
-        return UserProvider<TUser, TCredentials> { authenticate: authenticate, retrieve: retrieve, identify: identify, release: release };
+        local provider: UserProvider<TUser, TCredentials>;
+        provider.authenticate = authenticate;
+        provider.retrieve = retrieve;
+        provider.identify = identify;
+        provider.release = release;
+        provider.remembers = false;
+        return provider;
     }
+
+    # Enables "remember me", as Laravel's UserProvider retrieveByToken and
+    # updateRememberToken with the user's getRememberToken:
+    # - `retrieveByToken(id, token)` returns the user `id` whose
+    #   remember_token is `token`;
+    # - `rememberToken(user)` reads the user's token (borrowed; "" or
+    #   nullptr when unset);
+    # - `updateRememberToken(user, token)` stores a new token.
+    # Call it before passing the provider to a SessionGuard.
+    frame rememberUsing(this: *UserProvider<TUser, TCredentials>, retrieveByToken: Lambda<Option<TUser>>(string, string), rememberToken: Func<string>(*TUser), updateRememberToken: Lambda<void>(*TUser, string)) ret *UserProvider<TUser, TCredentials> {
+        this.remembers = true;
+        this.retrieveByToken = retrieveByToken;
+        this.rememberToken = rememberToken;
+        this.updateRememberToken = updateRememberToken;
+        return this;
+    }
+}
+
+# Str::random(60): a new remember token. The caller frees it.
+frame randomToken(length: int) ret string {
+    local alphabet: string = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    local out: StringBuilder = StringBuilder.new(length + 1);
+    loop (local i: int = 0; i < length; i = i + 1) {
+        out.appendChar(alphabet[cast<int>(Entropy.below(62))]);
+    }
+    local text: string = copyText(out.toString());
+    out.destroy();
+    return text;
+}
+
+frame copyText(text: string) ret string {
+    local length: long = cast<long>(strlen(text));
+    local copy: string = cast<string>(malloc(length + cast<long>(1)));
+    if (copy == nullptr) {
+        throw "Out of memory";
+    }
+    memcpy(cast<*void>(copy), cast<*void>(text), cast<ulong>(length + cast<long>(1)));
+    return copy;
 }
 
 struct SessionGuard<TUser, TCredentials> {
     key: String,
     login_path: string,
     provider: UserProvider<TUser, TCredentials>,
+    recaller: String,
+    viaRememberKey: String,
+    rememberOptions: CookieOptions,
 
     frame new(name: string, loginPath: string, provider: UserProvider<TUser, TCredentials>) ret SessionGuard<TUser, TCredentials> {
         if ((name == nullptr) || (name[0] == 0) || !localRedirectPath(loginPath)) {
@@ -36,19 +95,64 @@ struct SessionGuard<TUser, TCredentials> {
         defer owner.destroy();
         key.append("_auth.");
         key.append(name);
-        return SessionGuard<TUser, TCredentials> { key: String.new(key.toString()), login_path: loginPath, provider: provider };
+        local recaller: StringBuilder = StringBuilder.new(64);
+        local recallerOwner: *StringBuilder = &recaller;
+        defer recallerOwner.destroy();
+        recaller.append("remember_");
+        recaller.append(name);
+        recaller.append(RECALLER_SUFFIX);
+        local via: StringBuilder = StringBuilder.new(32);
+        local viaOwner: *StringBuilder = &via;
+        defer viaOwner.destroy();
+        via.append("auth.via_remember.");
+        via.append(name);
+        local options: CookieOptions = CookieOptions.defaults();
+        # Laravel's $rememberDuration: 576000 minutes (400 days).
+        options.max_age = cast<long>(576000) * cast<long>(60);
+        return SessionGuard<TUser, TCredentials> { key: String.new(key.toString()), login_path: loginPath, provider: provider, recaller: String.new(recaller.toString()), viaRememberKey: String.new(via.toString()), rememberOptions: options };
     }
 
     frame destroy(this: *SessionGuard<TUser, TCredentials>) {
         this.key.destroy();
+        this.recaller.destroy();
+        this.viaRememberKey.destroy();
+    }
+
+    # The remember-me cookie's name: remember_{guard}_{sha1}.
+    frame getRecallerName(this: *SessionGuard<TUser, TCredentials>) ret string {
+        return this.recaller.toString();
+    }
+
+    # setRememberDuration(minutes): the remember-me cookie's lifetime.
+    frame setRememberDuration(this: *SessionGuard<TUser, TCredentials>, minutes: long) {
+        if (minutes <= 0) {
+            throw "Invalid remember duration";
+        }
+        this.rememberOptions.max_age = minutes * cast<long>(60);
+    }
+
+    # The remember-me cookie's path, domain, Secure and SameSite settings
+    # (the session cookie's, in Laravel). Its lifetime is kept.
+    frame rememberCookie(this: *SessionGuard<TUser, TCredentials>, options: *CookieOptions) {
+        local lifetime: long = this.rememberOptions.max_age;
+        this.rememberOptions = *options;
+        this.rememberOptions.max_age = lifetime;
+    }
+
+    # Auth::viaRemember(): whether this request's user was authenticated
+    # from the remember-me cookie.
+    frame viaRemember(this: *SessionGuard<TUser, TCredentials>, req: *Request) ret bool {
+        return req.state.get(this.viaRememberKey.toString()).isSome();
     }
 
     # The caller releases a returned user using the provider's release hook.
+    # With no user in the session, a valid remember-me cookie logs its user
+    # back in (userFromRecaller), as Laravel's SessionGuard::user does.
     frame user(this: *SessionGuard<TUser, TCredentials>, req: *Request) ret Option<TUser> {
         local data: *Session = session(req);
         local stored: Option<String> = data.get(this.key.data);
         if (!stored.isSome()) {
-            return Option<TUser>.None;
+            return this.userFromRecaller(req);
         }
         local identifier: String = stored.unwrap();
         local owner: *String = &identifier;
@@ -76,10 +180,53 @@ struct SessionGuard<TUser, TCredentials> {
         return !this.check(req);
     }
 
-    frame login(this: *SessionGuard<TUser, TCredentials>, req: *Request, user: *TUser) {
-        if (user == nullptr) {
-            throw "Session guard requires a user";
+    # Recaller: "id|token|hash". The id and token must not be blank.
+    frame userFromRecaller(this: *SessionGuard<TUser, TCredentials>, req: *Request) ret Option<TUser> {
+        if (!this.provider.remembers) {
+            return Option<TUser>.None;
         }
+        local cookie: Option<String> = Cookies.get(req, this.recaller.toString());
+        if (!cookie.isSome()) {
+            return Option<TUser>.None;
+        }
+        local value: String = cookie.unwrap();
+        local valueOwner: *String = &value;
+        defer valueOwner.destroy();
+        local text: string = value.toString();
+        local first: int = -1;
+        local second: int = -1;
+        loop (local i: int = 0; text[i] != 0; i = i + 1) {
+            if (text[i] == '|') {
+                if (first < 0) {
+                    first = i;
+                } else if (second < 0) {
+                    second = i;
+                }
+            }
+        }
+        if ((first <= 0) || (second <= (first + 1))) {
+            return Option<TUser>.None;
+        }
+        text[first] = 0;
+        text[second] = 0;
+        local id: string = text;
+        local token: string = cast<string>(&text[first + 1]);
+        local found: Option<TUser> = this.provider.retrieveByToken(id, token);
+        if (!found.isSome()) {
+            return found;
+        }
+        local user: TUser = found.unwrap();
+        try {
+            this.updateSession(req, &user);
+        } catch (message: string) {
+            this.provider.release(&user);
+            throw message;
+        }
+        req.setState(this.viaRememberKey.toString(), "1");
+        return Option<TUser>.Some(user);
+    }
+
+    frame updateSession(this: *SessionGuard<TUser, TCredentials>, req: *Request, user: *TUser) {
         local identifier: string = this.provider.identify(user);
         if ((identifier == nullptr) || (identifier[0] == 0)) {
             throw "Session guard requires a user identifier";
@@ -90,20 +237,82 @@ struct SessionGuard<TUser, TCredentials> {
         data.put(this.key.data, identifier);
     }
 
-    frame attempt(this: *SessionGuard<TUser, TCredentials>, req: *Request, credentials: *TCredentials) ret bool {
+    # Auth::login($user, $remember). With `remember`, the user gets a
+    # remember token if they have none, and the response carries the
+    # remember-me cookie "id|token|" for the remember duration. Register
+    # EncryptCookies (as Laravel's web group does) so it is encrypted.
+    frame login(this: *SessionGuard<TUser, TCredentials>, req: *Request, user: *TUser, remember: bool) {
+        if (user == nullptr) {
+            throw "Session guard requires a user";
+        }
+        if (remember && !this.provider.remembers) {
+            throw "The user provider does not support remember tokens";
+        }
+        this.updateSession(req, user);
+        if (remember) {
+            local token: string = this.provider.rememberToken(user);
+            if ((token == nullptr) || (token[0] == 0)) {
+                this.cycleRememberToken(user);
+                token = this.provider.rememberToken(user);
+            }
+            local value: StringBuilder = StringBuilder.new(96);
+            local valueOwner: *StringBuilder = &value;
+            defer valueOwner.destroy();
+            value.append(this.provider.identify(user));
+            value.appendChar('|');
+            value.append(token);
+            value.appendChar('|');
+            Cookies.set(session(req).response, this.recaller.toString(), value.toString(), &this.rememberOptions);
+        }
+    }
+
+    # Stores a new random 60-character remember token for `user`.
+    frame cycleRememberToken(this: *SessionGuard<TUser, TCredentials>, user: *TUser) {
+        local token: string = randomToken(60);
+        defer free(cast<*void>(token));
+        this.provider.updateRememberToken(user, token);
+    }
+
+    # Auth::attempt($credentials, $remember).
+    frame attempt(this: *SessionGuard<TUser, TCredentials>, req: *Request, credentials: *TCredentials, remember: bool) ret bool {
         local found: Option<TUser> = this.provider.authenticate(credentials);
         if (!found.isSome()) {
             return false;
         }
         local user: TUser = found.unwrap();
         local release: Func<void>(*TUser) = this.provider.release;
-        defer release(&user);
-        this.login(req, &user);
+        # Deferred code runs on copies (R-DEFER-5): release through a
+        # pointer, since login may give the user a new remember token.
+        local userOwner: *TUser = &user;
+        defer release(userOwner);
+        this.login(req, &user, remember);
         return true;
     }
 
-    # Clear this guard. A controller can invalidate the whole session at logout.
+    # Clears this guard; a controller can invalidate the whole session at
+    # logout. As in Laravel, the remember-me cookie is expired and a user
+    # with a remember token gets a new one, so other remembered devices
+    # are signed out too.
     frame logout(this: *SessionGuard<TUser, TCredentials>, req: *Request) {
+        if (this.provider.remembers) {
+            local found: Option<TUser> = this.user(req);
+            if (found.isSome()) {
+                local user: TUser = found.unwrap();
+                local release: Func<void>(*TUser) = this.provider.release;
+                local userOwner: *TUser = &user;
+                defer release(userOwner);
+                local token: string = this.provider.rememberToken(&user);
+                if ((token != nullptr) && (token[0] != 0)) {
+                    this.cycleRememberToken(&user);
+                }
+            }
+            local cookie: Option<String> = Cookies.get(req, this.recaller.toString());
+            if (cookie.isSome()) {
+                local value: String = cookie.unwrap();
+                value.destroy();
+                Cookies.clear(session(req).response, this.recaller.toString(), &this.rememberOptions);
+            }
+        }
         session(req).forget(this.key.data);
     }
 

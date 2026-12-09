@@ -368,8 +368,10 @@ middleware on browser form routes, and `guard.requireAuth` on the protected
 routes. Guests requesting JSON receive 401. Browser guests are redirected
 to the login page, with their intended destination kept in the session.
 
-Call `guard.attempt(req, credentials)` from a login action. Successful
-authentication rotates the session ID and stores the user's identifier.
+Call `guard.attempt(req, credentials, remember)` from a login action
+(`Auth::attempt($credentials, $remember)`; `guard.login(req, &user,
+remember)` logs a user in directly). Successful authentication rotates the
+session ID and stores the user's identifier.
 Use `redirectIntended(req, res, "/")` to consume the saved destination and
 redirect. `guard.user(req)` returns an owned optional user resolved through
 the provider, and `guard.id(req)` (`Auth::id()`) returns the stored
@@ -377,6 +379,35 @@ identifier without loading the user. `guard.check(req)` and
 `guard.guest(req)` return booleans. For logout, call `guard.logout(req)`, then `session(req).invalidate()`
 and `session(req).regenerateToken()` to clear the browser session and
 establish a new token. Apply `verifyCsrf` to login and logout writes.
+
+### Remembering users
+
+"Remember me" needs a `remember_token` column and three more provider
+callbacks, Laravel's `retrieveByToken`, `getRememberToken` and
+`updateRememberToken`:
+
+```bpl
+provider.rememberUsing(users.retrieveByToken, rememberTokenOf, users.updateRememberToken);
+local guard: SessionGuard<User, Credentials> = SessionGuard<User, Credentials>.new("web", "/login", provider);
+guard.attempt(req, &credentials, true);
+```
+
+- **Logging in:** with `remember`, a user without a token gets a random
+  60-character one. The response carries Laravel's
+  `remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d` cookie
+  (`remember_{guard}_{sha1(SessionGuard::class)}`, `getRecallerName()`)
+  holding `id|token|`, for 576000 minutes (`setRememberDuration`).
+- **Encryption:** register `EncryptCookies`, as Laravel's web group does,
+  so the cookie is encrypted. `rememberCookie(&options)` sets its path,
+  domain, Secure and SameSite flags.
+- **Returning:** when the session has no user, `guard.user(req)` (and
+  `check` and `requireAuth`) read the cookie. They log in the user whose id
+  and token match, rotating the session, and `guard.viaRemember(req)` is
+  then true for that request.
+- **Logging out:** `guard.logout(req)` expires the cookie and gives a user
+  with a token a new one, so other remembered devices are signed out too.
+- The recaller's third segment (the password hash in Laravel, read only by
+  `AuthenticateSession`) is left empty.
 
 ## Gates and model policies
 
