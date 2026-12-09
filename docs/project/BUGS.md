@@ -4,6 +4,28 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-843: Importing a module links every library its functions use
+
+**Status**: Open (workaround in bpl-laravel/testing)
+
+The compiler emits every function of every imported module, whether or
+not the program can reach it. A program therefore needs every native
+library that any imported function calls. When `bpl-laravel/testing`
+imported `session.bpl` only for the `SessionStore` type, test programs
+that never touch sessions failed to link with `undefined reference to
+sqlite3_prepare_v2` and related symbols, unless they also passed
+`-l:libsqlite3.so.0`. The same applies to any package module that wraps
+a C library. Importing it, even for one type, makes that library a link
+requirement.
+
+Workaround: `testing.bpl` takes the session operations it needs as
+lambdas in a dependency-free `TestSessions` struct
+(`SessionStore.forTesting()`), so it never imports `session.bpl`. A fix
+would drop unreachable imported functions before codegen, or emit them
+so that the linker can discard them (for example with
+`-ffunction-sections` and `--gc-sections`, or weak references to
+externs).
+
 ### BUG-842: bpl-laravel throws both literal and heap-allocated messages
 
 **Status**: Open (library design); fixed for SMTP reply errors

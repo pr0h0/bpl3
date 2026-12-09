@@ -12,6 +12,7 @@ import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Url], [ParsedUrl] from "std/url.bpl";
 import [Encrypter] from "./encryption.bpl";
+import [TestSessions] from "./src/test_sessions.bpl";
 import strcmp, strlen, free from "std/c.bpl";
 
 extern time(out: *long) ret long;
@@ -618,6 +619,50 @@ struct SessionStore {
         defer owner.close();
         copied.bindText(1, newHash).bindText(2, oldHash).bindText(3, newHash).bindText(4, token);
         copied.step();
+    }
+
+    # The operations bpl-laravel/testing's TestClient.withSessionStore
+    # needs, bound to this store (which must outlive the client).
+    frame forTesting(this: *SessionStore) ret TestSessions {
+        return TestSessions { cookie: this.cookie, seed: this.seed, peek: this.peek };
+    }
+
+    # Stores `key` in the session that cookie `token` names, creating the
+    # session when it does not exist (test helpers' withSession).
+    frame seed(this: *SessionStore, token: string, key: string, value: string) {
+        if (!validSessionToken(token) || (key == nullptr) || (value == nullptr)) {
+            throw "Session seeding requires a session token, key and value";
+        }
+        local hash: string = sessionHash(this.cookie, token);
+        defer free(hash);
+        local parent: Statement = this.db.prepare("INSERT INTO laravel_sessions(id,expires_at) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at");
+        local parentOwner: *Statement = &parent;
+        defer parentOwner.close();
+        parent.bindText(1, hash).bindInt(2, time(nullptr) + cast<long>(this.lifetime));
+        parent.step();
+        local row: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) VALUES(?,?,?,0) ON CONFLICT(session_id,key) DO UPDATE SET value=excluded.value,flashed=0");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, hash).bindText(2, key).bindText(3, value);
+        row.step();
+    }
+
+    # The stored value of `key`, flashed or not, in the session that cookie
+    # `token` names, without consuming flash data. The caller owns it.
+    frame peek(this: *SessionStore, token: string, key: string) ret Option<String> {
+        if (!validSessionToken(token) || (key == nullptr)) {
+            return Option<String>.None;
+        }
+        local hash: string = sessionHash(this.cookie, token);
+        defer free(hash);
+        local row: Statement = this.db.prepare("SELECT v.value FROM laravel_session_values v JOIN laravel_sessions s ON s.id=v.session_id WHERE v.session_id=? AND v.key=? AND s.expires_at>?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, hash).bindText(2, key).bindInt(3, time(nullptr));
+        if (row.step()) {
+            return Option<String>.Some(String.new(row.text(0)));
+        }
+        return Option<String>.None;
     }
 
     frame retire(this: *SessionStore, hash: string) {

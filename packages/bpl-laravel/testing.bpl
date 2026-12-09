@@ -10,11 +10,13 @@ import [HttpResponse] from "bpl-http-client";
 import [Json], [JsonValue] from "bpl-json";
 import [ClientResponse], [HttpData] from "./http.bpl";
 import [Encrypter] from "./encryption.bpl";
+import [TestSessions] from "./src/test_sessions.bpl";
+import [Entropy] from "std/entropy.bpl";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import strcmp, strlen, strncmp from "std/c.bpl";
+import free, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern strncasecmp(left: string, right: string, length: ulong) ret int;
 extern strcasecmp(left: string, right: string) ret int;
@@ -91,15 +93,147 @@ struct TestClient {
     plainCookies: Array<TestPair>,
     encrypter: *Encrypter,
     follow: bool,
+    sessions: TestSessions,
+    hasSessions: bool,
+    sessionToken: String,
+    failure: String,
 
     frame new(app: *Application) ret TestClient {
-        return TestClient { app: app, headers: Array<TestPair>.new(2), cookies: Array<TestPair>.new(0), plainCookies: Array<TestPair>.new(0), encrypter: nullptr, follow: false };
+        local none: TestSessions;
+        none.cookie = nullptr;
+        return TestClient { app: app, headers: Array<TestPair>.new(2), cookies: Array<TestPair>.new(0), plainCookies: Array<TestPair>.new(0), encrypter: nullptr, follow: false, sessions: none, hasSessions: false, sessionToken: String.new(nullptr), failure: String.new(nullptr) };
     }
 
     frame destroy(this: *TestClient) {
         destroyTestPairs(&this.headers);
         destroyTestPairs(&this.cookies);
         destroyTestPairs(&this.plainCookies);
+        this.sessionToken.destroy();
+        this.failure.destroy();
+    }
+
+    # The session store the application's StartSession middleware uses,
+    # as `store.forTesting()`. The client then keeps the session cookie
+    # between requests, so one test sees one session, as Laravel's array
+    # session driver does.
+    frame withSessionStore(this: *TestClient, sessions: TestSessions) ret *TestClient {
+        this.sessions = sessions;
+        this.hasSessions = true;
+        return this;
+    }
+
+    frame requireSessions(this: *TestClient) {
+        if (!this.hasSessions) {
+            throw "Session test helpers require withSessionStore()";
+        }
+    }
+
+    frame ensureSession(this: *TestClient) {
+        this.requireSessions();
+        if (this.sessionToken.data == nullptr) {
+            local token: string = Entropy.hexToken(32);
+            this.sessionToken = String.new(token);
+            free(token);
+        }
+    }
+
+    # withSession([$key => $value]): stored in the session before the next
+    # request.
+    frame withSession(this: *TestClient, key: string, value: string) ret *TestClient {
+        this.ensureSession();
+        local seed: Lambda<void>(string, string, string) = this.sessions.seed;
+        seed(this.sessionToken.data, key, value);
+        return this;
+    }
+
+    # flushSession(): later requests start a new session.
+    frame flushSession(this: *TestClient) ret *TestClient {
+        this.sessionToken.destroy();
+        this.sessionToken = String.new(nullptr);
+        return this;
+    }
+
+    # The value of `key` in the client's current session (owned by the
+    # caller), or None.
+    frame session(this: *TestClient, key: string) ret Option<String> {
+        this.requireSessions();
+        if (this.sessionToken.data == nullptr) {
+            return Option<String>.None;
+        }
+        local peek: Lambda<Option<String>>(string, string) = this.sessions.peek;
+        return peek(this.sessionToken.data, key);
+    }
+
+    frame authKey(guard: string, out: *StringBuilder) {
+        out.append("_auth.");
+        if (guard == nullptr) {
+            out.append("web");
+        } else {
+            out.append(guard);
+        }
+    }
+
+    # actingAs($user, $guard): the session guard named `guard` ("web" when
+    # null) sees the user with this identifier (the provider's identify()).
+    frame actingAs(this: *TestClient, identifier: string, guard: string) ret *TestClient {
+        if ((identifier == nullptr) || (identifier[0] == 0)) {
+            throw "actingAs requires a user identifier";
+        }
+        local key: StringBuilder = StringBuilder.new(32);
+        TestClient.authKey(guard, &key);
+        this.withSession(key.toString(), identifier);
+        key.destroy();
+        return this;
+    }
+
+    frame clientFail(this: *TestClient, message: string) {
+        this.failure.destroy();
+        this.failure = String.new(message);
+        throw this.failure.data;
+    }
+
+    frame authenticatedId(this: *TestClient, guard: string) ret Option<String> {
+        local key: StringBuilder = StringBuilder.new(32);
+        TestClient.authKey(guard, &key);
+        local found: Option<String> = this.session(key.toString());
+        key.destroy();
+        return found;
+    }
+
+    # assertAuthenticated($guard): the session has a user for the guard.
+    frame assertAuthenticated(this: *TestClient, guard: string) ret *TestClient {
+        local found: Option<String> = this.authenticatedId(guard);
+        if (!found.isSome()) {
+            this.clientFail("The user is not authenticated");
+        }
+        local id: String = found.unwrap();
+        id.destroy();
+        return this;
+    }
+
+    frame assertGuest(this: *TestClient, guard: string) ret *TestClient {
+        local found: Option<String> = this.authenticatedId(guard);
+        if (found.isSome()) {
+            local id: String = found.unwrap();
+            id.destroy();
+            this.clientFail("The user is authenticated");
+        }
+        return this;
+    }
+
+    # assertAuthenticatedAs($user, $guard), by the user's identifier.
+    frame assertAuthenticatedAs(this: *TestClient, identifier: string, guard: string) ret *TestClient {
+        local found: Option<String> = this.authenticatedId(guard);
+        if (!found.isSome()) {
+            this.clientFail("The current user is not authenticated.");
+        }
+        local id: String = found.unwrap();
+        local same: bool = strcmp(id.data, identifier) == 0;
+        id.destroy();
+        if (!same) {
+            this.clientFail("The currently authenticated user is not who was expected");
+        }
+        return this;
     }
 
     frame withHeader(this: *TestClient, name: string, value: string) ret *TestClient {
@@ -328,7 +462,23 @@ struct TestClient {
             parsed.destroy();
             throw message.data;
         }
-        return TestResponse.wrap(parsed, this.encrypter);
+        local response: TestResponse = TestResponse.wrap(parsed, this.encrypter);
+        if (this.hasSessions) {
+            local issued: Option<String> = response.cookieValue(this.sessions.cookie, true);
+            if (issued.isSome()) {
+                this.sessionToken.destroy();
+                this.sessionToken = issued.unwrap();
+                if (this.sessionToken.length == 0) {
+                    this.flushSession();
+                }
+            }
+            response.sessions = this.sessions;
+            response.hasSessions = true;
+            if (this.sessionToken.data != nullptr) {
+                response.sessionToken = String.new(this.sessionToken.data);
+            }
+        }
+        return response;
     }
 
     frame headerIndex(this: *TestClient, name: string) ret int {
@@ -340,27 +490,37 @@ struct TestClient {
         return -1;
     }
 
+    # name=value, encrypted when the client has an encrypter.
+    frame appendCookie(this: *TestClient, raw: *StringBuilder, name: string, value: string) {
+        raw.append(name);
+        raw.appendChar('=');
+        if (this.encrypter != nullptr) {
+            local sealed: String = this.encrypter.encryptCookie(name, value);
+            raw.append(sealed.data);
+            sealed.destroy();
+        } else {
+            raw.append(value);
+        }
+    }
+
     frame appendCookies(this: *TestClient, raw: *StringBuilder) {
-        if ((this.cookies.len() == 0) && (this.plainCookies.len() == 0)) {
+        local hasSession: bool = this.hasSessions && (this.sessionToken.data != nullptr);
+        if ((this.cookies.len() == 0) && (this.plainCookies.len() == 0) && !hasSession) {
             return;
         }
         raw.append("Cookie: ");
         local first: bool = true;
+        if (hasSession) {
+            first = false;
+            this.appendCookie(raw, this.sessions.cookie, this.sessionToken.data);
+        }
         loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
             local cookie: *TestPair = this.cookies.getRef(i);
             if (!first) {
                 raw.append("; ");
             }
             first = false;
-            raw.append(cookie.name.data);
-            raw.appendChar('=');
-            if (this.encrypter != nullptr) {
-                local sealed: String = this.encrypter.encryptCookie(cookie.name.data, cookie.value.data);
-                raw.append(sealed.data);
-                sealed.destroy();
-            } else {
-                raw.append(cookie.value.data);
-            }
+            this.appendCookie(raw, cookie.name.data, cookie.value.data);
         }
         loop (local i: int = 0; i < this.plainCookies.len(); i = i + 1) {
             if (!first) {
@@ -567,14 +727,22 @@ struct TestResponse {
     response: ClientResponse,
     encrypter: *Encrypter,
     failure: String,
+    # The session after the request (assertSession*), when the client has
+    # a session store.
+    sessions: TestSessions,
+    hasSessions: bool,
+    sessionToken: String,
 
     frame wrap(inner: *HttpResponse, encrypter: *Encrypter) ret TestResponse {
-        return TestResponse { response: ClientResponse.wrap(inner), encrypter: encrypter, failure: String.new(nullptr) };
+        local none: TestSessions;
+        none.cookie = nullptr;
+        return TestResponse { response: ClientResponse.wrap(inner), encrypter: encrypter, failure: String.new(nullptr), sessions: none, hasSessions: false, sessionToken: String.new(nullptr) };
     }
 
     frame destroy(this: *TestResponse) {
         this.response.destroy();
         this.failure.destroy();
+        this.sessionToken.destroy();
     }
 
     # Throws `message`, which this response keeps.
@@ -1288,13 +1456,177 @@ struct TestResponse {
         return this;
     }
 
-    # assertInvalid($key) for JSON responses: a 422-style validation error.
+    # A JSON response (by Content-Type), whose validation errors are in
+    # the body rather than the session.
+    frame isJson(this: *TestResponse) ret bool {
+        local kind: string = this.header("Content-Type");
+        return (kind != nullptr) && (strstr(kind, "json") != nullptr);
+    }
+
+    # assertInvalid($key): a validation error for `key` in the JSON body,
+    # or for other responses in the session's errors.
     frame assertInvalid(this: *TestResponse, key: string) ret *TestResponse {
-        return this.assertJsonValidationErrorFor(key);
+        if (this.isJson() || !this.hasSessions) {
+            return this.assertJsonValidationErrorFor(key);
+        }
+        return this.assertSessionHasErrors(key);
     }
 
     frame assertValid(this: *TestResponse, key: string) ret *TestResponse {
-        return this.assertJsonMissingValidationErrors(key);
+        if (this.isJson() || !this.hasSessions) {
+            return this.assertJsonMissingValidationErrors(key);
+        }
+        return this.assertSessionDoesntHaveErrors(key);
+    }
+
+    # The value of `key` in the session after the request (owned by the
+    # caller), or None.
+    frame session(this: *TestResponse, key: string) ret Option<String> {
+        if (!this.hasSessions) {
+            throw "Session assertions require the client's withSessionStore()";
+        }
+        if (this.sessionToken.data == nullptr) {
+            return Option<String>.None;
+        }
+        local peek: Lambda<Option<String>>(string, string) = this.sessions.peek;
+        return peek(this.sessionToken.data, key);
+    }
+
+    frame failSessionKey(this: *TestResponse, key: string) {
+        local message: StringBuilder = StringBuilder.new(64);
+        message.append("Session is missing expected key [");
+        message.append(key);
+        message.append("].");
+        this.fail(&message);
+    }
+
+    # assertSessionHas($key, $value = null).
+    frame assertSessionHas(this: *TestResponse, key: string, value: string) ret *TestResponse {
+        local found: Option<String> = this.session(key);
+        if (!found.isSome()) {
+            this.failSessionKey(key);
+        }
+        local actual: String = found.unwrap();
+        local actualOwner: *String = &actual;
+        defer actualOwner.destroy();
+        if ((value != nullptr) && (strcmp(actual.data, value) != 0)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed asserting that two strings are equal.\nExpected: '");
+            message.append(value);
+            message.append("'\nActual: '");
+            message.append(actual.data);
+            message.append("'");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame assertSessionMissing(this: *TestResponse, key: string) ret *TestResponse {
+        local found: Option<String> = this.session(key);
+        if (found.isSome()) {
+            local actual: String = found.unwrap();
+            actual.destroy();
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Session has unexpected key [");
+            message.append(key);
+            message.append("].");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # assertSessionHasInput($key, $value = null): old input flashed for the
+    # next request.
+    frame assertSessionHasInput(this: *TestResponse, field: string, value: string) ret *TestResponse {
+        local key: StringBuilder = StringBuilder.new(32);
+        key.append("_old_input.");
+        key.append(field);
+        local found: Option<String> = this.session(key.toString());
+        key.destroy();
+        if (!found.isSome()) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Session is missing expected key [");
+            message.append(field);
+            message.append("].");
+            this.fail(&message);
+        }
+        local actual: String = found.unwrap();
+        local actualOwner: *String = &actual;
+        defer actualOwner.destroy();
+        if ((value != nullptr) && (strcmp(actual.data, value) != 0)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed asserting that two strings are equal.\nExpected: '");
+            message.append(value);
+            message.append("'\nActual: '");
+            message.append(actual.data);
+            message.append("'");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # The session's validation errors (an object of field => messages),
+    # or null; the caller destroys it.
+    frame sessionErrors(this: *TestResponse) ret *JsonValue {
+        local found: Option<String> = this.session("errors");
+        if (!found.isSome()) {
+            return nullptr;
+        }
+        local text: String = found.unwrap();
+        local errors: *JsonValue = Json.parse(text.data);
+        text.destroy();
+        if ((errors != nullptr) && !errors.isObject()) {
+            errors.destroy();
+            return nullptr;
+        }
+        return errors;
+    }
+
+    # assertSessionHasErrors($key): a validation error for `key`.
+    frame assertSessionHasErrors(this: *TestResponse, key: string) ret *TestResponse {
+        local errors: *JsonValue = this.sessionErrors();
+        if (errors == nullptr) {
+            this.failSessionKey("errors");
+        }
+        local found: bool = errors.has(key);
+        errors.destroy();
+        if (!found) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Session missing error: ");
+            message.append(key);
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame assertSessionDoesntHaveErrors(this: *TestResponse, key: string) ret *TestResponse {
+        local errors: *JsonValue = this.sessionErrors();
+        if (errors == nullptr) {
+            return this;
+        }
+        local found: bool = errors.has(key);
+        errors.destroy();
+        if (found) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Session has unexpected error: ");
+            message.append(key);
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # assertSessionHasNoErrors(): no validation errors at all.
+    frame assertSessionHasNoErrors(this: *TestResponse) ret *TestResponse {
+        local errors: *JsonValue = this.sessionErrors();
+        if (errors == nullptr) {
+            return this;
+        }
+        local message: StringBuilder = StringBuilder.new(96);
+        message.append("Session has unexpected errors: \n\n");
+        appendCanonical(&message, errors);
+        errors.destroy();
+        this.fail(&message);
+        return this;
     }
 
     # The raw value of a Set-Cookie for `name`, or None.

@@ -333,3 +333,297 @@ test.skipIf(skip)(
   },
   120_000,
 );
+
+const sqlitePath =
+  spawnSync("clang", ["-print-file-name=libsqlite3.so.0"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  }).stdout?.trim() ?? "";
+
+// Session helpers: withSessionStore keeps one session across requests
+// (rotations included), withSession seeds it, actingAs logs a user in for
+// a session guard, and the session and authentication assertions read it.
+const sessionSource = String.raw`import [Application], [Request], [Response], [RouteGroup] from "bpl-laravel";
+import [TestClient], [TestResponse] from "bpl-laravel/testing";
+import [HttpData] from "bpl-laravel/http";
+import [Encrypter], [EncryptCookies] from "bpl-laravel/encryption";
+import [SessionStore], [Session], session from "bpl-laravel/session";
+import [UserProvider], [SessionGuard] from "bpl-laravel/auth";
+import [SQLite] from "bpl-sqlite";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import printf, strcmp, atoi from "std/c.bpl";
+
+extern strstr(haystack: string, needle: string) ret string;
+
+struct User {
+    id: String,
+}
+
+struct Credentials {
+    id: string,
+}
+
+frame releaseUser(user: *User) {
+    user.id.destroy();
+}
+
+frame identify(user: *User) ret string {
+    return user.id.data;
+}
+
+frame retrieve(id: string) ret Option<User> {
+    if ((strcmp(id, "1") == 0) || (strcmp(id, "2") == 0)) {
+        return Option<User>.Some(User { id: String.new(id) });
+    }
+    return Option<User>.None;
+}
+
+frame authenticate(credentials: *Credentials) ret Option<User> {
+    return retrieve(credentials.id);
+}
+
+global GUARD: *SessionGuard<User, Credentials> = nullptr;
+
+frame dashboard(req: *Request, res: *Response) {
+    local found: Option<String> = GUARD.id(req);
+    local id: String = found.unwrap();
+    local text: StringBuilder = StringBuilder.new(16);
+    text.append("hi ");
+    text.append(id.data);
+    res.text(text.toString());
+    text.destroy();
+    id.destroy();
+}
+
+frame counter(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    local current: Option<String> = data.get("count");
+    local next: int = 1;
+    if (current.isSome()) {
+        local text: String = current.unwrap();
+        next = atoi(text.data) + 1;
+        text.destroy();
+    }
+    local value: String = String.fromInt(cast<long>(next));
+    data.put("count", value.data);
+    res.text(value.data);
+    value.destroy();
+}
+
+frame profile(req: *Request, res: *Response) {
+    local data: *Session = session(req);
+    if ((req.body == nullptr) || (strstr(req.body, "name=") == nullptr)) {
+        data.flash("errors", "{\"name\":[\"The name field is required.\"]}");
+        data.flash("_old_input.email", "ada@example.com");
+        res.redirect("/profile");
+        return;
+    }
+    data.flash("status", "saved");
+    res.redirect("/dashboard");
+}
+
+frame login(req: *Request, res: *Response) {
+    local credentials: Credentials = Credentials { id: "2" };
+    GUARD.attempt(req, &credentials, false);
+    res.text("in");
+}
+
+frame logout(req: *Request, res: *Response) {
+    GUARD.logout(req);
+    res.text("out");
+}
+
+frame report(label: string, message: string) {
+    if (message == nullptr) {
+        printf("%s: pass\n", label);
+    } else {
+        printf("%s: %s\n", label, message);
+    }
+}
+
+frame main() ret int {
+    local db: SQLite = SQLite.open(":memory:");
+    SessionStore.install(&db);
+    local store: SessionStore = SessionStore.new(&db, "laravel_session", 3600, false);
+    local encrypter: Encrypter = Encrypter.fromKey("base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", "AES-256-CBC");
+    local cookies: EncryptCookies = EncryptCookies.new(&encrypter);
+    local provider: UserProvider<User, Credentials> = UserProvider<User, Credentials>.new(authenticate, retrieve, identify, releaseUser);
+    local guard: SessionGuard<User, Credentials> = SessionGuard<User, Credentials>.new("web", "/login", provider);
+    GUARD = &guard;
+    local app: Application = Application.new();
+    local routes: RouteGroup = app.group("");
+    routes.appendMiddleware(cookies.handle);
+    routes.appendMiddleware(store.handle);
+    routes.get("/counter", "counter", counter);
+    routes.post("/profile", "profile", profile);
+    routes.post("/login", "login", login);
+    routes.post("/logout", "logout", logout);
+    routes.appendMiddleware(guard.requireAuth);
+    routes.get("/dashboard", "dashboard", dashboard);
+
+    local client: TestClient = TestClient.new(&app);
+    client.withEncrypter(&encrypter).withSessionStore(store.forTesting());
+
+    local guest: TestResponse = client.get("/dashboard");
+    guest.assertRedirect("/login").assertSessionHas("url.intended", "/dashboard");
+    guest.destroy();
+    client.assertGuest(nullptr);
+    try {
+        client.assertAuthenticated(nullptr);
+    } catch (e: string) {
+        report("authenticated", e);
+    }
+
+    local first: TestResponse = client.get("/counter");
+    first.assertContent("1");
+    first.destroy();
+    local second: TestResponse = client.get("/counter");
+    second.assertContent("2").assertSessionHas("count", "2").assertSessionHas("count", nullptr).assertSessionMissing("nope");
+    report("session", nullptr);
+    try {
+        second.assertSessionHas("count", "3");
+    } catch (e: string) {
+        report("has value", e);
+    }
+    try {
+        second.assertSessionHas("nope", nullptr);
+    } catch (e: string) {
+        report("has key", e);
+    }
+    try {
+        second.assertSessionMissing("count");
+    } catch (e: string) {
+        report("missing", e);
+    }
+    second.destroy();
+    client.withSession("count", "41");
+    local seeded: TestResponse = client.get("/counter");
+    seeded.assertContent("42");
+    seeded.destroy();
+    local stored: Option<String> = client.session("count");
+    local storedText: String = stored.unwrap();
+    printf("client session: %s\n", storedText.data);
+    storedText.destroy();
+
+    local invalid: TestResponse = client.post("/profile", nullptr);
+    invalid.assertRedirect("/profile").assertSessionHasErrors("name").assertInvalid("name").assertValid("email").assertSessionDoesntHaveErrors("email").assertSessionHasInput("email", "ada@example.com");
+    report("errors", nullptr);
+    try {
+        invalid.assertSessionHasErrors("email");
+    } catch (e: string) {
+        report("has errors", e);
+    }
+    try {
+        invalid.assertSessionHasNoErrors();
+    } catch (e: string) {
+        report("no errors", e);
+    }
+    try {
+        invalid.assertSessionDoesntHaveErrors("name");
+    } catch (e: string) {
+        report("doesnt have", e);
+    }
+    try {
+        invalid.assertSessionHasInput("phone", nullptr);
+    } catch (e: string) {
+        report("input", e);
+    }
+    invalid.destroy();
+    local form: HttpData = HttpData.new();
+    form.set("name", "Ada");
+    local saved: TestResponse = client.post("/profile", &form);
+    saved.assertRedirect("/dashboard").assertSessionHasNoErrors().assertSessionHas("status", "saved");
+    saved.destroy();
+    form.destroy();
+
+    client.actingAs("1", nullptr);
+    local inside: TestResponse = client.get("/dashboard");
+    inside.assertOk().assertContent("hi 1");
+    inside.destroy();
+    client.assertAuthenticated(nullptr).assertAuthenticatedAs("1", nullptr).assertGuest("admin");
+    try {
+        client.assertAuthenticatedAs("2", nullptr);
+    } catch (e: string) {
+        report("as", e);
+    }
+    try {
+        client.assertGuest(nullptr);
+    } catch (e: string) {
+        report("guest", e);
+    }
+
+    # Logging in rotates the session; the client follows the new cookie.
+    local rotated: TestResponse = client.post("/login", nullptr);
+    rotated.assertOk();
+    rotated.destroy();
+    client.assertAuthenticatedAs("2", nullptr);
+    local out: TestResponse = client.post("/logout", nullptr);
+    out.assertContent("out");
+    out.destroy();
+    client.assertGuest(nullptr);
+    client.actingAs("1", nullptr).flushSession();
+    local fresh: TestResponse = client.get("/dashboard");
+    fresh.assertRedirect("/login");
+    fresh.destroy();
+    report("auth", nullptr);
+
+    local plain: TestClient = TestClient.new(&app);
+    try {
+        plain.withSession("a", "b");
+    } catch (e: string) {
+        report("no store", e);
+    }
+    plain.destroy();
+
+    client.destroy();
+    app.destroy();
+    guard.destroy();
+    cookies.destroy();
+    encrypter.destroy();
+    db.close();
+    return 0;
+}
+`;
+
+test.skipIf(skip || !sqlitePath.includes("/"))(
+  "Laravel HTTP tests: sessions and actingAs",
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), "bpl-laravel-testing-session-"));
+    try {
+      const exe = buildNative(sessionSource, dir, [
+        "--clang-flag=-l:libsqlite3.so.0",
+        "--clang-flag=-fsanitize=address",
+      ]);
+      const run = spawnSync(exe, [], {
+        encoding: "utf8",
+        env: { ...process.env, ASAN_OPTIONS: "detect_leaks=1" },
+      });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      expect(run.stdout).toBe(
+        [
+          "authenticated: The user is not authenticated",
+          "session: pass",
+          "has value: Failed asserting that two strings are equal.\nExpected: '3'\nActual: '2'",
+          "has key: Session is missing expected key [nope].",
+          "missing: Session has unexpected key [count].",
+          "client session: 42",
+          "errors: pass",
+          "has errors: Session missing error: email",
+          'no errors: Session has unexpected errors: \n\n{"name":["The name field is required."]}',
+          "doesnt have: Session has unexpected error: name",
+          "input: Session is missing expected key [phone].",
+          "as: The currently authenticated user is not who was expected",
+          "guest: The user is authenticated",
+          "auth: pass",
+          "no store: Session test helpers require withSessionStore()",
+          "",
+        ].join("\n"),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);

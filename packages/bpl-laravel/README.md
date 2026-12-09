@@ -1946,8 +1946,34 @@ After `withEncrypter(&encrypter)`, `withCookie` values are encrypted as
 - Cookies: `assertCookie(name, value)`, `assertPlainCookie` and
   `assertCookieMissing`.
 
-`actingAs`, session assertions (`assertSessionHas`, `withSession`), view
-assertions and `assertJson` with closures (AssertableJson) are not
+### Sessions and authentication in tests
+
+`client.withSessionStore(store.forTesting())` tells the client which
+`SessionStore` the application uses. The client then keeps the session
+cookie between requests, including after a rotation on login, so one test
+sees one session, as Laravel's array driver does. `withSession(key,
+value)` stores a value before the next request, `flushSession()` starts
+over, and `client.session(key)` reads the current value.
+
+`actingAs(identifier, guard)` logs a user in for a `SessionGuard` (`"web"`
+when `guard` is null) by its provider identifier. `assertAuthenticated`,
+`assertGuest` and `assertAuthenticatedAs` check the client's session.
+
+```bpl
+client.withSessionStore(store.forTesting()).actingAs("1", nullptr);
+local response: TestResponse = client.post("/profile", nullptr);
+response.assertRedirect("/profile").assertSessionHasErrors("name").assertSessionHasInput("email", nullptr);
+response.destroy();
+client.assertAuthenticatedAs("1", nullptr);
+```
+
+Responses then also have `assertSessionHas(key, value)`,
+`assertSessionMissing`, `assertSessionHasInput`, `assertSessionHasErrors`,
+`assertSessionDoesntHaveErrors` and `assertSessionHasNoErrors`, which read
+the session after the request, flash data included. `assertInvalid` and
+`assertValid` read the session's errors for responses that are not JSON.
+
+View assertions and `assertJson` with closures (AssertableJson) are not
 available yet.
 
 ## Localization
