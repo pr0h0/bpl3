@@ -1690,7 +1690,8 @@ While faking, `assertSent(|r: *RecordedRequest| ret bool { ... })`,
 exposes `method`, `url`, `body` (`bodyLength` counts its bytes), `header`,
 `hasHeader`, `isJson`, `isForm`, `isMultipart`, `hasFile(name, contents,
 filename)` (null arguments match anything), and `data(key)`. Concurrent
-pools, middleware, and cookies are not implemented yet.
+pools and Guzzle middleware callables (`withMiddleware`) are not
+implemented yet.
 
 Redirects are followed as Guzzle's `RedirectMiddleware` does, up to five
 times:
@@ -1706,6 +1707,49 @@ redirects`. `maxRedirects(count)` changes the limit, and
   `withoutRedirecting()` returns the 3xx response itself.
 - While faking, stub responses redirect too, and every hop is recorded
   as its own request.
+
+Each request, and each redirect hop, passes the layers of Laravel's
+handler stack in order:
+
+1. The cookie jar adds a `Cookie` header.
+2. `beforeSending(callback)` callbacks run.
+3. While faking, the request is recorded, so assertions see changes from
+   the callbacks but not from request middleware.
+4. `withRequestMiddleware(callback)` callbacks change the request, in
+   the order they were added.
+5. A stub or the network answers.
+6. `withResponseMiddleware(callback)` callbacks change the response, the
+   last one added first.
+7. The jar keeps the response's cookies.
+
+Request callbacks receive the `*RecordedRequest` and may change it with
+`withHeader`, `withoutHeader`, `withBody`, `withMethod`, and `withUrl`.
+Response callbacks receive the `*ClientResponse` and may use
+`withStatus`, `withHeader`, `withoutHeader`, and `withBody`.
+
+```bpl
+frame traced(request: *RecordedRequest) {
+    request.withHeader("X-Trace", "1");
+}
+
+http.request().withRequestMiddleware(traced).get("https://example.com", nullptr);
+```
+
+`withCookies(&cookies, domain)` puts the `HttpData` pairs into the
+pending request's `CookieJar` for `domain`, with path `/`. From then on
+the jar works as Guzzle's:
+
+- Matching cookies are sent with every request and redirect: the domain
+  or a subdomain, the path or one below it, and secure cookies only over
+  HTTPS.
+- `Set-Cookie` responses update the jar. A cookie whose `Domain` does
+  not match the host is ignored. The path defaults to the request path's
+  directory, and `Max-Age=0` removes the cookie. `Expires` is not read,
+  so such a cookie lasts as long as the jar.
+
+`response.cookies()` returns the jar after that response.
+`getCookieByName`, `count`, and `at` read it, and each `SetCookie` has
+`getName`, `getValue`, `getDomain`, `getPath`, and `getSecure`.
 
 ## Localization
 

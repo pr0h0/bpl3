@@ -15,10 +15,13 @@ import free, malloc, memcpy, strcmp, strlen, strncmp from "std/c.bpl";
 extern usleep(microseconds: uint) ret int;
 extern memcmp(left: *void, right: *void, length: ulong) ret int;
 extern strncasecmp(left: string, right: string, length: ulong) ret int;
+extern strcasecmp(left: string, right: string) ret int;
 
 export [HttpData];
 export [RecordedRequest];
 export [ClientResponse];
+export [SetCookie];
+export [CookieJar];
 export [HttpStub];
 export [PendingRequest];
 export [Http];
@@ -620,6 +623,371 @@ frame copyPairs(list: *Array<HeaderPair>) ret Array<HeaderPair> {
     return copy;
 }
 
+# The host of `url`, lowercase, without user info or port.
+frame urlHost(url: string) ret String {
+    local end: int = originEnd(url);
+    local out: StringBuilder = StringBuilder.new(32);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    if (end == 0) {
+        return String.new("");
+    }
+    local start: int = 0;
+    loop (url[start] != ':') {
+        start = start + 1;
+    }
+    start = start + 3;
+    loop (local i: int = start; i < end; i = i + 1) {
+        if (url[i] == '@') {
+            start = i + 1;
+        }
+    }
+    local bracket: bool = url[start] == '[';
+    loop (local i: int = start; i < end; i = i + 1) {
+        local c: char = url[i];
+        if (bracket && (c == ']')) {
+            out.appendChar(c);
+            break;
+        }
+        if (!bracket && (c == ':')) {
+            break;
+        }
+        if ((c >= 'A') && (c <= 'Z')) {
+            c = cast<char>(c + 32);
+        }
+        out.appendChar(c);
+    }
+    return String.new(out.toString());
+}
+
+# The path of `url` ("/" when it has none).
+frame urlPath(url: string) ret String {
+    local start: int = originEnd(url);
+    local out: StringBuilder = StringBuilder.new(32);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    loop (local i: int = start; (url[i] != 0) && (url[i] != '?') && (url[i] != '#'); i = i + 1) {
+        out.appendChar(url[i]);
+    }
+    if (out.len() == 0) {
+        out.appendChar('/');
+    }
+    return String.new(out.toString());
+}
+
+frame isHttps(url: string) ret bool {
+    return strncasecmp(url, "https://", 8) == 0;
+}
+
+# An IPv4 or bracketed IPv6 host, which only matches a domain exactly.
+frame isIpHost(host: string) ret bool {
+    if (host[0] == '[') {
+        return true;
+    }
+    local dots: int = 0;
+    loop (local i: int = 0; host[i] != 0; i = i + 1) {
+        if (host[i] == '.') {
+            dots = dots + 1;
+        } else if ((host[i] < '0') || (host[i] > '9')) {
+            return false;
+        }
+    }
+    return dots == 3;
+}
+
+# `text` from `start` for `length` bytes, without surrounding whitespace.
+frame trimmedSlice(text: string, start: int, length: int) ret String {
+    local first: int = start;
+    local last: int = start + length;
+    loop ((first < last) && ((text[first] == ' ') || (text[first] == '\t'))) {
+        first = first + 1;
+    }
+    loop ((last > first) && ((text[last - 1] == ' ') || (text[last - 1] == '\t') || (text[last - 1] == '\r') || (text[last - 1] == '\n'))) {
+        last = last - 1;
+    }
+    return bytesString(cast<string>(&text[first]), last - first);
+}
+
+# A cookie in a client cookie jar: Guzzle's SetCookie.
+struct SetCookie {
+    name: String,
+    value: String,
+    domain: String,
+    path: String,
+    secure: bool,
+
+    frame make(name: string, value: string, domain: string, path: string, secure: bool) ret SetCookie {
+        return SetCookie { name: String.new(name), value: String.new(value), domain: String.new(domain), path: String.new(path), secure: secure };
+    }
+
+    frame copy(this: *SetCookie) ret SetCookie {
+        return SetCookie.make(this.name.data, this.value.data, this.domain.data, this.path.data, this.secure);
+    }
+
+    frame destroy(this: *SetCookie) {
+        this.name.destroy();
+        this.value.destroy();
+        this.domain.destroy();
+        this.path.destroy();
+    }
+
+    frame getName(this: *SetCookie) ret string {
+        return this.name.data;
+    }
+
+    frame getValue(this: *SetCookie) ret string {
+        return this.value.data;
+    }
+
+    frame getDomain(this: *SetCookie) ret string {
+        return this.domain.data;
+    }
+
+    frame getPath(this: *SetCookie) ret string {
+        return this.path.data;
+    }
+
+    frame getSecure(this: *SetCookie) ret bool {
+        return this.secure;
+    }
+
+    # SetCookie::matchesDomain: the domain itself, or (for a host name)
+    # any subdomain of it. A leading dot is ignored.
+    frame matchesDomain(this: *SetCookie, host: string) ret bool {
+        local domain: string = this.domain.data;
+        if (domain[0] == '.') {
+            domain = cast<string>(&domain[1]);
+        }
+        if ((domain[0] == 0) || (strcasecmp(host, domain) == 0)) {
+            return true;
+        }
+        if (isIpHost(host)) {
+            return false;
+        }
+        local hostLength: int = cast<int>(strlen(host));
+        local domainLength: int = cast<int>(strlen(domain));
+        if (hostLength <= domainLength) {
+            return false;
+        }
+        return (host[hostLength - domainLength - 1] == '.') && (strcasecmp(cast<string>(&host[hostLength - domainLength]), domain) == 0);
+    }
+
+    # SetCookie::matchesPath (RFC 6265 5.1.4).
+    frame matchesPath(this: *SetCookie, path: string) ret bool {
+        local cookiePath: string = this.path.data;
+        if ((strcmp(cookiePath, "/") == 0) || (strcmp(cookiePath, path) == 0)) {
+            return true;
+        }
+        local length: int = cast<int>(strlen(cookiePath));
+        if (strncmp(path, cookiePath, cast<ulong>(length)) != 0) {
+            return false;
+        }
+        return (cookiePath[length - 1] == '/') || (path[length] == '/');
+    }
+}
+
+# Guzzle's CookieJar: cookies sent to matching requests and updated from
+# their Set-Cookie headers.
+struct CookieJar {
+    cookies: Array<SetCookie>,
+
+    frame new() ret CookieJar {
+        return CookieJar { cookies: Array<SetCookie>.new(0) };
+    }
+
+    frame copy(this: *CookieJar) ret CookieJar {
+        local jar: CookieJar = CookieJar.new();
+        loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
+            jar.cookies.push(this.cookies.getRef(i).copy());
+        }
+        return jar;
+    }
+
+    frame destroy(this: *CookieJar) {
+        this.clear();
+        this.cookies.destroy();
+    }
+
+    frame clear(this: *CookieJar) {
+        loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
+            this.cookies.getRef(i).destroy();
+        }
+        this.cookies.clear();
+    }
+
+    frame count(this: *CookieJar) ret int {
+        return this.cookies.len();
+    }
+
+    frame at(this: *CookieJar, index: int) ret *SetCookie {
+        return this.cookies.getRef(index);
+    }
+
+    # The first cookie named `name`, or null.
+    frame getCookieByName(this: *CookieJar, name: string) ret *SetCookie {
+        loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
+            if (strcmp(this.cookies.getRef(i).name.data, name) == 0) {
+                return this.cookies.getRef(i);
+            }
+        }
+        return nullptr;
+    }
+
+    frame indexOf(this: *CookieJar, name: string, domain: string, path: string) ret int {
+        loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
+            local cookie: *SetCookie = this.cookies.getRef(i);
+            if ((strcmp(cookie.name.data, name) == 0) && (strcasecmp(cookie.domain.data, domain) == 0) && (strcmp(cookie.path.data, path) == 0)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    # Stores `cookie` (the jar takes it), replacing one with the same name,
+    # domain and path.
+    frame setCookie(this: *CookieJar, cookie: SetCookie) {
+        local index: int = this.indexOf(cookie.name.data, cookie.domain.data, cookie.path.data);
+        if (index >= 0) {
+            this.cookies.getRef(index).destroy();
+            this.cookies.removeAt(index);
+        }
+        this.cookies.push(cookie);
+    }
+
+    # The Cookie header for `url` ("" when no cookie matches).
+    frame headerFor(this: *CookieJar, url: string) ret String {
+        local host: String = urlHost(url);
+        local path: String = urlPath(url);
+        local out: StringBuilder = StringBuilder.new(64);
+        loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
+            local cookie: *SetCookie = this.cookies.getRef(i);
+            if (cookie.matchesDomain(host.data) && cookie.matchesPath(path.data) && (!cookie.secure || isHttps(url))) {
+                if (out.len() > 0) {
+                    out.append("; ");
+                }
+                out.append(cookie.name.data);
+                out.appendChar('=');
+                out.append(cookie.value.data);
+            }
+        }
+        local header: String = String.new(out.toString());
+        out.destroy();
+        host.destroy();
+        path.destroy();
+        return header;
+    }
+
+    # CookieJar::extractCookies: each Set-Cookie of a response to `url`.
+    frame extract(this: *CookieJar, url: string, response: *HttpResponse) {
+        local values: Array<string> = response.headers.getAll("set-cookie");
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            this.store(url, values.get(i));
+        }
+        values.destroy();
+    }
+
+    # SetCookie::fromString plus the jar's checks: the Domain must match
+    # the request host (it defaults to the host), the Path defaults to the
+    # request path's directory, and Max-Age <= 0 removes the cookie.
+    frame store(this: *CookieJar, url: string, header: string) {
+        local host: String = urlHost(url);
+        local hostOwner: *String = &host;
+        defer hostOwner.destroy();
+        local name: String = String.new("");
+        local value: String = String.new("");
+        local domain: String = String.new(host.data);
+        local path: String = String.new(nullptr);
+        local secure: bool = false;
+        local expired: bool = false;
+        local valid: bool = true;
+        local start: int = 0;
+        local index: int = 0;
+        loop {
+            local end: int = start;
+            loop ((header[end] != 0) && (header[end] != ';')) {
+                end = end + 1;
+            }
+            local equals: int = start;
+            loop ((equals < end) && (header[equals] != '=')) {
+                equals = equals + 1;
+            }
+            local key: String = trimmedSlice(header, start, equals - start);
+            local text: String = String.new("");
+            if (equals < end) {
+                text.destroy();
+                text = trimmedSlice(header, equals + 1, end - equals - 1);
+            }
+            if (index == 0) {
+                valid = equals < end;
+                name.destroy();
+                value.destroy();
+                name = key;
+                value = text;
+            } else {
+                if (strcasecmp(key.data, "domain") == 0) {
+                    if (text.length > 0) {
+                        domain.destroy();
+                        domain = String.new(text.data);
+                    }
+                } else if (strcasecmp(key.data, "path") == 0) {
+                    path.destroy();
+                    path = String.new(text.data);
+                } else if (strcasecmp(key.data, "secure") == 0) {
+                    secure = true;
+                } else if (strcasecmp(key.data, "max-age") == 0) {
+                    local negative: bool = text.data[0] == '-';
+                    local zero: bool = true;
+                    loop (local k: int = 0; text.data[k] != 0; k = k + 1) {
+                        if ((text.data[k] >= '1') && (text.data[k] <= '9')) {
+                            zero = false;
+                        }
+                    }
+                    expired = negative || zero;
+                }
+                key.destroy();
+                text.destroy();
+            }
+            index = index + 1;
+            if (header[end] == 0) {
+                break;
+            }
+            start = end + 1;
+        }
+        if ((path.data == nullptr) || (path.data[0] != '/')) {
+            # SetCookie's default: the request path up to its last slash.
+            path.destroy();
+            local requestPath: String = urlPath(url);
+            local slash: int = 0;
+            loop (local k: int = 0; k < requestPath.length; k = k + 1) {
+                if (requestPath.data[k] == '/') {
+                    slash = k;
+                }
+            }
+            if (slash == 0) {
+                path = String.new("/");
+            } else {
+                path = bytesString(requestPath.data, slash);
+            }
+            requestPath.destroy();
+        }
+        local cookie: SetCookie = SetCookie { name: name, value: value, domain: domain, path: path, secure: secure };
+        if (!valid || (name.length == 0) || !cookie.matchesDomain(host.data)) {
+            cookie.destroy();
+            return;
+        }
+        if (expired) {
+            local existing: int = this.indexOf(name.data, domain.data, path.data);
+            if (existing >= 0) {
+                this.cookies.getRef(existing).destroy();
+                this.cookies.removeAt(existing);
+            }
+            cookie.destroy();
+            return;
+        }
+        this.setCookie(cookie);
+    }
+}
+
 # A request as it was sent, for Http::assertSent callbacks.
 struct RecordedRequest {
     verb: String,
@@ -638,6 +1006,44 @@ struct RecordedRequest {
         this.payload.destroy();
         this.fields.destroy();
         destroyParts(&this.parts);
+    }
+
+    frame clone(this: *RecordedRequest) ret RecordedRequest {
+        return RecordedRequest { verb: String.new(this.verb.data), target: String.new(this.target.data), headers: copyPairs(&this.headers), payload: bytesString(this.payload.data, this.payload.length), fields: this.fields.clone(), format: this.format, parts: copyParts(&this.parts) };
+    }
+
+    # The mutators below change the request in place, for beforeSending
+    # callbacks and request middleware (PSR-7's with* methods).
+    frame withHeader(this: *RecordedRequest, name: string, value: string) ret *RecordedRequest {
+        setPair(&this.headers, name, value);
+        return this;
+    }
+
+    frame withoutHeader(this: *RecordedRequest, name: string) ret *RecordedRequest {
+        removePair(&this.headers, name);
+        return this;
+    }
+
+    frame withBody(this: *RecordedRequest, body: string) ret *RecordedRequest {
+        local text: string = body;
+        if (text == nullptr) {
+            text = "";
+        }
+        this.payload.destroy();
+        this.payload = String.new(text);
+        return this;
+    }
+
+    frame withMethod(this: *RecordedRequest, verb: string) ret *RecordedRequest {
+        this.verb.destroy();
+        this.verb = String.new(verb);
+        return this;
+    }
+
+    frame withUrl(this: *RecordedRequest, url: string) ret *RecordedRequest {
+        this.target.destroy();
+        this.target = String.new(url);
+        return this;
     }
 
     frame isMultipart(this: *RecordedRequest) ret bool {
@@ -724,20 +1130,64 @@ struct ClientResponse {
     inner: *HttpResponse,
     decoded: *JsonValue,
     triedJson: bool,
+    # The request's cookie jar after this response.
+    jar: CookieJar,
 
     frame wrap(inner: *HttpResponse) ret ClientResponse {
-        return ClientResponse { inner: inner, decoded: nullptr, triedJson: false };
+        return ClientResponse { inner: inner, decoded: nullptr, triedJson: false, jar: CookieJar.new() };
     }
 
     frame destroy(this: *ClientResponse) {
-        if (this.decoded != nullptr) {
-            this.decoded.destroy();
-            this.decoded = nullptr;
-        }
+        this.forgetJson();
+        # Safe twice: a destroyed jar is empty with no storage.
+        this.jar.destroy();
         if (this.inner != nullptr) {
             this.inner.destroy();
             this.inner = nullptr;
         }
+    }
+
+    frame forgetJson(this: *ClientResponse) {
+        if (this.decoded != nullptr) {
+            this.decoded.destroy();
+            this.decoded = nullptr;
+        }
+        this.triedJson = false;
+    }
+
+    # Response::cookies(): the jar of the request that produced it.
+    frame cookies(this: *ClientResponse) ret *CookieJar {
+        return &this.jar;
+    }
+
+    # The mutators below change the response in place, for response
+    # middleware (PSR-7's with* methods).
+    frame withStatus(this: *ClientResponse, status: int) ret *ClientResponse {
+        this.inner.status = status;
+        return this;
+    }
+
+    frame withHeader(this: *ClientResponse, name: string, value: string) ret *ClientResponse {
+        this.inner.headers.set(name, value);
+        return this;
+    }
+
+    frame withoutHeader(this: *ClientResponse, name: string) ret *ClientResponse {
+        this.inner.headers.remove(name);
+        return this;
+    }
+
+    frame withBody(this: *ClientResponse, body: string) ret *ClientResponse {
+        local text: string = body;
+        if (text == nullptr) {
+            text = "";
+        }
+        local copy: String = String.new(text);
+        free(cast<*void>(this.inner.body));
+        this.inner.body = copy.data;
+        this.inner.body_length = cast<long>(copy.length);
+        this.forgetJson();
+        return this;
     }
 
     frame status(this: *ClientResponse) ret int {
@@ -1114,6 +1564,15 @@ struct Http {
 }
 
 # Laravel's PendingRequest: the options of one request.
+# Lambdas cannot be array elements, so callbacks are kept in structs.
+struct RequestCallback {
+    run: Lambda<void>(*RecordedRequest),
+}
+
+struct ResponseCallback {
+    run: Lambda<void>(*ClientResponse),
+}
+
 struct PendingRequest {
     factory: *Http,
     base: String,
@@ -1128,9 +1587,15 @@ struct PendingRequest {
     files: Array<HttpPart>,
     followRedirects: bool,
     redirectLimit: int,
+    # The cookie jar, used once withCookies() is called.
+    jar: CookieJar,
+    useJar: bool,
+    beforeSendingCallbacks: Array<RequestCallback>,
+    requestMiddleware: Array<RequestCallback>,
+    responseMiddleware: Array<ResponseCallback>,
 
     frame new(factory: *Http) ret PendingRequest {
-        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1), followRedirects: true, redirectLimit: 5 };
+        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1), followRedirects: true, redirectLimit: 5, jar: CookieJar.new(), useJar: false, beforeSendingCallbacks: Array<RequestCallback>.new(0), requestMiddleware: Array<RequestCallback>.new(0), responseMiddleware: Array<ResponseCallback>.new(0) };
         setPair(&request.headers, "User-Agent", "GuzzleHttp/7");
         return request;
     }
@@ -1141,6 +1606,47 @@ struct PendingRequest {
         this.rawBody.destroy();
         this.query.destroy();
         destroyParts(&this.files);
+        this.jar.destroy();
+        this.beforeSendingCallbacks.destroy();
+        this.requestMiddleware.destroy();
+        this.responseMiddleware.destroy();
+    }
+
+    # withCookies($cookies, $domain): adds the cookies to the request's
+    # jar for `domain` (path "/"). The jar then also keeps the cookies
+    # responses set, and sends matching ones with every request and
+    # redirect made through this pending request.
+    frame withCookies(this: *PendingRequest, cookies: *HttpData, domain: string) ret *PendingRequest {
+        this.useJar = true;
+        if (cookies != nullptr) {
+            loop (local i: int = 0; i < cookies.fields.len(); i = i + 1) {
+                local field: *HttpField = cookies.fields.getRef(i);
+                this.jar.setCookie(SetCookie.make(field.key.data, field.value.data, domain, "/", false));
+            }
+        }
+        return this;
+    }
+
+    # beforeSending(callback): runs before each request (and each
+    # redirect hop) is recorded and sent; it may change the request.
+    frame beforeSending(this: *PendingRequest, callback: Lambda<void>(*RecordedRequest)) ret *PendingRequest {
+        this.beforeSendingCallbacks.push(RequestCallback { run: callback });
+        return this;
+    }
+
+    # withRequestMiddleware(callback): changes each request after it is
+    # recorded, just before it is sent; middleware runs in the order added.
+    frame withRequestMiddleware(this: *PendingRequest, callback: Lambda<void>(*RecordedRequest)) ret *PendingRequest {
+        this.requestMiddleware.push(RequestCallback { run: callback });
+        return this;
+    }
+
+    # withResponseMiddleware(callback): changes each response before it is
+    # recorded and before redirects and cookies see it; as Guzzle's stack,
+    # the last middleware added runs first.
+    frame withResponseMiddleware(this: *PendingRequest, callback: Lambda<void>(*ClientResponse)) ret *PendingRequest {
+        this.responseMiddleware.push(ResponseCallback { run: callback });
+        return this;
     }
 
     frame baseUrl(this: *PendingRequest, url: string) ret *PendingRequest {
@@ -1464,18 +1970,11 @@ struct PendingRequest {
         }
         keepParts = true;
         local recorded: RecordedRequest = RecordedRequest { verb: String.new(verb), target: String.new(target.data), headers: copyPairs(&headers), payload: payload, fields: fields, format: this.format, parts: parts };
-        local keep: bool = false;
         local recordedOwner: *RecordedRequest = &recorded;
-        local keepOwner: *bool = &keep;
-        defer {
-            if (!keepOwner[0]) {
-                recordedOwner.destroy();
-            }
-        }
+        defer recordedOwner.destroy();
         local attempt: int = 1;
         loop {
-            local hopsRecorded: bool = false;
-            local inner: *HttpResponse = this.exchange(verb, target.data, &headers, body.toString(), body.len(), &recorded, &hopsRecorded);
+            local inner: *HttpResponse = this.exchange(&recorded);
 
             if ((inner.status == 0) && (attempt >= this.tries)) {
                 local error: String = String.new(inner.error);
@@ -1492,11 +1991,8 @@ struct PendingRequest {
                 }
                 continue;
             }
-            # A redirected request recorded each of its hops instead.
-            if (this.factory.faking && !hopsRecorded) {
-                this.factory.record(&recorded);
-                keep = true;
-            }
+            response.jar.destroy();
+            response.jar = this.jar.copy();
             if (failed && (this.tries > 1) && this.retryThrows) {
                 try {
                     response.throwIfFailed();
@@ -1510,18 +2006,24 @@ struct PendingRequest {
         return ClientResponse.wrap(nullptr);
     }
 
-    # Sends one request, following redirects as Guzzle's RedirectMiddleware
+    # Sends `original`, following redirects as Guzzle's RedirectMiddleware
     # does: a 303, or a 301/302 of a method other than GET, HEAD or
     # OPTIONS, becomes a GET without a body; 307 and 308 keep the method
-    # and body; Authorization and Cookie are dropped across origins. While
-    # faking, a redirected request records every hop (the first as
-    # `original`) and sets `hopsRecorded`.
-    frame exchange(this: *PendingRequest, verb: string, url: string, headers: *Array<HeaderPair>, body: string, length: int, original: *RecordedRequest, hopsRecorded: *bool) ret *HttpResponse {
-        local hopVerb: String = String.new(verb);
-        local hopUrl: String = String.new(url);
-        local hopHeaders: Array<HeaderPair> = copyPairs(headers);
-        local hopBody: string = body;
-        local hopLength: int = length;
+    # and body; Authorization and Cookie are dropped across origins.
+    #
+    # Each hop then passes the inner layers of Laravel's handler stack in
+    # order: the cookie jar adds a Cookie header, beforeSending callbacks
+    # run, the request is recorded (while faking), request middleware
+    # runs, a stub or the network answers, response middleware runs (last
+    # added first), and the jar keeps the response's cookies. A hop is
+    # recorded only once it has a response; the first hop records the
+    # original data and parts.
+    frame exchange(this: *PendingRequest, original: *RecordedRequest) ret *HttpResponse {
+        local hopVerb: String = String.new(original.verb.data);
+        local hopUrl: String = String.new(original.target.data);
+        local hopHeaders: Array<HeaderPair> = copyPairs(&original.headers);
+        local hopBody: string = original.payload.data;
+        local hopLength: int = original.payload.length;
         local redirects: int = 0;
         local verbOwner: *String = &hopVerb;
         local urlOwner: *String = &hopUrl;
@@ -1532,10 +2034,14 @@ struct PendingRequest {
             destroyPairs(headersOwner);
         }
         loop {
-            local inner: *HttpResponse = this.factory.fakeResponse(hopUrl.data);
-            if (inner == nullptr) {
-                inner = this.transmit(hopVerb.data, hopUrl.data, &hopHeaders, hopBody, cast<long>(hopLength));
+            local hop: RecordedRequest = RecordedRequest { verb: String.new(hopVerb.data), target: String.new(hopUrl.data), headers: copyPairs(&hopHeaders), payload: bytesString(hopBody, hopLength), fields: HttpData.new(), format: this.format, parts: Array<HttpPart>.new(1) };
+            if (redirects == 0) {
+                hop.destroy();
+                hop = original.clone();
             }
+            local hopOwner: *RecordedRequest = &hop;
+            defer hopOwner.destroy();
+            local inner: *HttpResponse = this.sendHop(&hop);
             local status: int = inner.status;
             local location: string = nullptr;
             local values: Array<string> = inner.headers.getAll("location");
@@ -1545,10 +2051,6 @@ struct PendingRequest {
             values.destroy();
             local redirect: bool = ((status == 301) || (status == 302) || (status == 303) || (status == 307) || (status == 308)) && (location != nullptr) && (location[0] != 0);
             if (!this.followRedirects || !redirect) {
-                if ((redirects > 0) && this.factory.faking) {
-                    local last: RecordedRequest = RecordedRequest { verb: String.new(hopVerb.data), target: String.new(hopUrl.data), headers: copyPairs(&hopHeaders), payload: bytesString(hopBody, hopLength), fields: HttpData.new(), format: this.format, parts: Array<HttpPart>.new(1) };
-                    this.factory.record(&last);
-                }
                 return inner;
             }
             if (redirects >= this.redirectLimit) {
@@ -1560,16 +2062,6 @@ struct PendingRequest {
                 local text: String = String.new(message.toString());
                 message.destroy();
                 throw text.data;
-            }
-            if (this.factory.faking) {
-                if (redirects == 0) {
-                    local first: RecordedRequest = RecordedRequest { verb: String.new(original.verb.data), target: String.new(original.target.data), headers: copyPairs(&original.headers), payload: bytesString(original.payload.data, original.payload.length), fields: original.fields.clone(), format: original.format, parts: copyParts(&original.parts) };
-                    this.factory.record(&first);
-                } else {
-                    local hop: RecordedRequest = RecordedRequest { verb: String.new(hopVerb.data), target: String.new(hopUrl.data), headers: copyPairs(&hopHeaders), payload: bytesString(hopBody, hopLength), fields: HttpData.new(), format: this.format, parts: Array<HttpPart>.new(1) };
-                    this.factory.record(&hop);
-                }
-                hopsRecorded[0] = true;
             }
             local next: String = resolveLocation(hopUrl.data, location);
             inner.destroy();
@@ -1593,6 +2085,64 @@ struct PendingRequest {
             redirects = redirects + 1;
         }
         return nullptr;
+    }
+
+    # One hop through the jar, callbacks, recorder, middleware and the
+    # stub or transport (see exchange).
+    frame sendHop(this: *PendingRequest, hop: *RecordedRequest) ret *HttpResponse {
+        if (this.useJar) {
+            local cookie: String = this.jar.headerFor(hop.target.data);
+            if (cookie.length > 0) {
+                setPair(&hop.headers, "Cookie", cookie.data);
+            }
+            cookie.destroy();
+        }
+        loop (local i: int = 0; i < this.beforeSendingCallbacks.len(); i = i + 1) {
+            local callback: Lambda<void>(*RecordedRequest) = this.beforeSendingCallbacks.getRef(i).run;
+            callback(hop);
+        }
+        local snapshot: RecordedRequest = hop.clone();
+        local snapshotOwner: *RecordedRequest = &snapshot;
+        local recorded: bool = false;
+        local recordedOwner: *bool = &recorded;
+        defer {
+            if (!recordedOwner[0]) {
+                snapshotOwner.destroy();
+            }
+        }
+        loop (local i: int = 0; i < this.requestMiddleware.len(); i = i + 1) {
+            local middleware: Lambda<void>(*RecordedRequest) = this.requestMiddleware.getRef(i).run;
+            middleware(hop);
+        }
+        local inner: *HttpResponse = this.factory.fakeResponse(hop.target.data);
+        if (inner == nullptr) {
+            inner = this.transmit(hop.verb.data, hop.target.data, &hop.headers, hop.payload.data, cast<long>(hop.payload.length));
+        }
+        if (this.responseMiddleware.len() > 0) {
+            local view: ClientResponse = ClientResponse.wrap(inner);
+            local viewOwner: *ClientResponse = &view;
+            defer {
+                viewOwner.inner = nullptr;
+                viewOwner.destroy();
+            }
+            loop (local i: int = this.responseMiddleware.len() - 1; i >= 0; i = i - 1) {
+                local middleware: Lambda<void>(*ClientResponse) = this.responseMiddleware.getRef(i).run;
+                try {
+                    middleware(&view);
+                } catch (message: string) {
+                    inner.destroy();
+                    throw message;
+                }
+            }
+        }
+        if (this.factory.faking) {
+            this.factory.record(&snapshot);
+            recorded = true;
+        }
+        if (this.useJar) {
+            this.jar.extract(hop.target.data, inner);
+        }
+        return inner;
     }
 
     frame transmit(this: *PendingRequest, verb: string, url: string, headers: *Array<HeaderPair>, body: string, length: long) ret *HttpResponse {

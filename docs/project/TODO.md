@@ -293,7 +293,10 @@ describes shipped APIs.
       uploads (attach/asMultipart in Guzzle's format, hasFile), and
       Guzzle's redirect following (method/body rewriting, cross-origin
       credential stripping, maxRedirects/withoutRedirecting, recorded
-      hops); pools, middleware and cookies remain open. Other generators, custom stubs, and the
+      hops), beforeSending/request/response middleware in the handler
+      stack's order, and withCookies with Guzzle's cookie jar
+      (Set-Cookie capture, domain/path/secure matching, cookies()); pools
+      and Guzzle middleware callables remain open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads
