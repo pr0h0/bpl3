@@ -126,7 +126,9 @@ all related enhancements or platform support are complete.
       streaming uploads, broader networking and portability remain open; see
       each package's limits before deployment.
 - [x] Laravel-style application foundation (`bpl-laravel`) with two-phase typed
-      providers, named routes and URL generation, nested route groups with
+      providers, named routes and URL generation (UrlGenerator: route()
+      query parameters and Laravel-compatible signed and temporary signed
+      URLs with the `signed` middleware), nested route groups with
       composable middleware, API and browser resource routing, explicit
       model binding, typed JSON and URL-encoded form requests, a command registry, SQLite model
       reads with bound filters and simple pagination, and a Notes CRUD starter.

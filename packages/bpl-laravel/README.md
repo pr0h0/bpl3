@@ -209,6 +209,54 @@ exactly the named parameters, or `nullptr` for a static route. Destroy the
 returned string after using it. Route listings and the request state key
 `route.name` expose the same registration names.
 
+## URL generation and signed URLs
+
+`UrlGenerator` from `bpl-laravel/url` is Laravel's URL generator for the
+named routes it borrows. `UrlGenerator.fromEnvironment(&app.routes)`
+takes the root from `APP_URL` (`http://localhost`) and the signing keys
+from `APP_KEY` and the comma-separated `APP_PREVIOUS_KEYS`.
+`UrlGenerator.new(&routes, root, key)` sets them directly.
+`forceRootUrl(root)` changes the root, and `useRequestRoot(req)` takes it
+from a request's `Host`. Every URL it returns is a caller-owned `String`.
+
+`route(name, &parameters, absolute)` is `route()`. It fills the path's
+placeholders, and the other parameters become the query string, sorted
+by key and encoded as `http_build_query` does with RFC 3986. A missing
+placeholder throws `Missing required parameter for [Route: ...] [URI:
+...] [Missing parameter: ...].`, and an unknown name throws `Route [name]
+not defined.`. Both messages are heap strings for the caller to free.
+
+`signedRoute(name, &parameters, expiresIn, absolute)` and
+`temporarySignedRoute(name, seconds, &parameters, absolute)` append
+Laravel's `signature`: the HMAC-SHA256 hex of the URL under the current
+key, as configured (`base64:` prefix included). The URL includes any
+`expires` timestamp, and parameters are sorted first, so a PHP
+application with the same `APP_KEY` accepts the URL. `signature` and
+`expires` are reserved parameter names.
+
+- `hasValidSignature(req)` checks the request URL, built from `http://`,
+  the `Host`, and the path, against every key. It also checks that
+  `expires` has not passed.
+- `hasValidRelativeSignature(req)` checks only the path and query.
+- `hasValidSignatureWhileIgnoring(req, &names, absolute)` leaves the
+  named query parameters out.
+
+Register the `signed` middleware with
+`app.aliasParameterizedMiddleware("signed", urls.validateSignature)`.
+`signed:relative` checks a relative signature, and other arguments name
+query parameters to ignore, such as `signed:utm`. An invalid or expired
+signature gets a 403 with `Invalid signature.`, as JSON when the client
+prefers it. Behind a TLS proxy, use relative signatures, because the
+request scheme seen here is `http`.
+
+```bpl
+local urls: UrlGenerator = UrlGenerator.fromEnvironment(&app.routes);
+app.aliasParameterizedMiddleware("signed", urls.validateSignature);
+local parameters: Map<string, string> = Map<string, string>.new();
+parameters.set("user", "1");
+local link: String = urls.temporarySignedRoute("unsubscribe", 3600, &parameters, true);
+```
+
 ## Resource routes
 
 Call `group.apiResource("/notes", "notes", "note", actions)` to register

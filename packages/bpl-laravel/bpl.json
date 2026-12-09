@@ -31,6 +31,7 @@
     "notifications.bpl",
     "storage.bpl",
     "http.bpl",
-    "throttle.bpl"
+    "throttle.bpl",
+    "url.bpl"
   ]
 }
