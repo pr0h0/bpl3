@@ -37,7 +37,8 @@ command also rewrites `app/jobs.bpl`, which registers every job with the
 worker. Use `migrate:status` to list them, `migrate:rollback` to revert
 the last batch, and `migrate:fresh` to drop every table and migrate again.
 `./notes db:seed` (or `migrate --seed`) runs `DatabaseSeeder` from
-`database/seeders/`, which adds a welcome note; `./notes make:seeder
+`database/seeders/`, which adds a welcome note through the note factory in
+`database/factories/`; `./notes make:seeder
 UserSeeder` adds a seeder and rewrites `database/seeders.bpl`. Schema and
 seed commands need `--force` when `APP_ENV` is `production`. Run
 `./notes --help` for the complete list.

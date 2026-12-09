@@ -494,7 +494,8 @@ and `offset`/`skip` bound `get()`. Reads:
   pages.
 
 Writes take an `SqlRow` built with `row.set(column, value)`. `insert(&row)`
-returns the new rowid. `update(&row)` and `delete()` apply to the filtered
+returns the new rowid; a row without columns inserts the table's default
+values. `update(&row)` and `delete()` apply to the filtered
 rows and return the number changed; without filters they affect every row,
 as in Laravel. `increment(column, amount)` and `decrement` adjust a numeric
 column. Updates and deletes reject order, limit, and offset. Destroy
@@ -823,6 +824,50 @@ database." and runs `DatabaseSeeder`, or the class given as `db:seed Name` or
 exist." `db:seed` needs `--force` in production. The starter keeps its
 seeders in `database/seeders/`, registered by `database/seeders.bpl`.
 
+### Factories
+
+Import `Factory<T>` and `Faker` from `bpl-laravel/factory`.
+`Factory<T>.new(query, definition)` takes the model's
+`Lambda<ModelQuery<T>>()`, such as a repository's bound `query` method, and a
+`Lambda<void>(*SqlRow, *Faker)` that sets the default attributes:
+
+```bpl
+frame definition(row: *SqlRow, fake: *Faker) {
+    row.set("name", SqlValue.Text(fake.name()));
+    row.set("email", SqlValue.Text(fake.unique().safeEmail()));
+}
+
+local users: Factory<User> = Factory<User>.new(repository.users, definition);
+local created: ModelCollection<User> = users.count(3).create();
+```
+
+`create()` inserts `count(n)` rows (one by default) and returns the models,
+read back by their `id` column in insertion order. `createOne()` returns a
+single model, and `raw()` returns the attribute rows without inserting
+them. Attributes apply in order: the definition, `state(callback)` callbacks,
+sequences, then `set(column, value)` overrides, as
+`create(['column' => value])`. `sequence(column, &values)` cycles values
+across the rows, and `sequence(callback)` receives each row and its index.
+`has<Post>(&posts, "user_id")` creates the child factory's rows for every
+new model, `for<User>(&users, "user_id")` creates one parent per `create()`
+and stores its id, and `afterCreating(callback)` runs on each model. A
+factory borrows the factories passed to `has` and `for`; destroy each one
+after use.
+
+`Faker` follows Laravel's `fake()` with an en_US subset: `name`,
+`firstName`, `lastName`, `word`, `words(n)`, `sentence(n)`, `paragraph(n)`,
+`text(max)`, `slug(n)`, `email`, `safeEmail`, `userName`, `phoneNumber`,
+`uuid`, `numerify("###")`, `lexify("???")`, `bothify`,
+`randomElement("a,b,c")`, `date`, `dateTime`, `numberBetween(min, max)`,
+`randomDigit`, `randomNumber(digits)`, `randomFloat(decimals, min, max)`,
+and `boolean(percent)`. `unique()` makes the next call return a value that
+generator has not returned before and throws "Maximum retries of 10000
+reached without finding a unique value" when it runs out; `resetUnique()`
+forgets them. Generated text belongs to the Faker until it is destroyed.
+`Factory<T>.new` creates a Faker seeded from the clock;
+`Factory<T>.using(query, definition, &faker)` shares one, such as
+`Faker.seeded(42)` for repeatable data.
+
 ## Views and Blade templates
 
 Import `Views` from `bpl-laravel/view`. `Views.new("resources/views")` loads
@@ -1026,6 +1071,7 @@ starter layout under `basePath`:
 | `make:cache-table`                                   | a `create_cache_table` migration for the database cache store          |
 | `make:job SendWelcomeEmail`                          | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry    |
 | `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
+| `make:factory PostFactory [--model=Post]`            | `database/factories/post_factory.bpl`                                  |
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
 | `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
 
@@ -1049,7 +1095,9 @@ frame. `make:job` also rewrites `app/jobs.bpl`, whose `defineJobs(queue)`
 calls every job's `register`. The starter passes it to `QueueCommands`.
 `make:seeder` likewise writes a seeder with `run` and `register` frames and
 rewrites `database/seeders.bpl`, whose `defineSeeders(seeders)` the starter
-passes to `MigrationCommands.seeders`.
+passes to `MigrationCommands.seeders`. `make:factory` writes a
+`definition` and a `factory(&repository)` frame for the model named by
+`--model` or by the class name without `Factory`.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in

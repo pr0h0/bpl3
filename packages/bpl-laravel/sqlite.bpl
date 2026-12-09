@@ -1287,16 +1287,26 @@ struct ModelQuery<T> {
         }
     }
 
-    # Inserts a row and returns its rowid. Filters do not apply to inserts.
+    # Inserts a row and returns its rowid, as insertGetId(). A row without
+    # columns inserts the table's default values. Filters do not apply to
+    # inserts.
     frame insert(this: *ModelQuery<T>, row: *SqlRow) ret long {
-        if ((row == nullptr) || (row.columns.len() == 0)) {
-            throw "Insert requires at least one column";
+        if (row == nullptr) {
+            throw "Insert requires a row";
         }
         local sql: StringBuilder = StringBuilder.new(96);
         local owner: *StringBuilder = &sql;
         defer owner.destroy();
         sql.append("INSERT INTO ");
         appendIdentifiers(&sql, this.table, false, "");
+        if (row.columns.len() == 0) {
+            sql.append(" DEFAULT VALUES");
+            local empty: Statement = this.database.prepare(sql.toString());
+            local emptyOwner: *Statement = &empty;
+            defer emptyOwner.close();
+            empty.step();
+            return this.database.lastInsertId();
+        }
         sql.append(" (");
         loop (local i: int = 0; i < row.columns.len(); i = i + 1) {
             if (i > 0) {

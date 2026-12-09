@@ -212,7 +212,10 @@ describes shipped APIs.
       (by batch or step), `reset`, `refresh`, `fresh`, and `status`
       console commands, which need `--force` in production. Named seeders
       run through `db:seed`, `migrate --seed` and `make:seeder`, with
-      Laravel's call, callSilent and callOnce. The typed query builder
+      Laravel's call, callSilent and callOnce. Model factories support
+      count, state, sequence, set, has/for relations, afterCreating, raw and
+      createOne with an en_US Faker subset and unique(), plus
+      `make:factory`. The typed query builder
       supports comparison,
       OR, null, and IN filters, multi-key ordering, limit and offset,
       get, count, exists, simple and length-aware pagination, and
@@ -224,7 +227,7 @@ describes shipped APIs.
       support relation queries, creation, `has`/`doesntHave` filters,
       pivot attach/detach/sync, and eager loading in one query. Other
       database drivers, column changes requiring table rebuilds,
-      model events, casts, and model factories remain open.
+      model events and casts remain open.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.
       `make:migration`, `make:model` (`-m`), `make:controller`

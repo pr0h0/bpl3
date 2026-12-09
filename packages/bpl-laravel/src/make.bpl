@@ -192,6 +192,7 @@ struct MakeCommands {
         console.register("make:cache-table", "Create a migration for the cache database tables", this.makeCacheTable);
         console.register("make:job", "Create a queued job <Name>", this.makeJob);
         console.register("make:seeder", "Create a seeder <Name>", this.makeSeeder);
+        console.register("make:factory", "Create a model factory <Name>Factory [--model=Name]", this.makeFactory);
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
     }
@@ -658,6 +659,91 @@ struct MakeCommands {
             return 1;
         }
         if (!this.writeSeederRegistry()) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:factory: database/factories/<snake>.bpl with a
+    # definition and a factory frame for the model, guessed from the name
+    # without its "Factory" suffix unless --model=Name is given.
+    frame makeFactory(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local model: StringBuilder = StringBuilder.new(32);
+        local modelOwner: *StringBuilder = &model;
+        defer modelOwner.destroy();
+        if ((argc == 2) && (strncmp(argv[1], "--model=", 8) == 0)) {
+            model.append(&argv[1][8]);
+        } else if ((argc == 1) && endsWith(argv[0], "Factory") && (strlen(argv[0]) > 7)) {
+            local length: int = cast<int>(strlen(argv[0])) - 7;
+            loop (local i: int = 0; i < length; i = i + 1) {
+                model.appendChar(argv[0][i]);
+            }
+        }
+        if ((argc < 1) || (argc > 2) || !validStudly(argv[0]) || (model.len() == 0) || !validStudly(model.toString())) {
+            return this.usage("make:factory <StudlyName>Factory [--model=Name]");
+        }
+        local name: string = model.toString();
+        local snake: StringBuilder = StringBuilder.new(32);
+        local snakeOwner: *StringBuilder = &snake;
+        defer snakeOwner.destroy();
+        appendSnake(&snake, name);
+        local table: StringBuilder = StringBuilder.new(32);
+        local tableOwner: *StringBuilder = &table;
+        defer tableOwner.destroy();
+        appendPlural(&table, snake.toString());
+        local repository: StringBuilder = StringBuilder.new(32);
+        local repositoryOwner: *StringBuilder = &repository;
+        defer repositoryOwner.destroy();
+        local plural: string = table.toString();
+        local upper: bool = true;
+        loop (local i: int = 0; plural[i] != 0; i = i + 1) {
+            if (plural[i] == '_') {
+                upper = true;
+            } else if (upper) {
+                repository.appendChar(cast<char>(plural[i] - 32));
+                upper = false;
+            } else {
+                repository.appendChar(plural[i]);
+            }
+        }
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, argv[0]);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [SqlRow] from \"bpl-laravel/sqlite\";");
+        line(&out, "import [Factory], [Faker] from \"bpl-laravel/factory\";");
+        out.append("import [");
+        out.append(name);
+        out.append("], [");
+        out.append(repository.toString());
+        out.append("] from \"../../app/models/");
+        out.append(snake.toString());
+        line(&out, ".bpl\";");
+        line(&out, "");
+        line(&out, "export definition;");
+        line(&out, "export factory;");
+        line(&out, "");
+        line(&out, "# The model's default attributes, such as");
+        line(&out, "# row.set(\"name\", SqlValue.Text(fake.name())).");
+        line(&out, "frame definition(_row: *SqlRow, _fake: *Faker) {");
+        line(&out, "}");
+        line(&out, "");
+        line(&out, "# Use count(), state(), set(), has() and for(), then create(). The");
+        line(&out, "# repository must outlive the factory; destroy the factory afterwards.");
+        out.append("frame factory(repository: *");
+        out.append(repository.toString());
+        out.append(") ret Factory<");
+        out.append(name);
+        line(&out, "> {");
+        out.append("    return Factory<");
+        out.append(name);
+        line(&out, ">.new(repository.query, definition);");
+        line(&out, "}");
+        if (!this.create("database/factories", &file, &out, "Factory")) {
             return 1;
         }
         return 0;

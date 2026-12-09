@@ -20,6 +20,7 @@
     "encryption.bpl",
     "cache.bpl",
     "events.bpl",
-    "queue.bpl"
+    "queue.bpl",
+    "factory.bpl"
   ]
 }

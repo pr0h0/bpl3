@@ -28,7 +28,9 @@ import [StorePostRequest], validateStorePostRequest, decodeStorePostRequest from
 import ensureTokenIsValid from "./app/http/middleware/ensure_token_is_valid.bpl";
 import [Middleware], [RouteHandler], [FormRequest], [Request], [Response], allowAnyone from "bpl-laravel";
 import [SQLite], [Statement] from "bpl-sqlite";
-import [ModelQuery] from "bpl-laravel/sqlite";
+import [ModelQuery], [ModelCollection] from "bpl-laravel/sqlite";
+import [Factory] from "bpl-laravel/factory";
+import * as categoryFactory from "./database/factories/category_factory.bpl";
 import printf from "std/c.bpl";
 
 frame accept(_input: *StorePostRequest, _req: *Request, _res: *Response) {
@@ -41,6 +43,11 @@ frame main() ret int {
     local repo: Categories = Categories { database: &db };
     local query: ModelQuery<Category> = repo.query();
     printf("categories=%d\n", cast<int>(query.count()));
+    local factory: Factory<Category> = categoryFactory.factory(&repo);
+    local made: ModelCollection<Category> = factory.count(2).create();
+    printf("factory=%d count=%d\n", made.len(), cast<int>(query.count()));
+    made.destroy();
+    factory.destroy();
     query.destroy();
     local posts: PostController = PostController { status: 200 };
     local _web: RouteHandler[7] = [posts.index, posts.create, posts.store, posts.show, posts.edit, posts.update, posts.destroy];
@@ -126,6 +133,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(ok("make:job", "SendWelcomeEmail")).toBe(
         "Job [app/jobs/send_welcome_email.bpl] created successfully.\n",
       );
+      expect(ok("make:factory", "CategoryFactory")).toBe(
+        "Factory [database/factories/category_factory.bpl] created successfully.\n",
+      );
+      expect(run("make:factory", "Category").status).toBe(2);
       expect(ok("make:seeder", "CategorySeeder")).toBe(
         "Seeder [database/seeders/category_seeder.bpl] created successfully.\n",
       );
@@ -200,6 +211,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "app", "http", "middleware", "ensure_token_is_valid.bpl"),
         join(app, "database", "seeders.bpl"),
         join(app, "database", "seeders", "category_seeder.bpl"),
+        join(app, "database", "factories", "category_factory.bpl"),
       ];
       const format = spawnSync(
         "bun",
@@ -231,7 +243,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         timeout: 10_000,
       });
       expect(probeRun.status, probeRun.stderr).toBe(0);
-      expect(probeRun.stdout).toBe("categories=1\n");
+      expect(probeRun.stdout).toBe("categories=1\nfactory=2 count=3\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
