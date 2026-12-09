@@ -3,10 +3,10 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "91b1619031698baaa5564e2b9a29f7ecbcc0e025e1b4cdf97a14dc4dea291b89",
-  "packageHash": "31ce328dd4335cfd23f49cf932817886921ddb9d9de9263b7dba45a850096e51",
-  "sizeBytes": 170360,
-  "createdAt": "2026-12-09T19:07:27.714Z",
+  "archiveSha256": "0396f66f2c684e23dd6fdbb5ed684df0cebacceb118b99d5010983f2ad3d02cb",
+  "packageHash": "dd67c2a71d1e87f93f6deba849ce1e51622a514059b514c17d9f18296d33dec1",
+  "sizeBytes": 178838,
+  "createdAt": "2026-12-09T19:16:31.108Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
@@ -18,7 +18,8 @@
       "bpl-web-middleware": "file:../bpl-web-middleware/bpl-web-middleware-0.1.0.tgz",
       "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz",
       "bpl-json": "file:../bpl-json/bpl-json-0.1.0.tgz",
-      "bpl-tls": "file:../bpl-tls/bpl-tls-0.1.0.tgz"
+      "bpl-tls": "file:../bpl-tls/bpl-tls-0.1.0.tgz",
+      "bpl-http-client": "file:../bpl-http-client/bpl-http-client-0.1.0.tgz"
     },
     "exports": [
       "index.bpl",
@@ -37,7 +38,8 @@
       "translation.bpl",
       "mail.bpl",
       "notifications.bpl",
-      "storage.bpl"
+      "storage.bpl",
+      "http.bpl"
     ]
   }
 }

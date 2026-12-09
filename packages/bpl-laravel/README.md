@@ -1218,6 +1218,64 @@ messages. `storage:unlink` removes it. The Notes starter registers both.
 Cloud disks (S3, FTP, SFTP), visibility, streams, and temporary URLs are
 not implemented yet.
 
+## HTTP client
+
+Import `Http`, `PendingRequest`, `ClientResponse`, `HttpData`, and
+`RecordedRequest` from `bpl-laravel/http`. `Http.new()` is the factory
+behind Laravel's `Http` facade. `http.request()` starts a `PendingRequest`
+(destroy it after use) that sends through `bpl-http-client`, with HTTPS
+through `bpl-tls`:
+
+```bpl
+local request: PendingRequest = http.request();
+request.baseUrl("https://api.example.com").withToken(token, nullptr).acceptJson().retry(3, 100, true);
+local data: HttpData = HttpData.new();
+data.set("name", "Taylor").setInt("age", 40).setBool("admin", true);
+local response: ClientResponse = request.post("users", &data);
+if (response.successful()) {
+    printf("%s\n", response.json("data.id").asString(""));
+}
+response.destroy();
+```
+
+`HttpData` holds the request's data array. Values are strings, integers,
+booleans, or raw JSON (`setJson`). `get` and `head` send it as the query
+string. `post`, `put`, `patch`, and `delete` send it as the body: JSON by
+default, as json_encode writes it (an empty array is `[]`), or form fields
+after `asForm()`. `delete` sends no body without data, and
+`withBody(content, type)` sends a raw body. `withHeader`, `withUserAgent`,
+`withToken(token, type)` (`Bearer` by default), `withBasicAuth`, `accept`,
+`acceptJson`, `withQueryParameter`, and `timeout(seconds)` (30 by
+default) complete the options. Requests send Guzzle's `User-Agent`. A
+relative URL joins the base URL.
+
+`ClientResponse` offers `status`, `body`, `header`, `ok`, `successful`,
+`redirect`, `failed`, `clientError`, and `serverError`. `json(key)`
+returns the decoded body, or the value at a dotted key, as a `JsonValue`
+the response owns (null when absent). `throwIfFailed()` throws the
+`RequestException` message for 4xx and 5xx responses: `HTTP request
+returned status code 404:` followed by the body, cut to 120 characters.
+`retry(times, sleepMilliseconds, throw)` retries connection failures and
+failed responses. After the last attempt it throws that message, unless
+`throw` is false. A connection failure that remains throws the
+transport's error.
+
+`http.fake()` answers every request with an empty 200 response and
+records it, as `Http::fake()` does. `http.stub(pattern)` fakes URLs
+matching a `*` pattern (a leading `*` is implied, so `github.com/*`
+matches any scheme). On the stub, `respond(status, body)` always answers
+the same way, `push(status, body)` builds a sequence, `whenEmpty` answers
+once the sequence runs out (otherwise Laravel's `A request was made, but
+the response sequence is empty.`), and `header(name, value)` adds a
+header to the latest response. `preventStrayRequests()` makes unmatched
+requests throw `Attempted request to [url] without a matching fake.`.
+While faking, `assertSent(|r: *RecordedRequest| ret bool { ... })`,
+`assertNotSent`, `assertSentCount`, `assertNothingSent`, and
+`assertSequencesAreEmpty` throw Laravel's messages. `RecordedRequest`
+exposes `method`, `url`, `body`, `header`, `hasHeader`, `isJson`,
+`isForm`, and `data(key)`. Concurrent pools, middleware, multipart
+uploads, cookies, and redirects are not implemented yet.
+
 ## Localization
 
 Import `Translator`, `Replacements`, and `Lang` from

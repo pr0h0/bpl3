@@ -263,7 +263,12 @@ describes shipped APIs.
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its
       assertions, and `storage:link`/`storage:unlink`; cloud disks,
-      visibility, streams and temporary URLs remain open. Other generators, custom stubs, and the
+      visibility, streams and temporary URLs remain open. The HTTP
+      client wraps bpl-http-client in Laravel's PendingRequest (headers,
+      token/basic auth, JSON/form/raw bodies, query data, timeouts,
+      retries, RequestException) and Http::fake() with URL stubs,
+      sequences, stray-request prevention and assertions; pools,
+      middleware, multipart and redirects remain open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads
