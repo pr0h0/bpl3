@@ -242,7 +242,9 @@ describes shipped APIs.
       the file store keeps FileStore's on-disk layout and FileLock locks,
       selected by `CACHE_STORE`; Redis and tagged caches remain open.
       The event dispatcher supports typed and named (wildcard) events,
-      stoppable listeners and fakes with Laravel's assertions; queued listeners remain open. The
+      stoppable listeners, queued (ShouldQueue) listeners pushed as jobs
+      named after the listener, and fakes with Laravel's assertions
+      (assertListening included). The
       database and sync queues dispatch typed JSON jobs with delays,
       tries and backoff, and the worker reserves, retries and fails jobs
       into `failed_jobs`; `queue:work`, `queue:failed`, `queue:retry`,

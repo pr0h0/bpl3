@@ -721,7 +721,36 @@ events.dispatchNamed("user.login", "42");
     `dispatchedNamed(name)` return counts.
 - **Subscribers:** a subscriber is a struct whose `subscribe(&events)`
   method registers its bound listeners.
-- **Not yet supported:** queued listeners.
+- **Named listeners:** `listenAs<T>(name, handler)` registers a listener
+  under its Laravel class name. `assertListening<T>(name)` checks that it is
+  attached, as `Event::assertListening` does.
+
+### Queued listeners
+
+A listener that implements `ShouldQueue` in Laravel is registered with
+`listenQueued<T>(&queue, name, handler, &options)`:
+
+- Dispatching a `T` pushes a job named `name` onto the queue. The job
+  carries the event as JSON, like Laravel's `CallQueuedListener`.
+- The queue's workers decode the event and run `handler`. Workers must
+  register the listener the same way, during the same bootstrap.
+- The `JobOptions` set the listener's `$queue`, `$delay`, `$tries` and
+  `$backoff`.
+- The event struct must be JSON-serializable through `std/json`.
+
+```bpl
+local options: JobOptions = JobOptions.defaults();
+options.queue = "listeners";
+options.delay = 10;
+events.listenQueued<OrderShipped>(&queue, "SendShipmentNotification", sendShipmentNotification, &options);
+events.dispatch<OrderShipped>(&event);   # queued; a worker runs it later
+```
+
+- **Lifetimes:** the queue is borrowed and must outlive the dispatcher. The
+  queue name is copied; the other option strings are borrowed.
+- **Fakes:** `Event::fake()` records the event without queueing the
+  listener. With `Queue::fake()`, `queue.assertPushed(name)` sees the
+  listener's job.
 
 ## Queues
 

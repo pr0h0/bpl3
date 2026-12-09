@@ -3,8 +3,10 @@
 # dispatched value, as Laravel listeners receive the event object. Named
 # events (Event::dispatch('user.login', ...)) carry a string payload, and
 # their listeners may use `*` wildcards. fake() records events instead of
-# running listeners, with Laravel's assertions.
+# running listeners, with Laravel's assertions. listenQueued registers a
+# ShouldQueue listener that runs on a queue worker.
 
+import [Queue], [JobOptions] from "./queue.bpl";
 import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import [TypeInfo] from "std/reflection.bpl";
@@ -18,6 +20,8 @@ struct EventListener {
     info: *TypeInfo,
     # The event name or wildcard pattern of a named listener.
     pattern: String,
+    # The listener's name (its Laravel class), or "" for an anonymous one.
+    name: String,
     typed: Lambda<bool>(ulong),
     named: Lambda<void>(string, string),
     release: Lambda<void>(),
@@ -49,6 +53,32 @@ struct StoppableAdapter<T> {
     }
 
     frame release(this: *StoppableAdapter<T>) {
+        free(cast<*void>(this));
+    }
+}
+
+# A ShouldQueue listener: dispatching the event pushes a job named after
+# the listener carrying the event as JSON, and the queue's worker runs
+# the handler registered under that name.
+struct QueuedListenerAdapter<T> {
+    queue: *Queue,
+    name: String,
+    queueName: String,
+    options: JobOptions,
+
+    frame call(this: *QueuedListenerAdapter<T>, address: ulong) ret bool {
+        local options: JobOptions = this.options;
+        if (!this.queueName.isEmpty()) {
+            options.queue = this.queueName.toString();
+        }
+        local id: String = this.queue.dispatch<T>(this.name.toString(), cast<*T>(address), &options);
+        id.destroy();
+        return true;
+    }
+
+    frame release(this: *QueuedListenerAdapter<T>) {
+        this.name.destroy();
+        this.queueName.destroy();
         free(cast<*void>(this));
     }
 }
@@ -115,6 +145,7 @@ struct Events {
             local listener: EventListener = this.listeners.get(i);
             listener.release();
             listener.pattern.destroy();
+            listener.name.destroy();
         }
         this.listeners.destroy();
         this.clearRecorded();
@@ -137,6 +168,7 @@ struct Events {
         if (this.dispatching > 0) {
             listener.release();
             listener.pattern.destroy();
+            listener.name.destroy();
             throw "Cannot change listeners while an event is dispatched";
         }
         this.listeners.push(listener);
@@ -149,7 +181,7 @@ struct Events {
             throw "Cannot allocate event listener";
         }
         *adapter = ListenerAdapter<T> { handler: handler };
-        this.add(EventListener { info: typeof<T>(), pattern: String.new(""), typed: adapter.call, named: noNamed, release: adapter.release });
+        this.add(EventListener { info: typeof<T>(), pattern: String.new(""), name: String.new(""), typed: adapter.call, named: noNamed, release: adapter.release });
     }
 
     # Like listen, but returning false stops later listeners from running,
@@ -160,7 +192,43 @@ struct Events {
             throw "Cannot allocate event listener";
         }
         *adapter = StoppableAdapter<T> { handler: handler };
-        this.add(EventListener { info: typeof<T>(), pattern: String.new(""), typed: adapter.call, named: noNamed, release: adapter.release });
+        this.add(EventListener { info: typeof<T>(), pattern: String.new(""), name: String.new(""), typed: adapter.call, named: noNamed, release: adapter.release });
+    }
+
+    # Like listen, under a name (the listener's Laravel class) that
+    # assertListening can check.
+    frame listenAs<T>(this: *Events, name: string, handler: Lambda<void>(*T)) {
+        local adapter: *ListenerAdapter<T> = cast<*ListenerAdapter<T>>(malloc(sizeof<ListenerAdapter<T>>()));
+        if (adapter == nullptr) {
+            throw "Cannot allocate event listener";
+        }
+        *adapter = ListenerAdapter<T> { handler: handler };
+        this.add(EventListener { info: typeof<T>(), pattern: String.new(""), name: String.new(name), typed: adapter.call, named: noNamed, release: adapter.release });
+    }
+
+    # A queued (ShouldQueue) listener named `name`. Dispatching a T pushes
+    # a `name` job with the event serialized as JSON onto `queue` (with
+    # `options`: queue name, delay, tries, backoff), and `queue`'s workers
+    # run `handler` with the decoded event, as Laravel's CallQueuedListener
+    # does. `queue` is borrowed and must outlive these events; the queue
+    # name is copied and the other option strings are borrowed. A faked
+    # dispatcher records the event without queueing the listener.
+    frame listenQueued<T>(this: *Events, queue: *Queue, name: string, handler: Lambda<void>(*T), options: *JobOptions) {
+        if ((name == nullptr) || (name[0] == 0)) {
+            throw "Invalid listener name";
+        }
+        local adapter: *QueuedListenerAdapter<T> = cast<*QueuedListenerAdapter<T>>(malloc(sizeof<QueuedListenerAdapter<T>>()));
+        if (adapter == nullptr) {
+            throw "Cannot allocate event listener";
+        }
+        local queueName: string = "";
+        if (options.queue != nullptr) {
+            queueName = options.queue;
+        }
+        *adapter = QueuedListenerAdapter<T> { queue: queue, name: String.new(name), queueName: String.new(queueName), options: *options };
+        adapter.options.queue = nullptr;
+        queue.handle<T>(name, handler);
+        this.add(EventListener { info: typeof<T>(), pattern: String.new(""), name: String.new(name), typed: adapter.call, named: noNamed, release: adapter.release });
     }
 
     # Runs `handler(name, payload)` for named events matching `pattern`,
@@ -169,7 +237,7 @@ struct Events {
         if ((pattern == nullptr) || (pattern[0] == 0)) {
             throw "Invalid event name";
         }
-        this.add(EventListener { info: nullptr, pattern: String.new(pattern), typed: noTyped, named: handler, release: noRelease });
+        this.add(EventListener { info: nullptr, pattern: String.new(pattern), name: String.new(""), typed: noTyped, named: handler, release: noRelease });
     }
 
     frame isFaked(this: *Events, info: *TypeInfo, name: string) ret bool {
@@ -287,6 +355,7 @@ struct Events {
             if (matches) {
                 listener.release();
                 listener.pattern.destroy();
+                listener.name.destroy();
                 this.listeners.removeAt(i);
             } else {
                 i = i + 1;
@@ -391,6 +460,25 @@ struct Events {
         if (this.dispatchedNamed(name) > 0) {
             throw this.message("The unexpected [", name, "] event was dispatched.");
         }
+    }
+
+    # Event::assertListening(T::class, Listener::class): a listener named
+    # `name` (listenAs or listenQueued) is registered for T.
+    frame assertListening<T>(this: *Events, name: string) {
+        local info: *TypeInfo = typeof<T>();
+        loop (local i: int = 0; i < this.listeners.len(); i = i + 1) {
+            local listener: EventListener = this.listeners.get(i);
+            if ((listener.info != nullptr) && sameEventType(listener.info, info) && (strcmp(listener.name.toString(), name) == 0)) {
+                return;
+            }
+        }
+        local text: StringBuilder = StringBuilder.new(96);
+        text.append("Event [");
+        text.append(info.name);
+        text.append("] does not have the [");
+        text.append(name);
+        text.append("] listener attached to it");
+        throw ownedMessage(&text);
     }
 
     frame assertNothingDispatched(this: *Events) {

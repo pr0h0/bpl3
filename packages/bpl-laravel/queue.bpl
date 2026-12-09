@@ -1106,7 +1106,9 @@ struct Queue {
         local json: String = JSON.stringify<T>(job);
         local owner: *String = &json;
         defer owner.destroy();
-        return this.pushRaw(name, json.toString(), options);
+        local compact: string = JSON.minify(json.toString());
+        defer free(cast<*void>(compact));
+        return this.pushRaw(name, compact, options);
     }
 
     # Pending jobs on a queue, reserved ones included (Queue::size).
