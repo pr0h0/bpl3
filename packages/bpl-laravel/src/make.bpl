@@ -190,6 +190,9 @@ struct MakeCommands {
         console.register("make:middleware", "Create a middleware <Name>", this.makeMiddleware);
         console.register("make:view", "Create a Blade view <name.path>", this.makeView);
         console.register("make:cache-table", "Create a migration for the cache database tables", this.makeCacheTable);
+        console.register("make:job", "Create a queued job <Name>", this.makeJob);
+        console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
+        console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
     }
 
     frame path(this: *MakeCommands, out: *StringBuilder, directory: string) {
@@ -458,6 +461,190 @@ struct MakeCommands {
         line(&body, "    schema.dropIfExists(\"cache_locks\");");
         line(&body, "}");
         if (this.migration("create_cache_table", &body)) {
+            return 0;
+        }
+        return 1;
+    }
+
+    # Laravel's make:job: a job struct, its handler and a register frame in
+    # app/jobs/, then the app/jobs.bpl registry the queue worker uses.
+    frame makeJob(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:job <StudlyName>");
+        }
+        local name: string = argv[0];
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, name);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(512);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [Queue] from \"bpl-laravel/queue\";");
+        line(&out, "");
+        out.append("export [");
+        out.append(name);
+        line(&out, "];");
+        line(&out, "export register;");
+        line(&out, "");
+        line(&out, "# The job's data, stored as JSON in the jobs table.");
+        out.append("struct ");
+        out.append(name);
+        line(&out, " {");
+        line(&out, "    id: int,");
+        line(&out, "}");
+        line(&out, "");
+        line(&out, "# Runs on the queue worker; throw to retry or fail the job.");
+        out.append("frame handle(_job: *");
+        out.append(name);
+        line(&out, ") {");
+        line(&out, "}");
+        line(&out, "");
+        line(&out, "# Dispatch with queue.dispatch<...>(\"<Name>\", &job, &options).");
+        line(&out, "frame register(queue: *Queue) {");
+        out.append("    queue.handle<");
+        out.append(name);
+        out.append(">(\"");
+        out.append(name);
+        line(&out, "\", handle);");
+        line(&out, "}");
+        if (!this.create("app/jobs", &file, &out, "Job")) {
+            return 1;
+        }
+        if (!this.writeJobRegistry()) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Regenerates app/jobs.bpl from app/jobs/, ordered by file name.
+    frame writeJobRegistry(this: *MakeCommands) ret bool {
+        local folder: StringBuilder = StringBuilder.new(64);
+        local folderOwner: *StringBuilder = &folder;
+        defer folderOwner.destroy();
+        this.path(&folder, "app/jobs");
+        local names: Array<String> = FS.listDir(folder.toString());
+        local namesOwner: *Array<String> = &names;
+        defer {
+            loop (local k: int = 0; k < namesOwner.len(); k = k + 1) {
+                namesOwner.getRef(k).destroy();
+            }
+            namesOwner.destroy();
+        }
+        loop (local i: int = 1; i < names.len(); i = i + 1) {
+            local j: int = i;
+            loop ((j > 0) && (strcmp(names.getRef(j - 1).data, names.getRef(j).data) > 0)) {
+                names.swap(j - 1, j);
+                j = j - 1;
+            }
+        }
+        local imports: StringBuilder = StringBuilder.new(256);
+        local importsOwner: *StringBuilder = &imports;
+        defer importsOwner.destroy();
+        local body: StringBuilder = StringBuilder.new(256);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        local count: int = 0;
+        loop (local i: int = 0; i < names.len(); i = i + 1) {
+            local entry: string = names.getRef(i).data;
+            if (!endsWith(entry, ".bpl") || (entry[0] == '.')) {
+                continue;
+            }
+            count = count + 1;
+            imports.append("import * as job");
+            imports.appendInt(count);
+            imports.append(" from \"./jobs/");
+            imports.append(entry);
+            line(&imports, "\";");
+            body.append("    job");
+            body.appendInt(count);
+            line(&body, ".register(queue);");
+        }
+        local out: StringBuilder = StringBuilder.new(512);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "# Generated by `make:job` from app/jobs/. Each job exports `register`.");
+        line(&out, "import [Queue] from \"bpl-laravel/queue\";");
+        out.append(imports.toString());
+        line(&out, "");
+        line(&out, "export defineJobs;");
+        line(&out, "");
+        if (count == 0) {
+            line(&out, "frame defineJobs(_queue: *Queue) {");
+        } else {
+            line(&out, "frame defineJobs(queue: *Queue) {");
+        }
+        out.append(body.toString());
+        line(&out, "}");
+        local target: StringBuilder = StringBuilder.new(64);
+        local targetOwner: *StringBuilder = &target;
+        defer targetOwner.destroy();
+        this.path(&target, "app/jobs.bpl");
+        if (!FS.writeFile(target.toString(), out.toString())) {
+            printf("Cannot write %s\n", target.toString());
+            return false;
+        }
+        return true;
+    }
+
+    # Laravel's make:queue-table: the jobs table of the database queue.
+    frame makeQueueTable(this: *MakeCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            return this.usage("make:queue-table");
+        }
+        local body: StringBuilder = StringBuilder.new(768);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        line(&body, "frame jobs(table: *Blueprint) {");
+        line(&body, "    table.id();");
+        line(&body, "    table.string(\"queue\", 255).index();");
+        line(&body, "    table.longText(\"payload\");");
+        line(&body, "    table.integer(\"attempts\");");
+        line(&body, "    table.integer(\"reserved_at\").nullable();");
+        line(&body, "    table.integer(\"available_at\");");
+        line(&body, "    table.integer(\"created_at\");");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame up(schema: *Schema) {");
+        line(&body, "    schema.create(\"jobs\", jobs);");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame down(schema: *Schema) {");
+        line(&body, "    schema.dropIfExists(\"jobs\");");
+        line(&body, "}");
+        if (this.migration("create_jobs_table", &body)) {
+            return 0;
+        }
+        return 1;
+    }
+
+    # Laravel's make:queue-failed-table: the failed_jobs table.
+    frame makeQueueFailedTable(this: *MakeCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            return this.usage("make:queue-failed-table");
+        }
+        local body: StringBuilder = StringBuilder.new(768);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        line(&body, "frame failedJobs(table: *Blueprint) {");
+        line(&body, "    table.id();");
+        line(&body, "    table.string(\"uuid\", 255).unique();");
+        line(&body, "    table.text(\"connection\");");
+        line(&body, "    table.text(\"queue\");");
+        line(&body, "    table.longText(\"payload\");");
+        line(&body, "    table.longText(\"exception\");");
+        line(&body, "    table.timestamp(\"failed_at\").useCurrent();");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame up(schema: *Schema) {");
+        line(&body, "    schema.create(\"failed_jobs\", failedJobs);");
+        line(&body, "}");
+        line(&body, "");
+        line(&body, "frame down(schema: *Schema) {");
+        line(&body, "    schema.dropIfExists(\"failed_jobs\");");
+        line(&body, "}");
+        if (this.migration("create_failed_jobs_table", &body)) {
             return 0;
         }
         return 1;

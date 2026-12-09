@@ -232,7 +232,13 @@ describes shipped APIs.
       atomic locks, `make:cache-table`, `cache:clear` and `cache:forget`;
       file, Redis and tagged caches remain open. The event dispatcher
       supports typed and named (wildcard) events, stoppable listeners and
-      fakes with Laravel's assertions; queued listeners remain open. Other
+      fakes with Laravel's assertions; queued listeners remain open. The
+      database and sync queues dispatch typed JSON jobs with delays,
+      tries and backoff, and the worker reserves, retries and fails jobs
+      into `failed_jobs`; `queue:work`, `queue:failed`, `queue:retry`,
+      `queue:forget`, `queue:flush`, `queue:clear`, `make:job`,
+      `make:queue-table` and `make:queue-failed-table` are implemented.
+      Batches, chains, unique jobs and job middleware remain open. Other
       generators, custom stubs, and the remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows.

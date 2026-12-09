@@ -1,6 +1,8 @@
 import [Console], [Environment], [KeyCommands], [MakeCommands] from "bpl-laravel";
 import [MigrationCommands] from "bpl-laravel/database";
 import [CacheCommands] from "bpl-laravel/cache";
+import [QueueCommands] from "bpl-laravel/queue";
+import defineJobs from "./app/jobs.bpl";
 import registerCommands, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
 import printf from "std/c.bpl";
@@ -24,6 +26,8 @@ frame main(argc: int, argv: *string) ret int {
     keys.register(&console);
     local cache: CacheCommands = CacheCommands.new(openDatabase);
     cache.register(&console);
+    local queue: QueueCommands = QueueCommands.new(openDatabase, defineJobs);
+    queue.register(&console);
     registerCommands(&console);
     return console.run(argc, argv);
 }

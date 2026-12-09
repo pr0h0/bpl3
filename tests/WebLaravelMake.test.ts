@@ -121,6 +121,11 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "View [resources/views/posts/index.blade.html] created successfully.",
       );
       ok("make:migration", "add_flag_to_notes_table");
+      // The generated job and the app/jobs.bpl registry build with the
+      // starter's queue commands.
+      expect(ok("make:job", "SendWelcomeEmail")).toBe(
+        "Job [app/jobs/send_welcome_email.bpl] created successfully.\n",
+      );
 
       // Existing files and repeated migration names are refused.
       const again = run("make:controller", "PostController");

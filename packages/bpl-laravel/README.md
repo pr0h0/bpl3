@@ -612,6 +612,69 @@ events.dispatchNamed("user.login", "42");
   method registers its bound listeners.
 - **Not yet supported:** queued listeners.
 
+## Queues
+
+`bpl-laravel/queue` provides Laravel's queue with the `database` and `sync`
+connections.
+
+- **Storage:** jobs wait in Laravel's `jobs` table and failures are kept in
+  `failed_jobs`. The Notes starter's `create_jobs_table` migration creates
+  both, and `Queue.install(&db)` creates them directly.
+- **Job data:** a job is a name plus data. `dispatch<T>` stores a struct as
+  JSON, and the handler registered with `handle<T>` receives it decoded:
+  the typed counterpart of a serialized job class. `handleRaw` and
+  `push`/`pushRaw` work on plain strings.
+
+```bpl
+import [Queue], [JobOptions], [Worker] from "bpl-laravel/queue";
+
+struct SendInvoice {
+    number: int,
+}
+
+frame sendInvoice(job: *SendInvoice) {
+    # throw to retry or fail the job
+}
+
+local queue: Queue = Queue.database(&db);
+queue.handle<SendInvoice>("SendInvoice", sendInvoice);
+
+local options: JobOptions = JobOptions.defaults();
+options.queue = "billing"; # onQueue
+options.delay = 60;        # delay(60)
+options.tries = 3;         # $tries
+options.backoff = 10;      # $backoff
+local invoice: SendInvoice = SendInvoice { number: 7 };
+queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
+```
+
+- **Payload:** the `payload` column holds JSON with Laravel's `uuid`,
+  `displayName`, `job`, `maxTries`, `backoff` and `data` members.
+- **Worker:** a `Worker` reserves the oldest available job on each queue in
+  priority order. A job reserved longer than `retry_after` (90 seconds,
+  `setRetryAfter`) is assumed abandoned and retried.
+  - A handler that returns deletes the job.
+  - When a handler throws, the job is released after its backoff until it
+    has used its tries, the job's own or the worker's `--tries`.
+  - When the tries are used up, the job moves to `failed_jobs` with the
+    exception message. An unregistered job fails at once.
+- **Sync connection:** `Queue.syncConnection()` runs jobs as they are
+  dispatched, and their exceptions propagate.
+- **Not yet supported:** batches, chains, unique jobs and middleware.
+
+`QueueCommands.new(connect, defineJobs).register(&console)` adds:
+
+| Command                   | Behaviour                                                                                                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queue:work`              | Processes jobs. Accepts `--queue=high,default`, `--once`, `--stop-when-empty`, `--tries`, `--backoff`, `--sleep`, `--max-jobs` and `--max-time`. Each job is logged as `RUNNING`, then `DONE` or `FAIL`. |
+| `queue:failed`            | Lists failed jobs.                                                                                                                                                                                       |
+| `queue:retry <uuid\|all>` | Pushes failed jobs back onto their queue.                                                                                                                                                                |
+| `queue:forget <uuid>`     | Deletes one failed job.                                                                                                                                                                                  |
+| `queue:flush`             | Deletes all failed jobs.                                                                                                                                                                                 |
+| `queue:clear [queue]`     | Deletes the jobs waiting on a queue.                                                                                                                                                                     |
+
+All commands print Laravel's messages.
+
 ## Schema builder and migrations
 
 Import `Schema`, `Blueprint`, `Migrator`, and `MigrationCommands` from
@@ -896,6 +959,9 @@ starter layout under `basePath`:
 | `make:middleware EnsureTokenIsValid`                 | `app/http/middleware/ensure_token_is_valid.bpl`                        |
 | `make:view posts.index`                              | `resources/views/posts/index.blade.html`                               |
 | `make:cache-table`                                   | a `create_cache_table` migration for the database cache store          |
+| `make:job SendWelcomeEmail`                          | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry    |
+| `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
+| `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
 
 Class names are StudlyCase and file names are their snake_case form.
 Migration names are snake_case. As in Laravel, `create_<table>_table` gets a
@@ -911,6 +977,10 @@ gets a struct, a validation frame, and a form decoder for `FormRequest`.
 Generators never overwrite a file. They exit with 1 when the file, or a
 migration with the same name, already exists, and with 2 and a usage line
 when an argument is invalid.
+
+A generated job holds a data struct, a `handle` frame and a `register`
+frame. `make:job` also rewrites `app/jobs.bpl`, whose `defineJobs(queue)`
+calls every job's `register`. The starter passes it to `QueueCommands`.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in
@@ -949,5 +1019,6 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes queues, queued listeners, mail, other cache stores, and the remaining
+includes job batches and chains, queued listeners, mail, other cache stores,
+and the remaining
 Artisan generators.

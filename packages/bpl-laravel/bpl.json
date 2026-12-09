@@ -19,6 +19,7 @@
     "view.bpl",
     "encryption.bpl",
     "cache.bpl",
-    "events.bpl"
+    "events.bpl",
+    "queue.bpl"
   ]
 }

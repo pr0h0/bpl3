@@ -31,7 +31,10 @@ it (add `--force` in production). `APP_HOST` defaults to `127.0.0.1`, `APP_PORT`
 
 `./notes migrate` applies pending migrations as one batch, including the
 cache tables used by `bpl-laravel/cache` (`./notes cache:clear` empties
-them). Use
+them), and the `jobs` and `failed_jobs` tables processed by
+`./notes queue:work`. Create jobs with `./notes make:job SendReminder`; the
+command also rewrites `app/jobs.bpl`, which registers every job with the
+worker. Use
 `migrate:status` to list them, `migrate:rollback` to revert the last batch,
 and `migrate:fresh` to drop every table and migrate again. Run
 `./notes --help` for the complete list.
