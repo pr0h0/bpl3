@@ -299,25 +299,44 @@ creating a resource, attach `check.handle` as middleware. That check
 passes a null resource. The adapter writes a JSON denial with the
 decision's status and message.
 
-## SQLite models and pagination
+## SQLite models and the query builder
 
-Import `ModelQuery<T>`, `ModelPage<T>`, and `SqlValue` from
-`bpl-laravel/sqlite` and link SQLite when building. Construct a query with a
-connection, table name, comma-separated projection such as `"id,title"`, row
-decoder, and model release callback. Projection order matches the decoder's
-column indices. Query identifiers accept letters, digits, and underscores.
-The query borrows names and text values until execution.
+Import `ModelQuery<T>`, `ModelPage<T>`, `ModelCollection<T>`, `SqlRow`, and
+`SqlValue` from `bpl-laravel/sqlite` and link SQLite when building. Construct
+a query with a connection, table name, comma-separated projection such as
+`"id,title"`, row decoder, and model release callback. Projection order
+matches the decoder's column indices. Query identifiers accept letters,
+digits, and underscores. The query borrows names, text values, and
+`whereIn` lists until execution. Every value is a bound SQLite parameter.
 
-`where(column, value)` adds an equality filter with a bound SQLite parameter.
-Multiple filters are combined with AND. Pass `SqlValue.Null` to match SQL NULL.
-`first()` returns an owned model when one matches. The caller releases that
-model, or transfers it to a route binding.
+`where(column, value)` adds an equality filter, and `SqlValue.Null` matches
+SQL NULL. `where(column, operator, value)` accepts `=`, `!=`, `<>`, `<`,
+`<=`, `>`, `>=`, `like`, and `not like`. Comparing with `SqlValue.Null`
+using `=` or `!=` becomes `IS NULL` or `IS NOT NULL`. `orWhere` has the same
+two forms. Filters are joined in the order written with SQL's usual
+precedence, so AND binds tighter than OR. `whereNull`, `whereNotNull`,
+`whereIn(column, &values)`, and `whereNotIn` complete the filters. An empty
+`whereIn` list matches no rows.
 
-`orderBy(column, descending).simplePaginate(page, perPage)` returns a page
-that owns its decoded models. Use a unique order key such as the primary key
-for deterministic results. The page uses 1-based numbering and reads one
-extra row to determine `hasMore` in the same statement. Destroy both the
-query and any returned page. Use prepared SQLite statements for writes.
+`orderBy(column, descending)` adds a sort key; call it again for secondary
+keys. `latest(column)` and `oldest(column)` are shorthands. `limit`/`take`
+and `offset`/`skip` bound `get()`. Reads:
+
+- `first()` returns an owned optional model.
+- `get()` returns a `ModelCollection<T>` that owns its models. Read them
+  with `len()` and `getRef(index)`.
+- `count()` and `exists()` ignore order, limit, and offset.
+- `simplePaginate(page, perPage)` reads one extra row to determine
+  `hasMore`. `paginate(page, perPage)` also counts the matching rows and
+  sets `total` and `lastPage`. Both require an order key and use 1-based
+  page numbers. Use a unique key such as the primary key for deterministic
+  pages.
+
+Writes take an `SqlRow` built with `row.set(column, value)`. `insert(&row)`
+returns the new rowid. `update(&row)` and `delete()` apply to the filtered
+rows and return the number changed; without filters they affect every row,
+as in Laravel. Updates and deletes reject order, limit, and offset. Destroy
+every query, row, collection, and page you create.
 
 ## Schema builder and migrations
 

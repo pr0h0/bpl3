@@ -56,6 +56,6 @@ from the `notes.show` route. A title is required and must fit in 120 bytes.
 - `routes/console.bpl` declares the commands shown by `./notes --help`.
 - `app/http/controllers/notes.bpl` receives a loaded note or validated JSON and writes the response.
 - `app/http/requests/store_note.bpl` defines the typed input and validation rules for note creation.
-- `app/models/note.bpl` uses typed SQLite model queries for reads and prepared statements for writes.
+- `app/models/note.bpl` uses the typed query builder for reads and writes.
 - `database/migrations/` defines reversible schema changes with the schema
   builder, and `database/migrations.bpl` registers them in order.

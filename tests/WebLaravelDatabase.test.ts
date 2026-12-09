@@ -345,3 +345,154 @@ frame main() ret int {
   },
   90_000,
 );
+
+test.skipIf(skip)(
+  "Laravel query builder filters, paginates, and writes through bound parameters",
+  () => {
+    native(
+      String.raw`
+import [SQLite], [Statement] from "bpl-sqlite";
+import [ModelQuery], [ModelPage], [ModelCollection], [SqlValue], [SqlRow] from "bpl-laravel/sqlite";
+import [Array] from "std/array.bpl";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import free, strcmp, printf from "std/c.bpl";
+
+struct Item {
+    id: long,
+    title: string,
+}
+
+global released: int = 0;
+
+frame decode(stmt: *Statement) ret Item {
+    local title: String = String.new(stmt.text(1));
+    return Item { id: stmt.integer(0), title: title.data };
+}
+
+frame release(item: *Item) {
+    free(item.title);
+    released += 1;
+}
+
+frame items(db: *SQLite) ret ModelQuery<Item> {
+    return ModelQuery<Item>.new(db, "items", "id,title", decode, release);
+}
+
+frame main() ret int {
+    local db: SQLite = SQLite.open(":memory:");
+    local dbOwner: *SQLite = &db;
+    defer dbOwner.close();
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL, votes INTEGER NOT NULL DEFAULT 0, tag TEXT)");
+
+    local writer: ModelQuery<Item> = items(&db);
+    local writerOwner: *ModelQuery<Item> = &writer;
+    defer writerOwner.destroy();
+    loop (local i: int = 1; i <= 5; i = i + 1) {
+        local row: SqlRow = SqlRow.new();
+        row.set("title", SqlValue.Text("it's")).set("votes", SqlValue.Integer(cast<long>(i * 10)));
+        if (i % 2 == 0) {
+            row.set("tag", SqlValue.Text("even"));
+        }
+        if (writer.insert(&row) != cast<long>(i)) { return 1; }
+        row.destroy();
+    }
+
+    local q: ModelQuery<Item> = items(&db);
+    q.where("votes", ">", SqlValue.Integer(20)).where("votes", "<=", SqlValue.Integer(40));
+    if (q.count() != 2) { return 2; }
+    q.destroy();
+
+    q = items(&db);
+    q.where("tag", "=", SqlValue.Null).orWhere("votes", ">=", SqlValue.Integer(40));
+    if (q.count() != 4) { return 3; }
+    q.destroy();
+
+    q = items(&db);
+    local ids: Array<SqlValue> = Array<SqlValue>.new(3);
+    ids.push(SqlValue.Integer(1));
+    ids.push(SqlValue.Integer(3));
+    ids.push(SqlValue.Integer(9));
+    q.whereIn("id", &ids).orderBy("votes", true);
+    local list: ModelCollection<Item> = q.get();
+    if (list.len() != 2 || list.getRef(0).id != 3 || list.getRef(1).id != 1) { return 4; }
+    list.destroy();
+    q.destroy();
+
+    local empty: Array<SqlValue> = Array<SqlValue>.new(0);
+    q = items(&db);
+    q.whereIn("id", &empty);
+    if (q.exists()) { return 5; }
+    q.destroy();
+    q = items(&db);
+    q.whereNotIn("id", &empty).whereNotNull("tag");
+    if (q.count() != 2) { return 6; }
+    q.destroy();
+
+    q = items(&db);
+    q.where("title", "like", SqlValue.Text("it%")).latest("votes").orderBy("id", false).skip(1).take(2);
+    list = q.get();
+    if (list.len() != 2 || list.getRef(0).id != 4 || strcmp(list.getRef(0).title, "it's") != 0) { return 7; }
+    list.destroy();
+    q.destroy();
+
+    q = items(&db);
+    q.oldest("id");
+    local page: ModelPage<Item> = q.paginate(2, 2);
+    if (page.total != 5 || page.lastPage != 3 || !page.hasMore || page.items.len() != 2 || page.items.get(0).id != 3) { return 8; }
+    page.destroy();
+    page = q.paginate(3, 2);
+    if (page.hasMore || page.items.len() != 1) { return 9; }
+    page.destroy();
+    page = q.paginate(9, 2);
+    if (page.hasMore || page.items.len() != 0 || page.lastPage != 3) { return 10; }
+    page.destroy();
+    page = q.simplePaginate(1, 2);
+    if (page.total != -1 || !page.hasMore) { return 11; }
+    page.destroy();
+    q.destroy();
+
+    q = items(&db);
+    local change: SqlRow = SqlRow.new();
+    change.set("tag", SqlValue.Null).set("title", SqlValue.Text("updated"));
+    q.where("votes", ">", SqlValue.Integer(30));
+    if (q.update(&change) != 2) { return 12; }
+    change.destroy();
+    q.destroy();
+    q = items(&db);
+    q.where("title", SqlValue.Text("updated")).whereNull("tag");
+    if (q.count() != 2) { return 13; }
+    if (q.delete() != 2) { return 14; }
+    q.destroy();
+
+    q = items(&db);
+    try {
+        q.where("votes", "<", SqlValue.Null);
+        return 15;
+    } catch {}
+    try {
+        q.where("votes", "; DROP", SqlValue.Integer(1));
+        return 16;
+    } catch {}
+    q.orderBy("id", false);
+    try {
+        q.delete();
+        return 17;
+    } catch (message: string) {
+        if (strcmp(message, "Updates and deletes do not support order, limit, or offset") != 0) { return 18; }
+    }
+    q.destroy();
+    q = items(&db);
+    if (q.delete() != 3 || q.exists()) { return 19; }
+    q.destroy();
+    ids.destroy();
+    empty.destroy();
+    if (released != 9) { printf("released %d\n", released); return 20; }
+    return 0;
+}
+`,
+      ["--clang-flag=-l:libsqlite3.so.0"],
+    );
+  },
+  90_000,
+);

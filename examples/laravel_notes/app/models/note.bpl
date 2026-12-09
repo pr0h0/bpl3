@@ -1,5 +1,5 @@
 import [SQLite], [Statement] from "bpl-sqlite";
-import [ModelQuery], [ModelPage], [SqlValue] from "bpl-laravel/sqlite";
+import [ModelQuery], [ModelPage], [SqlValue], [SqlRow] from "bpl-laravel/sqlite";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 
@@ -24,30 +24,32 @@ struct Notes {
     database: *SQLite,
 
     frame create(this: *Notes, title: string) ret long {
-        local query: Statement = this.database.prepare("INSERT INTO notes(title) VALUES(?)");
-        local owner: *Statement = &query;
-        defer owner.close();
-        query.bindText(1, title);
-        query.step();
-        return this.database.lastInsertId();
+        local row: SqlRow = SqlRow.new();
+        local rowOwner: *SqlRow = &row;
+        defer rowOwner.destroy();
+        row.set("title", SqlValue.Text(title));
+        local query: ModelQuery<Note> = this.query();
+        local owner: *ModelQuery<Note> = &query;
+        defer owner.destroy();
+        return query.insert(&row);
     }
 
     frame update(this: *Notes, id: long, title: string) ret bool {
-        local query: Statement = this.database.prepare("UPDATE notes SET title=? WHERE id=?");
-        local owner: *Statement = &query;
-        defer owner.close();
-        query.bindText(1, title).bindInt(2, id);
-        query.step();
-        return this.database.changes() != 0;
+        local row: SqlRow = SqlRow.new();
+        local rowOwner: *SqlRow = &row;
+        defer rowOwner.destroy();
+        row.set("title", SqlValue.Text(title));
+        local query: ModelQuery<Note> = this.query();
+        local owner: *ModelQuery<Note> = &query;
+        defer owner.destroy();
+        return query.where("id", SqlValue.Integer(id)).update(&row) != 0;
     }
 
     frame remove(this: *Notes, id: long) ret bool {
-        local query: Statement = this.database.prepare("DELETE FROM notes WHERE id=?");
-        local owner: *Statement = &query;
-        defer owner.close();
-        query.bindInt(1, id);
-        query.step();
-        return this.database.changes() != 0;
+        local query: ModelQuery<Note> = this.query();
+        local owner: *ModelQuery<Note> = &query;
+        defer owner.destroy();
+        return query.where("id", SqlValue.Integer(id)).delete() != 0;
     }
 
     frame query(this: *Notes) ret ModelQuery<Note> {

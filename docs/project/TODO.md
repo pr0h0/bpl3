@@ -194,9 +194,12 @@ describes shipped APIs.
       migrator records batches in a `migrations` table, runs each
       migration in a transaction, and provides `migrate`, `rollback`
       (by batch or step), `reset`, `refresh`, `fresh`, and `status`
-      console commands. Typed model queries support equality filters,
-      ordering, and simple pagination. Other database drivers, column
-      changes requiring table rebuilds, and the full query builder remain open.
+      console commands. The typed query builder supports comparison,
+      OR, null, and IN filters, multi-key ordering, limit and offset,
+      get, count, exists, simple and length-aware pagination, and
+      insert, update, and delete. Nested filter groups, joins,
+      aggregates beyond count, other database drivers, column changes
+      requiring table rebuilds, and Eloquent-style models remain open.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.
 - [ ] Framework test helpers, application localization, package extension
