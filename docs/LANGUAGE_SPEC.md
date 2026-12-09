@@ -81,6 +81,9 @@ multi-line comment
 - **[R-LEX-9]** A character literal `'c'` has type `char` and must contain
   exactly one character after escape processing. `'\xHH'` is the byte `HH`
   (`'\xF0'` is the `char` -16), and `'\uHHHH'` is accepted up to `\u007F`.
+  Because an unknown escape keeps its backslash, a literal such as `'\b'` or
+  `'\q'` holds two characters and is rejected; write `'\x08'` for a
+  backspace.
 - **[R-LEX-10]** `true` and `false` are `bool` literals. `null` and `nullptr`
   are two spellings of the same null pointer literal.
 - **[R-LEX-11]** An interpolated string `` `text ${expression} text` ``

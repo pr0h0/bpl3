@@ -4,6 +4,64 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-847: Bun rewrites escapes and astral characters inside String.raw
+
+**Status**: External (Bun 1.3.14); worked around in tests
+
+Under `bun test`, Bun transpiles test files, and the transpiled
+`String.raw` templates are not byte-identical to the source. An astral
+character such as `😀` became the text `\u{1f600}`, and `\u00eb` became
+`\u00EB`. A BPL probe embedded with `String.raw` therefore compiled
+different source under `bun test` than when run any other way. In
+WebLaravelCasts, the probe's JSON literal stopped parsing, and only the
+test run failed. Running the same file directly or through `bun -e`
+kept the original text.
+
+Workaround: spell astral characters in embedded BPL with BPL escapes
+(`\uD83D\uDE00`). Write expected output that contains `\u` escapes as
+ordinary strings with doubled backslashes, not `String.raw`.
+
+### BUG-846: The token grammar rejected escaped character literals
+
+**Status**: Fixed
+
+The generic lexer behind the formatter, editor features and
+`lexWithGrammar` matched character literals with
+`/'(?:\\.|[^'\n\r])'/`, which allows one character after a backslash.
+Valid literals such as `'\x41'`, `'\x08'` and `'\u0041'` (R-LEX-9) failed
+with `Unrecognized token`, so `bpl format` could not process files that
+used them, although they compiled. The pattern now accepts a run of
+characters or escapes, as `bpl.peggy` does, and the parser's width check
+decides validity. `grammar/grammar.bpl` was updated to match.
+
+### BUG-845: String constant references used the UTF-16 length
+
+**Status**: Fixed
+
+String constants have been emitted with their UTF-8 byte length since
+BUG-118, but the `getelementptr` that references one still used the
+JavaScript string length. `"ë😀"` was declared `[7 x i8]` and referenced
+as `[4 x i8]`. Opaque pointers made this harmless at run time, and
+`llvm-as` accepted it, but the IR was inconsistent. The same applied to
+the null-access trap messages. All three sites now use the UTF-8 length,
+and tests/AuditAstralStringLiterals.test.ts checks every reference
+against its declaration.
+
+### BUG-844: Unknown escapes in character literals read as the letter
+
+**Status**: Fixed (breaking)
+
+The parser decoded an unknown escape in a character literal to the
+escaped character, so `'\b'` was `'b'` (98), and likewise `'\f'`, `'\a'`,
+`'\v'`, `'\e'` and `'\q'`. R-LEX-8 keeps unknown escapes with their
+backslash, which makes such a literal two characters and invalid under
+R-LEX-9. bpl-laravel's JSON encoder compared bytes with `'\b'` and so
+escaped every `b` it wrote. Such literals are now rejected with "Unknown
+escape sequence \b in character literal" and the list of supported
+escapes. Write `'\x08'` for a backspace. No repository code depended on
+the old reading; one test that asserted `'\q'` was `'q'` now expects the
+error.
+
 ### BUG-843: Importing a module links every library its functions use
 
 **Status**: Open (workaround in bpl-laravel/testing)

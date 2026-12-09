@@ -367,7 +367,8 @@ export class BaseCodeGenerator {
       this.stringLiterals.set(content, varName);
     }
     const varName = this.stringLiterals.get(content)!;
-    const len = content.length + 1;
+    // The constant holds UTF-8 bytes (BUG-118); reference it with the same type.
+    const len = this.getUtf8ByteLength(content) + 1;
     return `getelementptr inbounds ([${len} x i8], [${len} x i8]* ${varName}, i64 0, i64 0)`;
   }
 
@@ -950,7 +951,7 @@ export class BaseCodeGenerator {
       );
     }
     const msgVar = this.stringLiterals.get(msg)!;
-    const msgLen = msg.length + 1;
+    const msgLen = this.getUtf8ByteLength(msg) + 1;
 
     this.emit(
       `  call void @__bpl_write_stderr(i8* getelementptr inbounds ([${msgLen} x i8], [${msgLen} x i8]* ${msgVar}, i64 0, i64 0))`,

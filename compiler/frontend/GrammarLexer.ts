@@ -529,8 +529,9 @@ function decodeChar(raw: string): number {
       case "0":
         return "\0".charCodeAt(0);
       default:
-        // Unknown escape: take following char's codepoint
-        return inner[1]?.charCodeAt(0) ?? 0;
+        // Unknown escapes are not characters (R-LEX-9); the parser rejects
+        // them. Keep the backslash rather than reading '\b' as 'b'.
+        return "\\".charCodeAt(0);
     }
   }
   // Regular single character

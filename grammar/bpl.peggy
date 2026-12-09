@@ -706,7 +706,9 @@
         case "0":
           return "\0";
         default:
-          return esc || "";
+          // Unknown escapes keep their backslash (R-LEX-8), so the width
+          // check rejects them instead of reading '\b' as 'b'.
+          return inner;
       }
     }
     return inner;
@@ -1651,6 +1653,9 @@ CharLiteral
   = raw:$("'" ("\\" . / [^'\n\r])+ "'") { 
       const parsed = parseChar(raw);
       if (parsed.length !== 1) {
+        if (/^'\\[^xu]'$/.test(raw)) {
+          error("Unknown escape sequence " + raw.slice(1, -1) + " in character literal; supported escapes are \\n \\t \\r \\0 \\\\ \\' \\\" \\xHH and \\u00HH");
+        }
         error("Character literal must contain exactly one character");
       }
       return literal(parsed, raw, "char", location()); 

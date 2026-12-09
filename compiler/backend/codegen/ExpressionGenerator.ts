@@ -470,7 +470,8 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         this.stringLiterals.set(content, varName);
       }
       const varName = this.stringLiterals.get(content)!;
-      const len = content.length + 1;
+      // The constant holds UTF-8 bytes (BUG-118); reference it with the same type.
+      const len = this.getUtf8ByteLength(content) + 1;
       // Get pointer to first element
       return `getelementptr inbounds ([${len} x i8], [${len} x i8]* ${varName}, i64 0, i64 0)`; // This returns i8*
     }

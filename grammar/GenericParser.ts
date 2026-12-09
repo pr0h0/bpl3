@@ -66,7 +66,9 @@ export interface GenericParseResult<T> {
 export interface ParseResult extends GenericParseResult<TokenNode> {}
 
 const STRING_LITERAL_PATTERN = /"(?:(?:\\.)|[^"\n\r])*"/y;
-const CHAR_LITERAL_PATTERN = /'(?:\\.|[^'\n\r])'/y;
+// Like bpl.peggy's CharLiteral: a run of characters or escapes such as
+// '\x41', whose width the parser checks (R-LEX-9).
+const CHAR_LITERAL_PATTERN = /'(?:\\.|[^'\\\n\r])+'/y;
 const HEX_NUMBER_LITERAL_PATTERN = /0[xX][0-9a-fA-F]+/y;
 const BINARY_NUMBER_LITERAL_PATTERN = /0[bB][01]+/y;
 const OCTAL_NUMBER_LITERAL_PATTERN = /0[oO][0-7]+/y;
