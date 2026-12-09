@@ -33,6 +33,7 @@
     "http.bpl",
     "throttle.bpl",
     "url.bpl",
-    "testing.bpl"
+    "testing.bpl",
+    "casts.bpl"
   ]
 }

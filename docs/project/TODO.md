@@ -229,8 +229,13 @@ describes shipped APIs.
       Typed has-many, has-one, belongs-to, and many-to-many relationships
       support relation queries, creation, `has`/`doesntHave` filters,
       pivot attach/detach/sync, and eager loading in one query. Other
-      database drivers, column changes requiring table rebuilds,
-      model events and casts remain open. Laravel's RateLimiter and the
+      database drivers and column changes requiring table rebuilds
+      remain open. Model events (ModelEvents with create/updateModel/
+      deleteModel/forceDeleteModel/restoreModel, retrieved, cancellation
+      and withoutEvents) and the built-in attribute casts (bpl-laravel/
+      casts: boolean, json, datetime/date/timestamp, decimal, encrypted)
+      are implemented; observer classes, custom cast classes and enum
+      casts remain open. Laravel's RateLimiter and the
       `throttle` route middleware (numeric and named limits) are
       implemented. Model queries can use Eloquent
       timestamps and SoftDeletes (withTrashed, onlyTrashed, restore,

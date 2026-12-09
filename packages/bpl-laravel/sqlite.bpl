@@ -20,6 +20,7 @@ export [HasOne];
 export [BelongsTo];
 export [BelongsToMany];
 export [ModelClock];
+export [ModelEvents];
 
 global MODEL_TEST_NOW: long = 0;
 
@@ -471,6 +472,212 @@ struct ModelCollection<T> {
     }
 }
 
+# ---------------------------------------------------------------------------
+# Model events
+# ---------------------------------------------------------------------------
+
+struct RowListener {
+    call: Lambda<bool>(*SqlRow),
+}
+
+struct ChangeListener<T> {
+    call: Lambda<bool>(*T, *SqlRow),
+}
+
+struct ModelListener<T> {
+    call: Lambda<bool>(*T),
+}
+
+struct ModelObserver<T> {
+    call: Lambda<void>(*T),
+}
+
+# Eloquent's model events for one model type. Attach them with
+# query.withEvents(&events); the model operations (create, updateModel,
+# deleteModel, forceDeleteModel, restoreModel) and every hydrated model
+# (retrieved) fire them. Query-builder writes (insert, update, delete,
+# restore, forceDelete) do not, as mass updates in Laravel do not.
+#
+# A "-ing" listener returning false cancels the operation, which then
+# returns false or 0. creating and saving receive the row being written
+# (they may change it; values must outlive the write), updating receives
+# the stored model and the changes, and the other listeners receive the
+# model as stored afterwards (or before deletion). Listeners are borrowed.
+struct ModelEvents<T> {
+    creatingHooks: Array<RowListener>,
+    savingHooks: Array<RowListener>,
+    updatingHooks: Array<ChangeListener<T>>,
+    deletingHooks: Array<ModelListener<T>>,
+    restoringHooks: Array<ModelListener<T>>,
+    forceDeletingHooks: Array<ModelListener<T>>,
+    createdHooks: Array<ModelObserver<T>>,
+    updatedHooks: Array<ModelObserver<T>>,
+    savedHooks: Array<ModelObserver<T>>,
+    deletedHooks: Array<ModelObserver<T>>,
+    trashedHooks: Array<ModelObserver<T>>,
+    restoredHooks: Array<ModelObserver<T>>,
+    forceDeletedHooks: Array<ModelObserver<T>>,
+    retrievedHooks: Array<ModelObserver<T>>,
+    muted: int,
+
+    frame new() ret ModelEvents<T> {
+        return ModelEvents<T> { creatingHooks: Array<RowListener>.new(0), savingHooks: Array<RowListener>.new(0), updatingHooks: Array<ChangeListener<T>>.new(0), deletingHooks: Array<ModelListener<T>>.new(0), restoringHooks: Array<ModelListener<T>>.new(0), forceDeletingHooks: Array<ModelListener<T>>.new(0), createdHooks: Array<ModelObserver<T>>.new(0), updatedHooks: Array<ModelObserver<T>>.new(0), savedHooks: Array<ModelObserver<T>>.new(0), deletedHooks: Array<ModelObserver<T>>.new(0), trashedHooks: Array<ModelObserver<T>>.new(0), restoredHooks: Array<ModelObserver<T>>.new(0), forceDeletedHooks: Array<ModelObserver<T>>.new(0), retrievedHooks: Array<ModelObserver<T>>.new(0), muted: 0 };
+    }
+
+    frame destroy(this: *ModelEvents<T>) {
+        this.creatingHooks.destroy();
+        this.savingHooks.destroy();
+        this.updatingHooks.destroy();
+        this.deletingHooks.destroy();
+        this.restoringHooks.destroy();
+        this.forceDeletingHooks.destroy();
+        this.createdHooks.destroy();
+        this.updatedHooks.destroy();
+        this.savedHooks.destroy();
+        this.deletedHooks.destroy();
+        this.trashedHooks.destroy();
+        this.restoredHooks.destroy();
+        this.forceDeletedHooks.destroy();
+        this.retrievedHooks.destroy();
+    }
+
+    frame creating(this: *ModelEvents<T>, listener: Lambda<bool>(*SqlRow)) ret *ModelEvents<T> {
+        this.creatingHooks.push(RowListener { call: listener });
+        return this;
+    }
+
+    frame saving(this: *ModelEvents<T>, listener: Lambda<bool>(*SqlRow)) ret *ModelEvents<T> {
+        this.savingHooks.push(RowListener { call: listener });
+        return this;
+    }
+
+    frame updating(this: *ModelEvents<T>, listener: Lambda<bool>(*T, *SqlRow)) ret *ModelEvents<T> {
+        this.updatingHooks.push(ChangeListener<T> { call: listener });
+        return this;
+    }
+
+    frame deleting(this: *ModelEvents<T>, listener: Lambda<bool>(*T)) ret *ModelEvents<T> {
+        this.deletingHooks.push(ModelListener<T> { call: listener });
+        return this;
+    }
+
+    frame restoring(this: *ModelEvents<T>, listener: Lambda<bool>(*T)) ret *ModelEvents<T> {
+        this.restoringHooks.push(ModelListener<T> { call: listener });
+        return this;
+    }
+
+    frame forceDeleting(this: *ModelEvents<T>, listener: Lambda<bool>(*T)) ret *ModelEvents<T> {
+        this.forceDeletingHooks.push(ModelListener<T> { call: listener });
+        return this;
+    }
+
+    frame created(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.createdHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    frame updated(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.updatedHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    frame saved(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.savedHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    frame deleted(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.deletedHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    # trashed: after a soft delete.
+    frame trashed(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.trashedHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    frame restored(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.restoredHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    frame forceDeleted(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.forceDeletedHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    frame retrieved(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
+        this.retrievedHooks.push(ModelObserver<T> { call: listener });
+        return this;
+    }
+
+    # Model::withoutEvents($callback): no events fire while it runs.
+    frame withoutEvents(this: *ModelEvents<T>, callback: Lambda<void>()) {
+        this.muted = this.muted + 1;
+        try {
+            callback();
+        } catch (message: string) {
+            this.muted = this.muted - 1;
+            throw message;
+        }
+        this.muted = this.muted - 1;
+    }
+
+    frame active(this: *ModelEvents<T>) ret bool {
+        return this.muted == 0;
+    }
+
+    frame fireRow(this: *ModelEvents<T>, hooks: *Array<RowListener>, row: *SqlRow) ret bool {
+        if (!this.active()) {
+            return true;
+        }
+        loop (local i: int = 0; i < hooks.len(); i = i + 1) {
+            local listener: Lambda<bool>(*SqlRow) = hooks.getRef(i).call;
+            if (!listener(row)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    frame fireChange(this: *ModelEvents<T>, model: *T, row: *SqlRow) ret bool {
+        if (!this.active()) {
+            return true;
+        }
+        loop (local i: int = 0; i < this.updatingHooks.len(); i = i + 1) {
+            local listener: Lambda<bool>(*T, *SqlRow) = this.updatingHooks.getRef(i).call;
+            if (!listener(model, row)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    frame fireHalting(this: *ModelEvents<T>, hooks: *Array<ModelListener<T>>, model: *T) ret bool {
+        if (!this.active()) {
+            return true;
+        }
+        loop (local i: int = 0; i < hooks.len(); i = i + 1) {
+            local listener: Lambda<bool>(*T) = hooks.getRef(i).call;
+            if (!listener(model)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    frame fire(this: *ModelEvents<T>, hooks: *Array<ModelObserver<T>>, model: *T) {
+        if (!this.active()) {
+            return;
+        }
+        loop (local i: int = 0; i < hooks.len(); i = i + 1) {
+            local listener: Lambda<void>(*T) = hooks.getRef(i).call;
+            listener(model);
+        }
+    }
+}
+
 # Query identifiers, text values and whereIn lists are borrowed until
 # execution. The decoder transfers an independent model to the caller (or to
 # its owning page or collection).
@@ -490,9 +697,200 @@ struct ModelQuery<T> {
     usesTimestamps: bool,
     softDeleteColumn: string,
     trashed: int,
+    events: *ModelEvents<T>,
+    keyName: string,
 
     frame new(database: *SQLite, table: string, projection: string, decode: Func<T>(*Statement), release: Func<void>(*T)) ret ModelQuery<T> {
-        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr), joins: Array<JoinClause>.new(0), distinctRows: false, usesTimestamps: false, softDeleteColumn: nullptr, trashed: TRASHED_WITHOUT };
+        return ModelQuery<T> { database: database, table: table, projection: projection, decode: decode, release: release, predicates: Array<Predicate>.new(0), orders: Array<Ordering>.new(0), limitCount: -1, offsetCount: 0, writePrefix: String.new(nullptr), joins: Array<JoinClause>.new(0), distinctRows: false, usesTimestamps: false, softDeleteColumn: nullptr, trashed: TRASHED_WITHOUT, events: nullptr, keyName: "id" };
+    }
+
+    # The model's events (borrowed); see ModelEvents.
+    frame withEvents(this: *ModelQuery<T>, events: *ModelEvents<T>) ret *ModelQuery<T> {
+        this.events = events;
+        return this;
+    }
+
+    # The primary key column ($primaryKey), "id" by default. Borrowed.
+    frame primaryKey(this: *ModelQuery<T>, column: string) ret *ModelQuery<T> {
+        this.keyName = column;
+        return this;
+    }
+
+    # A query on the same model with no filters, ordering or events.
+    frame fresh(this: *ModelQuery<T>, trashed: int) ret ModelQuery<T> {
+        local query: ModelQuery<T> = ModelQuery<T>.new(this.database, this.table, this.projection, this.decode, this.release);
+        query.usesTimestamps = this.usesTimestamps;
+        query.softDeleteColumn = this.softDeleteColumn;
+        query.trashed = trashed;
+        query.keyName = this.keyName;
+        return query;
+    }
+
+    # The stored model with this key, if any, without firing retrieved.
+    frame loadKey(this: *ModelQuery<T>, column: string, key: SqlValue, trashed: int) ret Option<T> {
+        local query: ModelQuery<T> = this.fresh(trashed);
+        local owner: *ModelQuery<T> = &query;
+        defer owner.destroy();
+        return query.where(column, key).first();
+    }
+
+    frame fireRetrieved(this: *ModelQuery<T>, model: *T) {
+        if ((this.events != nullptr) && (this.events.retrievedHooks.len() > 0)) {
+            this.events.fire(&this.events.retrievedHooks, model);
+        }
+    }
+
+    # Model::create($attributes): fires saving and creating (either may
+    # cancel, returning 0), inserts the row (with timestamps) and fires
+    # created and saved with the stored model. Returns the rowid.
+    frame create(this: *ModelQuery<T>, row: *SqlRow) ret long {
+        local events: *ModelEvents<T> = this.events;
+        if (events != nullptr) {
+            if (!events.fireRow(&events.savingHooks, row) || !events.fireRow(&events.creatingHooks, row)) {
+                return 0;
+            }
+        }
+        local id: long = this.insert(row);
+        if ((events != nullptr) && events.active() && ((events.createdHooks.len() > 0) || (events.savedHooks.len() > 0))) {
+            local stored: Option<T> = this.loadKey("rowid", SqlValue.Integer(id), TRASHED_WITH);
+            if (stored.isSome()) {
+                local model: T = stored.unwrap();
+                local modelOwner: *T = &model;
+                defer this.release(modelOwner);
+                events.fire(&events.createdHooks, &model);
+                events.fire(&events.savedHooks, &model);
+            }
+        }
+        return id;
+    }
+
+    # $model->update($attributes) for the model with this primary key:
+    # fires saving and updating (either may cancel), writes the changes
+    # (with updated_at), then fires updated and saved with the stored
+    # model. False when no such model exists or a listener cancelled.
+    frame updateModel(this: *ModelQuery<T>, key: SqlValue, row: *SqlRow) ret bool {
+        return this.saveModel(key, row, this.trashed);
+    }
+
+    frame saveModel(this: *ModelQuery<T>, key: SqlValue, row: *SqlRow, trashed: int) ret bool {
+        local found: Option<T> = this.loadKey(this.keyName, key, trashed);
+        if (!found.isSome()) {
+            return false;
+        }
+        local model: T = found.unwrap();
+        local modelOwner: *T = &model;
+        defer this.release(modelOwner);
+        local events: *ModelEvents<T> = this.events;
+        if (events != nullptr) {
+            if (!events.fireRow(&events.savingHooks, row) || !events.fireChange(&model, row)) {
+                return false;
+            }
+        }
+        local writer: ModelQuery<T> = this.fresh(TRASHED_WITH);
+        local writerOwner: *ModelQuery<T> = &writer;
+        defer writerOwner.destroy();
+        writer.where(this.keyName, key).update(row);
+        if ((events != nullptr) && events.active() && ((events.updatedHooks.len() > 0) || (events.savedHooks.len() > 0))) {
+            local stored: Option<T> = this.loadKey(this.keyName, key, TRASHED_WITH);
+            if (stored.isSome()) {
+                local after: T = stored.unwrap();
+                local afterOwner: *T = &after;
+                defer this.release(afterOwner);
+                events.fire(&events.updatedHooks, &after);
+                events.fire(&events.savedHooks, &after);
+            }
+        }
+        return true;
+    }
+
+    # $model->delete() for the model with this primary key: fires deleting
+    # (which may cancel), soft-deletes or deletes it, then fires trashed
+    # (soft deletes) and deleted.
+    frame deleteModel(this: *ModelQuery<T>, key: SqlValue) ret bool {
+        local found: Option<T> = this.loadKey(this.keyName, key, TRASHED_WITHOUT);
+        if (!found.isSome()) {
+            return false;
+        }
+        local model: T = found.unwrap();
+        local modelOwner: *T = &model;
+        defer this.release(modelOwner);
+        local events: *ModelEvents<T> = this.events;
+        if ((events != nullptr) && !events.fireHalting(&events.deletingHooks, &model)) {
+            return false;
+        }
+        local writer: ModelQuery<T> = this.fresh(TRASHED_WITHOUT);
+        local writerOwner: *ModelQuery<T> = &writer;
+        defer writerOwner.destroy();
+        writer.where(this.keyName, key).delete();
+        if (events != nullptr) {
+            if (this.softDeleteColumn != nullptr) {
+                events.fire(&events.trashedHooks, &model);
+            }
+            events.fire(&events.deletedHooks, &model);
+        }
+        return true;
+    }
+
+    # $model->forceDelete(): forceDeleting (which may cancel), deleting,
+    # the delete, deleted and forceDeleted, trashed or not.
+    frame forceDeleteModel(this: *ModelQuery<T>, key: SqlValue) ret bool {
+        local found: Option<T> = this.loadKey(this.keyName, key, TRASHED_WITH);
+        if (!found.isSome()) {
+            return false;
+        }
+        local model: T = found.unwrap();
+        local modelOwner: *T = &model;
+        defer this.release(modelOwner);
+        local events: *ModelEvents<T> = this.events;
+        if (events != nullptr) {
+            if (!events.fireHalting(&events.forceDeletingHooks, &model) || !events.fireHalting(&events.deletingHooks, &model)) {
+                return false;
+            }
+        }
+        local writer: ModelQuery<T> = this.fresh(TRASHED_WITH);
+        local writerOwner: *ModelQuery<T> = &writer;
+        defer writerOwner.destroy();
+        writer.where(this.keyName, key).forceDeleteRows();
+        if (events != nullptr) {
+            events.fire(&events.deletedHooks, &model);
+            events.fire(&events.forceDeletedHooks, &model);
+        }
+        return true;
+    }
+
+    # $model->restore() for a trashed model: restoring (which may cancel),
+    # then a save of deleted_at = NULL (saving, updating, updated, saved),
+    # then restored.
+    frame restoreModel(this: *ModelQuery<T>, key: SqlValue) ret bool {
+        this.requireSoftDeletes();
+        local found: Option<T> = this.loadKey(this.keyName, key, TRASHED_ONLY);
+        if (!found.isSome()) {
+            return false;
+        }
+        local model: T = found.unwrap();
+        local modelOwner: *T = &model;
+        defer this.release(modelOwner);
+        local events: *ModelEvents<T> = this.events;
+        if ((events != nullptr) && !events.fireHalting(&events.restoringHooks, &model)) {
+            return false;
+        }
+        local row: SqlRow = SqlRow.new();
+        local rowOwner: *SqlRow = &row;
+        defer rowOwner.destroy();
+        row.set(this.softDeleteColumn, SqlValue.Null);
+        if (!this.saveModel(key, &row, TRASHED_ONLY)) {
+            return false;
+        }
+        if ((events != nullptr) && events.active() && (events.restoredHooks.len() > 0)) {
+            local stored: Option<T> = this.loadKey(this.keyName, key, TRASHED_WITH);
+            if (stored.isSome()) {
+                local after: T = stored.unwrap();
+                local afterOwner: *T = &after;
+                defer this.release(afterOwner);
+                events.fire(&events.restoredHooks, &after);
+            }
+        }
+        return true;
     }
 
     frame destroy(this: *ModelQuery<T>) {
@@ -1074,7 +1472,16 @@ struct ModelQuery<T> {
         if (!statement.step()) {
             return Option<T>.None;
         }
-        return Option<T>.Some(this.decode(&statement));
+        local model: T = this.decode(&statement);
+        if ((this.events != nullptr) && (this.events.retrievedHooks.len() > 0)) {
+            try {
+                this.fireRetrieved(&model);
+            } catch (message: string) {
+                this.release(&model);
+                throw message;
+            }
+        }
+        return Option<T>.Some(model);
     }
 
     # Decodes rows into `items`, reserving before each decode so a row that
@@ -1092,6 +1499,7 @@ struct ModelQuery<T> {
                 items.reserve(cast<int>(capacity));
             }
             items.push(this.decode(statement));
+            this.fireRetrieved(items.getRef(items.len() - 1));
         }
         return false;
     }

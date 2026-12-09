@@ -665,6 +665,76 @@ relatedKey)` reads linked models through the pivot table. `attach`
   pointers for one parent and `firstFor(key)` the first. The `foreignOf` and
   `keyOf` frames read the grouping key from each loaded model.
 
+### Model events
+
+`ModelEvents<T>` holds Eloquent's model events for one model type.
+`query.withEvents(&events)` attaches them. The model operations below
+fire them, in Laravel's order:
+
+- `create(row)`, which is `Model::create`: saving, creating, then the
+  insert (with timestamps), created, saved. It returns the rowid.
+- `updateModel(key, row)`, which is `$model->update()`: saving,
+  updating, the write, updated, saved.
+- `deleteModel(key)`: deleting, the (soft) delete, then trashed for soft
+  deletes, then deleted.
+- `forceDeleteModel(key)`: forceDeleting, deleting, the delete, deleted,
+  forceDeleted.
+- `restoreModel(key)`: restoring, a save of `deleted_at = NULL` with its
+  saving/updating/updated/saved events, then restored.
+- `retrieved` fires for every model a query hydrates.
+
+The key column is `id` unless `primaryKey(column)` names another.
+
+```bpl
+frame sluggify(row: *SqlRow) ret bool {
+    row.set("slug", SqlValue.Text("generated-slug"));
+    return true;
+}
+
+frame audit(post: *Post) {
+    printf("post %ld saved\n", post.id);
+}
+
+local events: ModelEvents<Post> = ModelEvents<Post>.new();
+events.creating(sluggify).saved(audit);
+query.withEvents(&events).create(&row);
+```
+
+A listener for an "-ing" event returns `bool`, and `false` cancels the
+operation, which then returns `false` or `0`. `creating` and `saving`
+receive the row being written and may change it, `updating` receives the
+stored model and the changes, and the other listeners receive the model
+as stored. `events.withoutEvents(callback)` mutes them all while the
+callback runs. Query-builder writes (`insert`, `update`, `delete`,
+`restore`, `forceDelete`) fire nothing, just as Laravel's mass updates
+fire nothing.
+
+### Attribute casts
+
+`bpl-laravel/casts` provides Laravel's built-in casts for typed models.
+Read casts are called from the decoder with the statement and a column
+index. Write casts produce the stored form, which is the same as what
+Laravel stores, so either side can read the other's data:
+
+| Laravel cast                    | Read                                              | Write                                            |
+| ------------------------------- | ------------------------------------------------- | ------------------------------------------------ |
+| `boolean`                       | `Cast.boolean(row, i)`                            | `Cast.fromBool(value)` (1 or 0)                  |
+| `array`, `json`, `collection`   | `Cast.json(row, i)` (`*JsonValue`, null for NULL) | `Cast.fromJson(value)` (json_encode's escaping)  |
+| `datetime`, `date`, `timestamp` | `Cast.datetime`, `Cast.date`, `Cast.timestamp`    | `Cast.fromDateTime`, `fromDate`, `fromTimestamp` |
+| `decimal:<n>`                   | `Cast.decimal(row, i, n)`                         | `Cast.fromDecimal(value, n)`                     |
+| `encrypted`                     | `Cast.encrypted(row, i, &encrypter)`              | `Cast.fromEncrypted(value, &encrypter)`          |
+| `encrypted:array`               | `Cast.encryptedJson(row, i, &encrypter)`          | `Cast.fromEncryptedJson(value, &encrypter)`      |
+
+```bpl
+frame decodeSetting(row: *Statement) ret Setting {
+    return Setting { id: row.integer(0), active: Cast.boolean(row, 1), options: Cast.json(row, 2), publishedAt: Cast.datetime(row, 3) };
+}
+```
+
+Dates are stored as `Y-m-d H:i:s`. Reading also accepts a bare date or a
+Unix timestamp. Write casts that return a `String` must keep it alive
+until the row that borrows it through `SqlValue.Text` is written.
+
 ## Cache
 
 `bpl-laravel/cache` provides Laravel's cache repository with the `database`,
