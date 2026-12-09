@@ -6,6 +6,7 @@ import [Map] from "std/map.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import malloc, free, strcmp, strncmp, strlen from "std/c.bpl";
+import sendRedirect from "./responses.bpl";
 
 export [Routes];
 export [RouteGroup];
@@ -152,6 +153,77 @@ frame lastSegmentIs(pattern: string, name: string) ret bool {
     }
     local start: int = total - length - 3;
     return (start >= 0) && (pattern[start] == '/') && (pattern[start + 1] == '{') && (strncmp(&pattern[start + 2], name, cast<long>(length)) == 0) && (pattern[start + 2 + length] != 0) && (pattern[start + 2 + length] != '/') && ((pattern[start + 2 + length] == '}') || (pattern[start + 2 + length] == '?'));
+}
+
+# Appends a parameter value as Laravel's RouteUrlGenerator does:
+# rawurlencode, then "/", "@", ":", ";", ",", "=", "+", "!", "*", "|" and
+# "&" stay readable.
+frame appendRouteValue(out: *StringBuilder, value: string) {
+    local digits: string = "0123456789ABCDEF";
+    local readable: string = "/@:;,=+!*|&";
+    loop (local i: int = 0; value[i] != 0; i = i + 1) {
+        local ch: char = value[i];
+        local keep: bool = unreserved(ch);
+        loop (local k: int = 0; !keep && (readable[k] != 0); k = k + 1) {
+            keep = readable[k] == ch;
+        }
+        if (keep) {
+            out.appendChar(ch);
+        } else {
+            local byte: int = cast<int>(cast<u8>(ch));
+            out.appendChar('%');
+            out.appendChar(digits[byte >> 4]);
+            out.appendChar(digits[byte & 15]);
+        }
+    }
+}
+
+# Route::redirect's RedirectController: the destination with the matched
+# route's parameters substituted, sent as a RedirectResponse.
+struct RedirectTarget {
+    destination: String,
+    status: int,
+
+    frame handle(this: *RedirectTarget, req: *Request, res: *Response) {
+        local url: StringBuilder = StringBuilder.new(64);
+        local urlOwner: *StringBuilder = &url;
+        defer urlOwner.destroy();
+        local key: StringBuilder = StringBuilder.new(16);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        local text: string = this.destination.data;
+        loop (local i: int = 0; text[i] != 0; i = i + 1) {
+            if (text[i] != '{') {
+                url.appendChar(text[i]);
+                continue;
+            }
+            key.clear();
+            i = i + 1;
+            loop ((text[i] != '}') && (text[i] != '?')) {
+                key.appendChar(text[i]);
+                i = i + 1;
+            }
+            local optional: bool = text[i] == '?';
+            if (optional) {
+                i = i + 1;
+            }
+            local value: string = req.getParam(key.toString()).unwrapOr(nullptr);
+            if ((value == nullptr) || (value[0] == 0)) {
+                if (!optional) {
+                    throw "Missing required parameter for the redirect destination";
+                }
+                if ((url.len() > 0) && (url.toString()[url.len() - 1] == '/')) {
+                    url.truncate(url.len() - 1);
+                }
+                continue;
+            }
+            appendRouteValue(&url, value);
+        }
+        if (url.len() == 0) {
+            url.appendChar('/');
+        }
+        sendRedirect(res, url.toString(), this.status);
+    }
 }
 
 # A Route::defaults() value, used when the request lacks the parameter.
@@ -663,6 +735,7 @@ struct Routes {
     priority: Array<string>,
     patterns: Array<RouteConstraint>,
     constraintLayers: Array<*ConstraintLayer>,
+    redirects: Array<*RedirectTarget>,
 
     frame new() ret Routes {
         local routes: Routes;
@@ -673,6 +746,7 @@ struct Routes {
         routes.priority = Array<string>.new(0);
         routes.patterns = Array<RouteConstraint>.new(0);
         routes.constraintLayers = Array<*ConstraintLayer>.new(0);
+        routes.redirects = Array<*RedirectTarget>.new(0);
         return routes;
     }
 
@@ -704,6 +778,22 @@ struct Routes {
             free(layer);
         }
         this.constraintLayers.destroy();
+        loop (local i: int = 0; i < this.redirects.len(); i = i + 1) {
+            local target: *RedirectTarget = this.redirects.get(i);
+            target.destination.destroy();
+            free(target);
+        }
+        this.redirects.destroy();
+    }
+
+    frame addRedirect(this: *Routes, destination: string, status: int) ret *RedirectTarget {
+        local target: *RedirectTarget = malloc(cast<ulong>(sizeof<RedirectTarget>()));
+        if (target == nullptr) {
+            throw "Route allocation failed";
+        }
+        target[0] = RedirectTarget { destination: String.new(destination), status: status };
+        this.redirects.push(target);
+        return target;
     }
 
     # Route::pattern(): a constraint for every route registered afterwards
@@ -1241,6 +1331,78 @@ struct RouteGroup {
             full.append(path);
         }
         return RouteDefinition { entry: this.routes.addMethods(this.router, methods, full.toString(), name, this.layers, this.constraints, this.middleware, handler) };
+    }
+
+    # Route::redirect($uri, $destination): every verb on `path` redirects
+    # with 302 to `destination`, where {parameters} of the route are
+    # substituted. The route is named "redirect:<full path>".
+    frame redirect(this: *RouteGroup, path: string, destination: string) ret RouteDefinition {
+        return this.redirectWithStatus(path, destination, 302);
+    }
+
+    # Route::permanentRedirect: redirect() with 301.
+    frame permanentRedirect(this: *RouteGroup, path: string, destination: string) ret RouteDefinition {
+        return this.redirectWithStatus(path, destination, 301);
+    }
+
+    # Route::redirect($uri, $destination, $status). Every required
+    # destination parameter must be a parameter of the route.
+    frame redirectWithStatus(this: *RouteGroup, path: string, destination: string, status: int) ret RouteDefinition {
+        if ((destination == nullptr) || (destination[0] == 0) || (status < 300) || (status > 399)) {
+            throw "A redirect route requires a destination and a 3xx status";
+        }
+        local full: StringBuilder = StringBuilder.new(64);
+        local fullOwner: *StringBuilder = &full;
+        defer fullOwner.destroy();
+        full.append(this.prefix);
+        if ((path != nullptr) && ((strcmp(path, "/") != 0) || (full.len() == 0))) {
+            full.append(path);
+        }
+        local key: StringBuilder = StringBuilder.new(16);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        loop (local i: int = 0; destination[i] != 0; i = i + 1) {
+            if (destination[i] != '{') {
+                continue;
+            }
+            key.clear();
+            i = i + 1;
+            loop ((destination[i] != 0) && (destination[i] != '}') && (destination[i] != '?')) {
+                key.appendChar(destination[i]);
+                i = i + 1;
+            }
+            if ((destination[i] != '?') && !patternHasParameter(full.toString(), key.toString())) {
+                throw "A redirect destination parameter must be a parameter of the route";
+            }
+        }
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        name.append("redirect:");
+        name.append(full.toString());
+        local target: *RedirectTarget = this.routes.addRedirect(destination, status);
+        return this.matchMethods(RouteMethods.all(), path, name.toString(), target.handle);
+    }
+
+    # Route::fallback($action): a GET route on any path under the group,
+    # tried after every other route. Its catch-all parameter is
+    # "fallbackPlaceholder". The route is named "fallback", or
+    # "fallback:<prefix>" in a prefixed group.
+    frame fallback(this: *RouteGroup, handler: RouteHandler) ret RouteDefinition {
+        local name: StringBuilder = StringBuilder.new(32);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        name.append("fallback");
+        if (this.prefix[0] != 0) {
+            name.appendChar(':');
+            name.append(this.prefix);
+        }
+        local definition: RouteDefinition = this.matchMethods(RouteMethods.one(HttpMethod.GET), "/{fallbackPlaceholder?}", name.toString(), handler);
+        definition.where("fallbackPlaceholder", ".*");
+        loop (local i: int = 0; i < definition.entry.compiled.len(); i = i + 1) {
+            this.router.markFallback(definition.entry.compiled.getRef(i).data);
+        }
+        return definition;
     }
 
     frame apiResource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions) {

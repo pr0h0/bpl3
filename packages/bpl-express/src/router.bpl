@@ -25,6 +25,8 @@ struct Route {
     handler: RouteHandler,
     guard: RouteGuard,
     guarded: bool,
+    # Fallback routes are tried after every other route.
+    fallback: bool,
 }
 
 struct SubRouter {
@@ -118,12 +120,12 @@ struct Router {
     }
 
     frame on(this: *Router, method: HttpMethod, path: string, handler: RouteHandler) {
-        this.routes.push(Route { method: method, path: path, handler: handler, guard: acceptAllRoutes, guarded: false });
+        this.routes.push(Route { method: method, path: path, handler: handler, guard: acceptAllRoutes, guarded: false, fallback: false });
     }
 
     # Registers a route that also has to pass `guard` once its path matches.
     frame onGuarded(this: *Router, method: HttpMethod, path: string, handler: RouteHandler, guard: RouteGuard) {
-        this.routes.push(Route { method: method, path: path, handler: handler, guard: guard, guarded: true });
+        this.routes.push(Route { method: method, path: path, handler: handler, guard: guard, guarded: true, fallback: false });
     }
 
     # Points every route registered with the path pointer `previous` at
@@ -136,6 +138,18 @@ struct Router {
                 route.path = path;
                 route.guard = guard;
                 route.guarded = true;
+            }
+        }
+    }
+
+    # Marks every route registered with the path pointer `path` as a
+    # fallback, tried only after all other routes, as Laravel's
+    # Route::fallback().
+    frame markFallback(this: *Router, path: string) {
+        loop (local i: int = 0; i < this.routes.len(); i = i + 1) {
+            local route: *Route = this.routes.getRef(i);
+            if (cast<*void>(route.path) == cast<*void>(path)) {
+                route.fallback = true;
             }
         }
     }
@@ -213,11 +227,16 @@ struct Router {
             s_i = s_i + 1;
         }
 
+        return this.dispatchRoutes(req, res, false) || this.dispatchRoutes(req, res, true);
+    }
+
+    # Runs the first matching route among the fallback or the other routes.
+    frame dispatchRoutes(this: *Router, req: *Request, res: *Response, fallback: bool) ret bool {
         # Explicit HEAD handlers take priority over GET fallback.
         if (req.method == HttpMethod.HEAD) {
             loop (local h: int = 0; h < this.routes.len(); h = h + 1) {
                 local candidate: Route = this.routes.get(h);
-                if ((candidate.method == HttpMethod.HEAD) && this.accepts(&candidate, req.path)) {
+                if ((candidate.fallback == fallback) && (candidate.method == HttpMethod.HEAD) && this.accepts(&candidate, req.path)) {
                     this.matchPath(candidate.path, req.path, &req.params);
                     req.setState("request.route", candidate.path);
                     candidate.handler(req, res);
@@ -228,7 +247,7 @@ struct Router {
         local i: int = 0;
         loop (i < this.routes.len()) {
             local route: Route = this.routes.get(i);
-            if ((route.method == req.method) || ((req.method == HttpMethod.HEAD) && (route.method == HttpMethod.GET))) {
+            if ((route.fallback == fallback) && ((route.method == req.method) || ((req.method == HttpMethod.HEAD) && (route.method == HttpMethod.GET)))) {
                 if (this.accepts(&route, req.path)) {
                     this.matchPath(route.path, req.path, &req.params);
                     req.setState("request.route", route.path);

@@ -205,6 +205,27 @@ matching uses registration order, with explicit HEAD routes taking priority
 over the GET fallback. Register specific paths before overlapping
 parameterized paths.
 
+### Redirect and fallback routes
+
+`web.redirect("/here", "/there")` is `Route::redirect`. It answers every
+verb on the path with a 302 and Symfony's RedirectResponse: a Location
+header and the "Redirecting to" HTML page with the URL escaped.
+`permanentRedirect` uses 301, and
+`redirectWithStatus(path, destination, status)` takes any 3xx status. The
+destination may use the route's parameters, such as `/old/{id}` to
+`/new/{id}`. Values are encoded as route URLs are, and an absent optional
+`{name?}` drops its segment. A required destination parameter that the
+route lacks throws at registration. Laravel would only fail when the route
+is requested. Redirect routes are named `redirect:<full path>`.
+
+`web.fallback(handler)` is `Route::fallback`. It is a GET route on
+`/{fallbackPlaceholder?}` under the group's prefix, with a `.*`
+constraint, tried after every non-fallback route regardless of
+registration order. Among fallbacks, the first registered wins, as in
+Laravel, so register prefixed groups' fallbacks before the root one. The
+route is named `fallback`, or `fallback:<prefix>` in a prefixed group. As
+in Laravel, a GET fallback makes other verbs on unknown paths answer 405.
+
 ### Optional parameters and defaults
 
 A trailing `{name?}` segment is optional, as in Laravel. The route matches

@@ -87,6 +87,8 @@ also pass a `RouteGuard` (`Lambda<bool>(*Map<string, string>)`). The guard
 runs after the path matches and receives the decoded parameters in a scratch
 map. If it returns false, the route is treated as not matching: routing
 continues with later routes, and the request's parameters stay untouched.
+`router.markFallback(path)` marks the routes registered with that path
+pointer as fallbacks, tried only after every other route.
 Routes borrow their paths. `router.retarget(previous, path, guard)` updates
 every route registered with the path pointer `previous` to use `path`
 and `guard`. Release the old path only after retargeting.
