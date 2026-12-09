@@ -14,6 +14,7 @@
     "sqlite.bpl",
     "session.bpl",
     "auth.bpl",
-    "authorization.bpl"
+    "authorization.bpl",
+    "database.bpl"
   ]
 }

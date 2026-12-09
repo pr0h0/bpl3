@@ -189,6 +189,14 @@ describes shipped APIs.
       template directives, and account-management workflows remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
+      The SQLite schema builder supports Laravel's common column types,
+      modifiers, indexes, foreign keys, and column alterations. The
+      migrator records batches in a `migrations` table, runs each
+      migration in a transaction, and provides `migrate`, `rollback`
+      (by batch or step), `reset`, `refresh`, `fresh`, and `status`
+      console commands. Typed model queries support equality filters,
+      ordering, and simple pagination. Other database drivers, column
+      changes requiring table rebuilds, and the full query builder remain open.
 - [ ] Artisan generation and commands, events, queues, scheduling, concurrency,
       broadcasting, cache, storage, HTTP client, mail, notifications, and search.
 - [ ] Framework test helpers, application localization, package extension

@@ -818,14 +818,19 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         expect(result.status, result.stdout + result.stderr).toBe(0);
         return result.stdout;
       };
-      expect(run("--help")).toContain("Apply pending SQLite migrations");
+      expect(run("--help")).toContain("Run the pending database migrations");
       const routes = run("route:list", { ...baseEnv, APP_PORT: "invalid" });
       expect(routes).toContain("/api/notes/{note}      notes.show");
       expect(routes).toContain("PUT|PATCH /api/notes/{note}      notes.update");
       expect(routes.match(/notes\.update/g)).toHaveLength(1);
       expect(existsSync(database)).toBe(false);
-      expect(run("migrate")).toContain("Applied create_notes");
+      expect(run("migrate")).toContain(
+        "Migrated: 0001_01_01_000000_create_notes_table",
+      );
       expect(run("migrate")).toContain("Nothing to migrate");
+      expect(run("migrate:status")).toMatch(
+        /0001_01_01_000000_create_notes_table\s+\[1\] Ran/,
+      );
 
       const probe = createServer();
       await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));

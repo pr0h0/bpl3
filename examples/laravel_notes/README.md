@@ -25,6 +25,11 @@ bun index.ts build examples/laravel_notes/main.bpl --clang-flag=-l:libsqlite3.so
 `DB_DATABASE` to `notes.sqlite` in the working directory. Use the same
 `DB_DATABASE` for migration and serving. `route:list` runs without a database.
 
+`./notes migrate` applies pending migrations as one batch. Use
+`migrate:status` to list them, `migrate:rollback` to revert the last batch,
+and `migrate:fresh` to drop every table and migrate again. Run
+`./notes --help` for the complete list.
+
 ```sh
 curl -i http://127.0.0.1:8080/
 curl -i -H 'Content-Type: application/json' \
@@ -44,7 +49,6 @@ POST to an existing note with `_method=PATCH&title=Edited` to update it, or
 
 The create route returns a 201 response and a `Location` header generated
 from the `notes.show` route. A title is required and must fit in 120 bytes.
-The migration records its fingerprint so running it again is safe.
 
 - `bootstrap/app.bpl` registers application providers.
 - `config/app.bpl` reads environment settings.
@@ -53,4 +57,5 @@ The migration records its fingerprint so running it again is safe.
 - `app/http/controllers/notes.bpl` receives a loaded note or validated JSON and writes the response.
 - `app/http/requests/store_note.bpl` defines the typed input and validation rules for note creation.
 - `app/models/note.bpl` uses typed SQLite model queries for reads and prepared statements for writes.
-- `database/migrations/` owns schema changes.
+- `database/migrations/` defines reversible schema changes with the schema
+  builder, and `database/migrations.bpl` registers them in order.

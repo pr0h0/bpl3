@@ -319,6 +319,84 @@ for deterministic results. The page uses 1-based numbering and reads one
 extra row to determine `hasMore` in the same statement. Destroy both the
 query and any returned page. Use prepared SQLite statements for writes.
 
+## Schema builder and migrations
+
+Import `Schema`, `Blueprint`, `Migrator`, and `MigrationCommands` from
+`bpl-laravel/database` and link SQLite 3.35 or newer. A migration is a pair of
+frames that take a `*Schema`:
+
+```bpl
+import [Schema], [Blueprint] from "bpl-laravel/database";
+
+frame postsTable(table: *Blueprint) {
+    table.id();
+    table.foreignId("user_id").constrained("users").cascadeOnDelete();
+    table.string("title", 120).index();
+    table.text("body").nullable();
+    table.boolean("published").defaultBool(false);
+    table.timestamps();
+}
+
+frame createPostsTable(schema: *Schema) {
+    schema.create("posts", postsTable);
+}
+
+frame dropPostsTable(schema: *Schema) {
+    schema.drop("posts");
+}
+```
+
+`schema.create(table, configure)` and `schema.table(table, configure)` pass a
+borrowed `*Blueprint` to the callback and execute the compiled statements in
+declaration order. Column types are `id`, `increments`, `integer`,
+`bigInteger`, `foreignId`, `string(name, length)`, `text`, `boolean`,
+`double`, `decimal`, `date`, `dateTime`, `timestamp`, `json`, and `binary`,
+with the `timestamps()` and `softDeletes()` shortcuts. They map to Laravel's
+SQLite column types. Columns are NOT NULL unless marked `nullable()`.
+Chain `unique()`, `index()`, `primary()`, `defaultInt`, `defaultBool`,
+`defaultText`, `useCurrent()`, `references(column).on(table)` or
+`constrained(table)`, and the foreign key actions `cascadeOnDelete`,
+`restrictOnDelete`, `nullOnDelete`, and `cascadeOnUpdate`. Column
+definitions stay valid until the callback returns.
+
+Table-level methods take comma-separated column lists: `index("a,b", name)`,
+`unique("a,b", name)`, and `primary("a,b")` while creating. Pass `nullptr`
+as the name for Laravel's `{table}_{columns}_{index|unique}` convention.
+When altering a table, use `dropColumn`, `renameColumn`, `dropIndex`, and
+`dropUnique`. SQLite cannot add a primary key to an existing table, and an
+added column must be nullable or have a default. `Schema` also provides
+`drop`, `dropIfExists`, `rename`, `hasTable`, `hasColumn`, `hasIndex`, and
+`dropAllTables`. Identifiers accept letters, digits, and underscores and are
+always quoted. Use `schema.db` for data statements inside a migration.
+
+A `Migrator` borrows the connection and the registered names and callbacks.
+Register migrations in order with `migrator.add(name, up, down)`, using
+Laravel's timestamp-prefixed names. The migrator records them in Laravel's
+`migrations` table with a batch number. Each migration runs in its own
+transaction, so a failure rolls back that migration and leaves earlier ones
+applied. A migration must not begin, commit, or roll back a transaction.
+
+- `run(step)` applies pending migrations as one batch, or one batch per
+  migration when `step` is true.
+- `rollback(0)` reverts the last batch. `rollback(n)` reverts the last `n`
+  migrations across batches.
+- `reset()` reverts every migration, `refresh()` resets and migrates again,
+  and `fresh()` drops every table and view and migrates without running any
+  down callbacks.
+- `status()` returns an `Array<MigrationStatus>` with each registered name,
+  whether it ran, and its batch.
+
+Unlike Laravel PHP, the migrator refuses to run or roll back when the
+`migrations` table names a migration that is no longer registered.
+
+`MigrationCommands.new(connect, define)` adds the Artisan commands `migrate`
+(`--step`), `migrate:install`, `migrate:rollback` (`--step=N`),
+`migrate:reset`, `migrate:refresh`, `migrate:fresh`, and `migrate:status` to a
+`Console` through `commands.register(&console)`. `connect` opens the
+application database for each command, and `define` registers the migrations
+on a new `Migrator`. Keep the commands value alive while the console runs.
+The Notes starter registers its migrations in `database/migrations.bpl`.
+
 ## Providers and ownership
 
 Define a typed services struct for the dependencies your application uses.
@@ -361,6 +439,6 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes model relationships, schema builders, implicit model binding, browser form handling,
+includes model relationships, implicit model binding, browser form handling,
 sessions and authentication integration, templates, queues, and broader
 Artisan command support.

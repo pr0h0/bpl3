@@ -3,11 +3,11 @@ import [Application], [RouteInfo], [HttpMethod], [Console], [RouteMethods], http
 import [Services] from "../app/providers/app_provider.bpl";
 import configure from "../bootstrap/app.bpl";
 import [Config] from "../config/app.bpl";
-import migrate from "../database/migrations/create_notes.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
 import printf from "std/c.bpl";
 
 export registerCommands;
+export openDatabase;
 
 frame runHttp(config: *Config, database: *SQLite) {
     # Fail at startup if the migrate command has yet to install the schema.
@@ -56,19 +56,18 @@ frame routesCommand(argc: int, _argv: *string) ret int {
     return 0;
 }
 
-frame databaseCommand(serve: bool) ret int {
+frame openDatabase() ret SQLite {
+    local config: Config = Config.load();
+    return SQLite.open(config.database);
+}
+
+frame serve() ret int {
     try {
         local config: Config = Config.load();
         local db: SQLite = SQLite.open(config.database);
         local owner: *SQLite = &db;
         defer owner.close();
-        if (serve) {
-            runHttp(&config, &db);
-        } else if (migrate(&db)) {
-            printf("Applied create_notes\n");
-        } else {
-            printf("Nothing to migrate\n");
-        }
+        runHttp(&config, &db);
         return 0;
     } catch (message: string) {
         printf("%s\n", message);
@@ -78,24 +77,15 @@ frame databaseCommand(serve: bool) ret int {
     return 1;
 }
 
-frame migrateCommand(argc: int, _argv: *string) ret int {
-    if (argc != 0) {
-        printf("Usage: notes migrate\n");
-        return 2;
-    }
-    return databaseCommand(false);
-}
-
 frame serveCommand(argc: int, _argv: *string) ret int {
     if (argc != 0) {
         printf("Usage: notes serve\n");
         return 2;
     }
-    return databaseCommand(true);
+    return serve();
 }
 
 frame registerCommands(console: *Console) {
     console.register("serve", "Start the HTTP server", serveCommand);
-    console.register("migrate", "Apply pending SQLite migrations", migrateCommand);
     console.register("route:list", "List registered HTTP routes", routesCommand);
 }
