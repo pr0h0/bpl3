@@ -790,7 +790,8 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
 
 - **Payload:** the `payload` column holds JSON with Laravel's `uuid`,
   `displayName`, `job`, `maxTries`, `backoff` and `data` members, plus
-  `chained` (the jobs after this one in a chain) and `uniqueKey`.
+  `chained` (the jobs after this one in a chain), `chainCatch`, `uniqueKey`
+  and `batchId`.
 - **Worker:** a `Worker` reserves the oldest available job on each queue in
   priority order. A job reserved longer than `retry_after` (90 seconds,
   `setRetryAfter`) is assumed abandoned and retried.
@@ -801,8 +802,7 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
     exception message. An unregistered job fails at once.
 - **Sync connection:** `Queue.syncConnection()` runs jobs as they are
   dispatched, and their exceptions propagate.
-- **Not yet supported:** chain `catch`/`finally` callbacks and adding
-  jobs to a dispatched batch.
+- **Not yet supported:** adding jobs to a dispatched batch.
 
 ### Interacting with the queue
 
@@ -876,6 +876,23 @@ chain.destroy();
 
 `addWith(name, data, &options)` gives one job its own queue, delay, tries
 and backoff.
+
+`catchUsing(name)` is the chain's `catch` callback. A closure cannot be
+stored in a job payload, so callbacks are registered by name with
+`queue.chainCallback(name, handler)`, and the payload's `chainCatch` member
+lists them.
+
+- The callbacks run, in order, with the exception of the chain's job that
+  fails for good: out of tries, failed with `fail()`, or throwing on the
+  sync connection.
+- Their own exceptions are ignored.
+- Naming a callback that is not registered throws `Chain callback [name]
+is not registered.`
+
+```bpl
+queue.chainCallback("notify", notifyAdmins);   # handler(exception)
+chain.add("ProcessPodcast", "{}").add("PublishPodcast", "{}").catchUsing("notify");
+```
 
 ### Job batches
 

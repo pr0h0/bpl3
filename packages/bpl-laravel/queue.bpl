@@ -72,6 +72,8 @@ struct JobPayload {
     uniqueKey: string,
     uniqueUntilProcessing: bool,
     batchId: string,
+    # The chain's catch callbacks, comma-separated names.
+    chainCatch: string,
 }
 
 # The options column of job_batches, as JSON.
@@ -210,6 +212,12 @@ struct JobLimiter {
 struct BatchCallback {
     name: String,
     run: Lambda<void>(*Batch, string),
+}
+
+# A named chain catch callback, called with the failed job's exception.
+struct ChainCallback {
+    name: String,
+    run: Lambda<void>(string),
 }
 
 # Per-dispatch settings: the queue name (nullptr for "default"), a delay,
@@ -359,6 +367,7 @@ struct Queue {
     middlewares: Array<MiddlewareEntry>,
     jobLimiters: Array<JobLimiter>,
     current: JobContext,
+    chainCallbacks: Array<ChainCallback>,
 
     # Creates Laravel's jobs and failed_jobs tables when missing, as the
     # create_jobs_table migration does.
@@ -377,13 +386,13 @@ struct Queue {
         if (db == nullptr) {
             throw "Invalid queue connection";
         }
-        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1), current: JobContext.idle() };
+        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1), current: JobContext.idle(), chainCallbacks: Array<ChainCallback>.new(1) };
     }
 
     # The sync connection: dispatching runs the job at once and its
     # exception propagates to the dispatcher.
     frame syncConnection() ret Queue {
-        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1), current: JobContext.idle() };
+        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1), current: JobContext.idle(), chainCallbacks: Array<ChainCallback>.new(1) };
     }
 
     frame destroy(this: *Queue) {
@@ -411,6 +420,53 @@ struct Queue {
         }
         this.jobLimiters.destroy();
         this.current.destroy();
+        loop (local i: int = 0; i < this.chainCallbacks.len(); i = i + 1) {
+            this.chainCallbacks.getRef(i).name.destroy();
+        }
+        this.chainCallbacks.destroy();
+    }
+
+    # Registers the chain catch callback `name` (Bus::chain()->catch()),
+    # called with the exception of the chain's job that failed for good.
+    # Chains name their callbacks with catchUsing, since closures cannot
+    # be stored in a payload.
+    frame chainCallback(this: *Queue, name: string, run: Lambda<void>(string)) {
+        if (!validName(name) || (strchr(name, cast<int>(',')) != nullptr) || (this.findChainCallback(name) >= 0)) {
+            throw "Invalid or duplicate chain callback name";
+        }
+        this.chainCallbacks.push(ChainCallback { name: String.new(name), run: run });
+    }
+
+    frame findChainCallback(this: *Queue, name: string) ret int {
+        loop (local i: int = 0; i < this.chainCallbacks.len(); i = i + 1) {
+            if (strcmp(this.chainCallbacks.getRef(i).name.toString(), name) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    # Runs a failed chain's catch callbacks; their exceptions are ignored,
+    # as with failed().
+    frame runChainCallbacks(this: *Queue, names: string, error: string) {
+        if ((names == nullptr) || (names[0] == 0)) {
+            return;
+        }
+        local list: String = String.new(names);
+        local parts: Array<String> = list.split(',');
+        list.destroy();
+        loop (local i: int = 0; i < parts.len(); i = i + 1) {
+            local index: int = this.findChainCallback(parts.getRef(i).toString());
+            if (index >= 0) {
+                local callback: ChainCallback = this.chainCallbacks.get(index);
+                try {
+                    callback.run(error);
+                } catch {
+                }
+            }
+            parts.getRef(i).destroy();
+        }
+        parts.destroy();
     }
 
     # Adds middleware to the job `name` (the job class's middleware()),
@@ -1115,14 +1171,13 @@ struct Queue {
         handler.run(data);
     }
 
-    # Queues the job `name` with `data`; returns its UUID.
     # Queues the job `name` with `data`; returns its UUID, or an empty
     # string when a unique job's lock is already held and nothing was queued.
     frame pushRaw(this: *Queue, name: string, data: string, options: *JobOptions) ret String {
-        return this.pushJob(name, data, options, nullptr, nullptr);
+        return this.pushJob(name, data, options, nullptr, nullptr, nullptr);
     }
 
-    frame pushJob(this: *Queue, name: string, data: string, options: *JobOptions, chained: *Array<ChainedJob>, batchId: string) ret String {
+    frame pushJob(this: *Queue, name: string, data: string, options: *JobOptions, chained: *Array<ChainedJob>, batchId: string, chainCatch: string) ret String {
         if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0) || (options.uniqueFor < 0)) {
             throw "Invalid job";
         }
@@ -1178,6 +1233,7 @@ struct Queue {
                             this.recordFailedJob(batchId, uuid.toString(), state.failure.toString());
                         }
                         this.runFailedHandler(name, data, state.failure.toString());
+                        this.runChainCallbacks(chainCatch, state.failure.toString());
                         return uuid;
                     }
                     if (state.released || (outcome == OUTCOME_RELEASED) || (outcome == OUTCOME_RELEASED_AFTER_EXCEPTION)) {
@@ -1193,6 +1249,7 @@ struct Queue {
                     this.recordFailedJob(batchId, uuid.toString(), message);
                 }
                 this.runFailedHandler(name, data, message);
+                this.runChainCallbacks(chainCatch, message);
                 uuid.destroy();
                 throw message;
             }
@@ -1204,7 +1261,7 @@ struct Queue {
             }
             if ((chained != nullptr) && (chained.len() > 0)) {
                 try {
-                    this.dispatchNext(chained);
+                    this.dispatchNext(chained, chainCatch);
                 } catch (message: string) {
                     uuid.destroy();
                     throw message;
@@ -1219,7 +1276,7 @@ struct Queue {
         if (chained != nullptr) {
             rest = chained;
         }
-        local payload: JobPayload = JobPayload { uuid: uuid.toString(), displayName: name, job: name, maxTries: options.tries, backoff: options.backoff, data: data, chained: *rest, uniqueKey: uniqueKey.toString(), uniqueUntilProcessing: options.uniqueUntilProcessing, batchId: batchId };
+        local payload: JobPayload = JobPayload { uuid: uuid.toString(), displayName: name, job: name, maxTries: options.tries, backoff: options.backoff, data: data, chained: *rest, uniqueKey: uniqueKey.toString(), uniqueUntilProcessing: options.uniqueUntilProcessing, batchId: batchId, chainCatch: chainCatch };
         local json: String = JSON.stringify<JobPayload>(&payload);
         local jsonOwner: *String = &json;
         defer jsonOwner.destroy();
@@ -1238,7 +1295,7 @@ struct Queue {
 
     # Dispatches the first job of `chained` carrying the rest of the chain
     # (dispatchNextJobInChain).
-    frame dispatchNext(this: *Queue, chained: *Array<ChainedJob>) {
+    frame dispatchNext(this: *Queue, chained: *Array<ChainedJob>, chainCatch: string) {
         local next: ChainedJob = chained.get(0);
         local rest: Array<ChainedJob> = Array<ChainedJob>.new(chained.len());
         local restOwner: *Array<ChainedJob> = &rest;
@@ -1253,14 +1310,14 @@ struct Queue {
         options.delay = next.delay;
         options.tries = next.tries;
         options.backoff = next.backoff;
-        local uuid: String = this.pushJob(next.job, next.data, &options, &rest, nullptr);
+        local uuid: String = this.pushJob(next.job, next.data, &options, &rest, nullptr, chainCatch);
         uuid.destroy();
     }
 
     # Bus::chain(): jobs that run one after another, each queued when the
     # one before it succeeds. A job that fails for good ends the chain.
     frame chain(this: *Queue) ret PendingChain {
-        return PendingChain { queue: this, jobs: Array<ChainedJob>.new(4), chainQueue: String.new(nullptr), firstDelay: 0 };
+        return PendingChain { queue: this, jobs: Array<ChainedJob>.new(4), chainQueue: String.new(nullptr), firstDelay: 0, catchNames: String.new("") };
     }
 
     frame push(this: *Queue, name: string, data: string) ret String {
@@ -1316,6 +1373,7 @@ struct PendingChain {
     jobs: Array<ChainedJob>,
     chainQueue: String,
     firstDelay: long,
+    catchNames: String,
 
     # Appends the job `name` with `data`.
     frame add(this: *PendingChain, name: string, data: string) ret *PendingChain {
@@ -1348,6 +1406,22 @@ struct PendingChain {
     frame onQueue(this: *PendingChain, name: string) ret *PendingChain {
         this.chainQueue.destroy();
         this.chainQueue = String.new(name);
+        return this;
+    }
+
+    # Bus::chain()->catch(): the registered chain callback `callback` runs
+    # with the exception of a job in the chain that fails for good.
+    frame catchUsing(this: *PendingChain, callback: string) ret *PendingChain {
+        if (this.queue.findChainCallback(callback) < 0) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Chain callback [");
+            message.append(callback);
+            message.append("] is not registered.");
+            local text: string = ownedCopy(message.toString());
+            message.destroy();
+            throw text;
+        }
+        appendName(&this.catchNames, callback);
         return this;
     }
 
@@ -1385,7 +1459,7 @@ struct PendingChain {
         options.delay = first.delay + this.firstDelay;
         options.tries = first.tries;
         options.backoff = first.backoff;
-        return this.queue.pushJob(first.job, first.data, &options, &rest, nullptr);
+        return this.queue.pushJob(first.job, first.data, &options, &rest, nullptr, this.catchNames.toString());
     }
 
     frame destroy(this: *PendingChain) {
@@ -1399,6 +1473,7 @@ struct PendingChain {
         }
         this.jobs.destroy();
         this.chainQueue.destroy();
+        this.catchNames.destroy();
     }
 }
 
@@ -1649,7 +1724,7 @@ struct PendingBatch {
             options.delay = job.delay;
             options.tries = job.tries;
             options.backoff = job.backoff;
-            this.queue.pushJob(job.job, job.data, &options, nullptr, id.toString()).destroy();
+            this.queue.pushJob(job.job, job.data, &options, nullptr, id.toString(), nullptr).destroy();
         }
         return this.queue.loadBatch(id.toString());
     }
@@ -1865,7 +1940,7 @@ struct Worker {
                 this.queue.recordSuccessfulJob(job.batchId, job.uuid);
             }
             if (job.chained.len() > 0) {
-                this.queue.dispatchNext(&job.chained);
+                this.queue.dispatchNext(&job.chained, job.chainCatch);
             }
         } else {
             local backoff: long = job.backoff;
@@ -1882,6 +1957,7 @@ struct Worker {
                     this.queue.recordFailedJob(job.batchId, job.uuid, failure);
                 }
                 this.queue.runFailedHandler(job.job, job.data, failure);
+                this.queue.runChainCallbacks(job.chainCatch, failure);
             } else {
                 this.releaseJob(id, backoff);
             }
