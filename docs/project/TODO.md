@@ -271,8 +271,8 @@ describes shipped APIs.
       with on-demand notifiables, Notification::fake() assertions,
       `make:notification` and `make:notifications-table`. Mail can be
       queued (`Mail::queue`/`later`, SendQueuedMailable jobs, MailFake
-      queue assertions). Markdown mail, queued notifications,
-      failover/SES/Postmark transports and
+      queue assertions), and so can notifications (SendQueuedNotifications
+      per channel). Markdown mail, failover/SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its

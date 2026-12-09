@@ -1379,9 +1379,16 @@ compact `dataFrom<T>`, a null `read_at`, and `Y-m-d H:i:s` UTC timestamps.
 `assertSentTo`, `assertSentToTimes`, `assertNotSentTo`,
 `assertSentOnDemand`, `assertSentTimes`, `assertNothingSent`,
 `assertNothingSentTo`, and `assertCount` throw Laravel's messages, and
-`sentVia(&user, type, channel)` checks the channels used. Queued
-notifications and other channels, such as broadcast, SMS, and Slack, are
-not implemented yet.
+`sentVia(&user, type, channel)` checks the channels used. Other channels,
+such as broadcast, SMS, and Slack, are not implemented yet.
+
+`notifier.queue(&user, &notification, &queue, &options)` sends a
+`ShouldQueue` notification: it pushes one
+`Illuminate\Notifications\SendQueuedNotifications` job per channel, all
+carrying the notification id it returns, and the worker delivers them
+after `notifier.handleQueued(&queue)`. The job data holds the notifiable,
+the notification and any custom mail message as JSON. A faked notifier
+records queued notifications as sent.
 
 ## File storage
 

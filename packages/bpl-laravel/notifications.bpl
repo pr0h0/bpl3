@@ -6,6 +6,7 @@
 
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Mailer], [MailMessage] from "./mail.bpl";
+import [Queue], [JobOptions] from "./queue.bpl";
 import [Array] from "std/array.bpl";
 import [DateTime] from "std/date.bpl";
 import [Entropy] from "std/entropy.bpl";
@@ -25,6 +26,68 @@ export [Notifier];
 global VIA_MAIL: int = 1;
 global VIA_DATABASE: int = 2;
 global ANONYMOUS_NOTIFIABLE: string = "Illuminate\\Notifications\\AnonymousNotifiable";
+global QUEUED_NOTIFICATION_JOB: string = "Illuminate\\Notifications\\SendQueuedNotifications";
+
+# The data of a SendQueuedNotifications job: one notifiable, one channel
+# and the notification. Optional strings carry a flag because JSON stores
+# nullptr as "".
+struct WireNotifiable {
+    morphType: string,
+    id: long,
+    email: string,
+    hasEmail: bool,
+    name: string,
+    hasName: bool,
+}
+
+struct WireNotification {
+    kind: string,
+    level: string,
+    title: string,
+    hasTitle: bool,
+    greet: string,
+    hasGreet: bool,
+    salute: string,
+    hasSalute: bool,
+    introLines: Array<string>,
+    outroLines: Array<string>,
+    actionText: string,
+    actionUrl: string,
+    hasAction: bool,
+    custom: string,
+    hasCustom: bool,
+    payload: string,
+    hasPayload: bool,
+}
+
+struct QueuedNotification {
+    id: string,
+    channel: int,
+    notifiable: WireNotifiable,
+    notification: WireNotification,
+}
+
+frame present(text: string, flag: bool) ret string {
+    if (!flag) {
+        return nullptr;
+    }
+    return text;
+}
+
+frame blank(text: string) ret string {
+    if (text == nullptr) {
+        return "";
+    }
+    return text;
+}
+
+frame borrowedStrings(list: *Array<String>) ret Array<string> {
+    local out: Array<string> = Array<string>.new(list.len() + 1);
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        out.push(list.getRef(i).data);
+    }
+    return out;
+}
 
 frame notificationUuid() ret String {
     local bytes: u8[16];
@@ -542,17 +605,108 @@ struct Notifier {
             return id;
         }
         try {
+            this.deliver(id.data, notifiable, notification, notification.channels);
+        } catch (error: string) {
+            id.destroy();
+            throw error;
+        }
+        return id;
+    }
+
+    frame deliver(this: *Notifier, id: string, notifiable: *Notifiable, notification: *Notification, channels: int) {
+        if ((channels & VIA_MAIL) != 0) {
+            this.sendMail(notifiable, notification);
+        }
+        if ((channels & VIA_DATABASE) != 0) {
+            this.store(id, notifiable, notification);
+        }
+    }
+
+    # A ShouldQueue notification: one SendQueuedNotifications job per
+    # channel, sharing the returned notification id. A faked notifier
+    # records it as sent, as NotificationFake does.
+    frame queue(this: *Notifier, notifiable: *Notifiable, notification: *Notification, queue: *Queue, options: *JobOptions) ret String {
+        if (this.faking || (notification.channels == 0)) {
+            return this.send(notifiable, notification);
+        }
+        if (notification.viaDatabase() && notifiable.isAnonymous()) {
+            throw "On-demand notifications cannot use the database channel";
+        }
+        local id: String = notificationUuid();
+        try {
             if (notification.viaMail()) {
-                this.sendMail(notifiable, notification);
+                this.pushChannel(id.data, VIA_MAIL, notifiable, notification, queue, options);
             }
             if (notification.viaDatabase()) {
-                this.store(id.data, notifiable, notification);
+                this.pushChannel(id.data, VIA_DATABASE, notifiable, notification, queue, options);
             }
         } catch (error: string) {
             id.destroy();
             throw error;
         }
         return id;
+    }
+
+    frame pushChannel(this: *Notifier, id: string, channel: int, notifiable: *Notifiable, notification: *Notification, queue: *Queue, options: *JobOptions) {
+        local custom: String = String.new(nullptr);
+        local customOwner: *String = &custom;
+        defer customOwner.destroy();
+        if (notification.custom != nullptr) {
+            custom = notification.custom.toJson();
+        }
+        local job: QueuedNotification = QueuedNotification { id: id, channel: channel, notifiable: WireNotifiable { morphType: notifiable.morphType.data, id: notifiable.id, email: blank(notifiable.email.data), hasEmail: notifiable.email.data != nullptr, name: blank(notifiable.name.data), hasName: notifiable.name.data != nullptr }, notification: WireNotification { kind: notification.kind.data, level: notification.level.data, title: blank(notification.title.data), hasTitle: notification.title.data != nullptr, greet: blank(notification.greet.data), hasGreet: notification.greet.data != nullptr, salute: blank(notification.salute.data), hasSalute: notification.salute.data != nullptr, introLines: borrowedStrings(&notification.introLines), outroLines: borrowedStrings(&notification.outroLines), actionText: blank(notification.actionText.data), actionUrl: blank(notification.actionUrl.data), hasAction: notification.actionText.data != nullptr, custom: blank(custom.data), hasCustom: custom.data != nullptr, payload: blank(notification.payload.data), hasPayload: notification.payload.data != nullptr } };
+        local json: String = JSON.stringify<QueuedNotification>(&job);
+        job.notification.introLines.destroy();
+        job.notification.outroLines.destroy();
+        local compact: string = JSON.minify(json.data);
+        json.destroy();
+        local uuid: String = String.new(nullptr);
+        try {
+            uuid = queue.pushRaw(QUEUED_NOTIFICATION_JOB, compact, options);
+        } catch (error: string) {
+            free(cast<*void>(compact));
+            throw error;
+        }
+        free(cast<*void>(compact));
+        uuid.destroy();
+    }
+
+    # Registers the SendQueuedNotifications handler that delivers queued
+    # notifications through this notifier (borrowed) on `queue`'s workers.
+    frame handleQueued(this: *Notifier, queue: *Queue) {
+        queue.handleRaw(QUEUED_NOTIFICATION_JOB, this.sendQueued);
+    }
+
+    frame sendQueued(this: *Notifier, data: string) {
+        local job: *QueuedNotification = JSON.parse<QueuedNotification>(data);
+        if (job == nullptr) {
+            throw "The queued notification could not be decoded.";
+        }
+        local wire: *WireNotification = &job.notification;
+        local notifiable: Notifiable = Notifiable { morphType: String.new(job.notifiable.morphType), id: job.notifiable.id, email: String.new(present(job.notifiable.email, job.notifiable.hasEmail)), name: String.new(present(job.notifiable.name, job.notifiable.hasName)) };
+        local notification: Notification = Notification { kind: String.new(wire.kind), channels: job.channel, level: String.new(wire.level), title: String.new(present(wire.title, wire.hasTitle)), greet: String.new(present(wire.greet, wire.hasGreet)), salute: String.new(present(wire.salute, wire.hasSalute)), introLines: Array<String>.new(wire.introLines.len() + 1), outroLines: Array<String>.new(wire.outroLines.len() + 1), actionText: String.new(present(wire.actionText, wire.hasAction)), actionUrl: String.new(present(wire.actionUrl, wire.hasAction)), custom: nullptr, payload: String.new(present(wire.payload, wire.hasPayload)) };
+        loop (local i: int = 0; i < wire.introLines.len(); i = i + 1) {
+            notification.introLines.push(String.new(wire.introLines.get(i)));
+        }
+        loop (local i: int = 0; i < wire.outroLines.len(); i = i + 1) {
+            notification.outroLines.push(String.new(wire.outroLines.get(i)));
+        }
+        try {
+            if (wire.hasCustom) {
+                local custom: MailMessage = MailMessage.fromJson(wire.custom);
+                notification.mailUsing(&custom);
+                custom.destroy();
+            }
+            this.deliver(job.id, &notifiable, &notification, job.channel);
+        } catch (error: string) {
+            notification.destroy();
+            notifiable.destroy();
+            JSON.free<QueuedNotification>(job);
+            throw error;
+        }
+        notification.destroy();
+        notifiable.destroy();
+        JSON.free<QueuedNotification>(job);
     }
 
     frame sendMail(this: *Notifier, notifiable: *Notifiable, notification: *Notification) {
