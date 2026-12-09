@@ -1321,8 +1321,21 @@ when the message has no body, no recipient, or no sender.
 `hasReplyTo`, `hasFrom`, `hasSubject`, and `hasAttachment` inspect them.
 `assertSent(name)`, `assertSentTimes(name, n)`, `assertNotSent(name)`,
 `assertNothingSent()`, and `assertSentCount(n)` throw Laravel's messages,
-matching the name passed to `mailable`. Markdown mail, queued mail,
-failover transports, and notifications are not implemented yet.
+matching the name passed to `mailable`. Markdown mail and failover
+transports are not implemented yet.
+
+### Queued mail
+
+`mailer.queue(&message, &queue, &options)` is `Mail::queue`: it pushes an
+`Illuminate\Mail\SendQueuedMailable` job whose data is the message as JSON
+(attachments in Base64) and returns its UUID; `options` picks the queue
+and delay. `mailer.later(seconds, &message, &queue)` is `Mail::later`.
+Workers send the queued messages after `mailer.handleQueued(&queue)`
+registers the handler. A faked mailer records queued messages instead:
+`queued()`, `assertQueued`, `assertQueuedTimes`, `assertNotQueued`,
+`assertNothingQueued` and `assertQueuedCount` throw Laravel's messages.
+`MailMessage.toJson()` and `MailMessage.fromJson(json)` convert a message
+on their own.
 
 ## Notifications
 

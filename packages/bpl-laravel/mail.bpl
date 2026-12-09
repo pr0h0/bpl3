@@ -1,5 +1,7 @@
 import [TlsContext], [TlsConnection] from "bpl-tls";
 import [Environment] from "./src/environment.bpl";
+import [Queue], [JobOptions] from "./queue.bpl";
+import [JSON] from "std/json.bpl";
 import [Array] from "std/array.bpl";
 import [Base64] from "std/base64.bpl";
 import [DateTime] from "std/date.bpl";
@@ -289,6 +291,69 @@ frame listHas(list: *Array<MailAddress>, address: string) ret bool {
 # An email, as a Laravel Mailable's envelope, content and attachments.
 # Every string is copied. `mailable` names the kind of mail for the array
 # mailer's assertions, as a Mailable class name does.
+# The queued form of a MailMessage (SendQueuedMailable's payload data).
+# Optional strings carry a flag because JSON stores nullptr as "".
+struct WireAddress {
+    address: string,
+    name: string,
+}
+
+struct WireAttachment {
+    name: string,
+    mime: string,
+    content: string,
+}
+
+struct WireHeader {
+    name: string,
+    value: string,
+}
+
+struct WireMessage {
+    mailable: string,
+    hasMailable: bool,
+    sender: WireAddress,
+    hasSender: bool,
+    recipients: Array<WireAddress>,
+    cc: Array<WireAddress>,
+    bcc: Array<WireAddress>,
+    replyTo: Array<WireAddress>,
+    subject: string,
+    hasSubject: bool,
+    text: string,
+    hasText: bool,
+    html: string,
+    hasHtml: bool,
+    attachments: Array<WireAttachment>,
+    headers: Array<WireHeader>,
+}
+
+frame wireAddresses(list: *Array<MailAddress>) ret Array<WireAddress> {
+    local out: Array<WireAddress> = Array<WireAddress>.new(list.len() + 1);
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        local name: string = list.getRef(i).name.data;
+        if (name == nullptr) {
+            name = "";
+        }
+        out.push(WireAddress { address: list.getRef(i).address.data, name: name });
+    }
+    return out;
+}
+
+frame optionalText(text: string, present: bool) ret string {
+    if (!present || (text == nullptr) || (text[0] == 0)) {
+        return nullptr;
+    }
+    return text;
+}
+
+frame orEmpty(text: string) ret string {
+    if (text == nullptr) {
+        return "";
+    }
+    return text;
+}
+
 struct MailMessage {
     kind: String,
     origin: MailAddress,
@@ -359,6 +424,99 @@ struct MailMessage {
             copy.header(this.headers.getRef(i).name.data, this.headers.getRef(i).value.data);
         }
         return copy;
+    }
+
+    # The message as JSON, for a queued job; attachments are Base64.
+    frame toJson(this: *MailMessage) ret String {
+        local contents: Array<string> = Array<string>.new(this.attachments.len() + 1);
+        local wire: WireMessage = WireMessage { mailable: orEmpty(this.kind.data), hasMailable: this.kind.data != nullptr, sender: WireAddress { address: orEmpty(this.origin.address.data), name: orEmpty(this.origin.name.data) }, hasSender: this.hasSender, recipients: wireAddresses(&this.recipients), cc: wireAddresses(&this.copies), bcc: wireAddresses(&this.blindCopies), replyTo: wireAddresses(&this.replies), subject: orEmpty(this.title.data), hasSubject: this.title.data != nullptr, text: orEmpty(this.plain.data), hasText: this.plain.data != nullptr, html: orEmpty(this.markup.data), hasHtml: this.markup.data != nullptr, attachments: Array<WireAttachment>.new(this.attachments.len() + 1), headers: Array<WireHeader>.new(this.headers.len() + 1) };
+        loop (local i: int = 0; i < this.attachments.len(); i = i + 1) {
+            local attachment: *MailAttachment = this.attachments.getRef(i);
+            local encoded: string = Base64.encode(attachment.data, attachment.length);
+            contents.push(encoded);
+            wire.attachments.push(WireAttachment { name: attachment.name.data, mime: attachment.mime.data, content: encoded });
+        }
+        loop (local i: int = 0; i < this.headers.len(); i = i + 1) {
+            wire.headers.push(WireHeader { name: this.headers.getRef(i).name.data, value: this.headers.getRef(i).value.data });
+        }
+        local json: String = JSON.stringify<WireMessage>(&wire);
+        local compact: string = JSON.minify(json.toString());
+        json.destroy();
+        local result: String = String.new(compact);
+        free(cast<*void>(compact));
+        loop (local i: int = 0; i < contents.len(); i = i + 1) {
+            free(cast<*void>(contents.get(i)));
+        }
+        contents.destroy();
+        wire.recipients.destroy();
+        wire.cc.destroy();
+        wire.bcc.destroy();
+        wire.replyTo.destroy();
+        wire.attachments.destroy();
+        wire.headers.destroy();
+        return result;
+    }
+
+    # Rebuilds a message from toJson().
+    frame fromJson(json: string) ret MailMessage {
+        local wire: *WireMessage = JSON.parse<WireMessage>(json);
+        if (wire == nullptr) {
+            throw "The queued mail could not be decoded.";
+        }
+        local message: MailMessage = MailMessage.new();
+        try {
+            if (wire.hasMailable) {
+                message.mailable(wire.mailable);
+            }
+            if (wire.hasSender) {
+                message.sender(wire.sender.address, optionalText(wire.sender.name, true));
+            }
+            loop (local i: int = 0; i < wire.recipients.len(); i = i + 1) {
+                message.recipient(wire.recipients.getRef(i).address, optionalText(wire.recipients.getRef(i).name, true));
+            }
+            loop (local i: int = 0; i < wire.cc.len(); i = i + 1) {
+                message.cc(wire.cc.getRef(i).address, optionalText(wire.cc.getRef(i).name, true));
+            }
+            loop (local i: int = 0; i < wire.bcc.len(); i = i + 1) {
+                message.bcc(wire.bcc.getRef(i).address, optionalText(wire.bcc.getRef(i).name, true));
+            }
+            loop (local i: int = 0; i < wire.replyTo.len(); i = i + 1) {
+                message.replyTo(wire.replyTo.getRef(i).address, optionalText(wire.replyTo.getRef(i).name, true));
+            }
+            if (wire.hasSubject) {
+                message.subject(wire.subject);
+            }
+            if (wire.hasText) {
+                message.text(wire.text);
+            }
+            if (wire.hasHtml) {
+                message.html(wire.html);
+            }
+            loop (local i: int = 0; i < wire.attachments.len(); i = i + 1) {
+                local attachment: *WireAttachment = wire.attachments.getRef(i);
+                local length: int = Base64.decodedLength(attachment.content);
+                local bytes: *u8 = cast<*u8>(malloc(cast<long>(length) + cast<long>(1)));
+                if (bytes == nullptr) {
+                    throw "Out of memory";
+                }
+                local written: int = Base64.decode(attachment.content, bytes);
+                if (written < 0) {
+                    free(cast<*void>(bytes));
+                    throw "The queued mail could not be decoded.";
+                }
+                message.attachData(attachment.name, bytes, written, attachment.mime);
+                free(cast<*void>(bytes));
+            }
+            loop (local i: int = 0; i < wire.headers.len(); i = i + 1) {
+                message.header(wire.headers.getRef(i).name, wire.headers.getRef(i).value);
+            }
+        } catch (problem: string) {
+            message.destroy();
+            JSON.free<WireMessage>(wire);
+            throw problem;
+        }
+        JSON.free<WireMessage>(wire);
+        return message;
     }
 
     # The kind of mail, such as "OrderShipped", for assertions.
@@ -925,6 +1083,8 @@ frame mailSystemClock() ret long {
 
 # Laravel's mailer with the smtp, log and array transports. The array
 # transport keeps sent messages for assertions, as Mail::fake() does.
+global QUEUED_MAIL_JOB: string = "Illuminate\\Mail\\SendQueuedMailable";
+
 struct Mailer {
     transport: int,
     host: String,
@@ -939,6 +1099,7 @@ struct Mailer {
     fromName: String,
     sentMessages: Array<*MailMessage>,
     clock: Func<long>(),
+    queuedMessages: Array<*MailMessage>,
 
     # A placeholder that owns no memory; overwrite it without destroying.
     frame empty() ret Mailer {
@@ -948,7 +1109,7 @@ struct Mailer {
     }
 
     frame create(transport: int) ret Mailer {
-        return Mailer { transport: transport, host: String.new(nullptr), port: 0, username: String.new(nullptr), password: String.new(nullptr), implicitTls: false, timeout: 30, localDomain: String.new("localhost"), logPath: String.new(nullptr), fromAddress: String.new(nullptr), fromName: String.new(nullptr), sentMessages: Array<*MailMessage>.new(0), clock: mailSystemClock };
+        return Mailer { transport: transport, host: String.new(nullptr), port: 0, username: String.new(nullptr), password: String.new(nullptr), implicitTls: false, timeout: 30, localDomain: String.new("localhost"), logPath: String.new(nullptr), fromAddress: String.new(nullptr), fromName: String.new(nullptr), sentMessages: Array<*MailMessage>.new(0), clock: mailSystemClock, queuedMessages: Array<*MailMessage>.new(0) };
     }
 
     # An SMTP mailer. `scheme` is "smtp" (STARTTLS when the server offers
@@ -1044,6 +1205,7 @@ struct Mailer {
         this.fromName.destroy();
         this.clearSent();
         this.sentMessages.destroy();
+        this.queuedMessages.destroy();
     }
 
     frame clearSent(this: *Mailer) {
@@ -1053,6 +1215,132 @@ struct Mailer {
             free(cast<*void>(message));
         }
         this.sentMessages.clear();
+        loop (local i: int = 0; i < this.queuedMessages.len(); i = i + 1) {
+            local queued: *MailMessage = this.queuedMessages.get(i);
+            queued.destroy();
+            free(cast<*void>(queued));
+        }
+        this.queuedMessages.clear();
+    }
+
+    # Mail::queue(): pushes the message as a SendQueuedMailable job with
+    # `options` (queue name, delay); returns the job's UUID. A faked mailer
+    # records it for assertQueued instead.
+    frame queue(this: *Mailer, message: *MailMessage, queue: *Queue, options: *JobOptions) ret String {
+        if (this.transport == MAILER_ARRAY) {
+            local copy: *MailMessage = cast<*MailMessage>(malloc(sizeof(MailMessage)));
+            if (copy == nullptr) {
+                throw "Out of memory";
+            }
+            copy[0] = message.clone();
+            this.queuedMessages.push(copy);
+            return String.new("");
+        }
+        local json: String = message.toJson();
+        local owner: *String = &json;
+        defer owner.destroy();
+        return queue.pushRaw(QUEUED_MAIL_JOB, json.toString(), options);
+    }
+
+    # Mail::later(): queue() with a delay in seconds.
+    frame later(this: *Mailer, seconds: long, message: *MailMessage, queue: *Queue) ret String {
+        local options: JobOptions = JobOptions.defaults();
+        options.delay = seconds;
+        return this.queue(message, queue, &options);
+    }
+
+    # Registers the SendQueuedMailable handler that sends queued messages
+    # with this mailer (borrowed) on `queue`'s workers.
+    frame handleQueued(this: *Mailer, queue: *Queue) {
+        queue.handleRaw(QUEUED_MAIL_JOB, this.sendQueued);
+    }
+
+    frame sendQueued(this: *Mailer, data: string) {
+        local message: MailMessage = MailMessage.fromJson(data);
+        local owner: *MailMessage = &message;
+        defer owner.destroy();
+        this.send(&message);
+    }
+
+    frame queuedCount(this: *Mailer, kind: string) ret int {
+        local count: int = 0;
+        loop (local i: int = 0; i < this.queuedMessages.len(); i = i + 1) {
+            local name: string = this.queuedMessages.get(i).kind.data;
+            if ((name != nullptr) && (strcmp(name, kind) == 0)) {
+                count = count + 1;
+            }
+        }
+        return count;
+    }
+
+    # Messages a faked mailer queued, oldest first.
+    frame queued(this: *Mailer) ret *Array<*MailMessage> {
+        return &this.queuedMessages;
+    }
+
+    frame assertQueued(this: *Mailer, kind: string) {
+        if (this.queuedCount(kind) == 0) {
+            this.fail("The expected [", kind, "] mailable was not queued.");
+        }
+    }
+
+    frame assertQueuedTimes(this: *Mailer, kind: string, times: int) {
+        local count: int = this.queuedCount(kind);
+        if (count != times) {
+            local suffix: StringBuilder = StringBuilder.new(64);
+            suffix.append("] mailable was queued ");
+            suffix.appendInt(count);
+            suffix.append(" times instead of ");
+            suffix.appendInt(times);
+            suffix.append(" times.");
+            local text: String = String.new(suffix.toString());
+            suffix.destroy();
+            local textOwner: *String = &text;
+            defer textOwner.destroy();
+            this.fail("The expected [", kind, text.data);
+        }
+    }
+
+    frame assertNotQueued(this: *Mailer, kind: string) {
+        if (this.queuedCount(kind) > 0) {
+            this.fail("The unexpected [", kind, "] mailable was queued.");
+        }
+    }
+
+    frame assertNothingQueued(this: *Mailer) {
+        if (this.queuedMessages.len() == 0) {
+            return;
+        }
+        local names: StringBuilder = StringBuilder.new(64);
+        loop (local i: int = 0; i < this.queuedMessages.len(); i = i + 1) {
+            if (i > 0) {
+                names.append(", ");
+            }
+            local name: string = this.queuedMessages.get(i).kind.data;
+            if (name == nullptr) {
+                name = "(unnamed)";
+            }
+            names.append(name);
+        }
+        local text: String = String.new(names.toString());
+        names.destroy();
+        local textOwner: *String = &text;
+        defer textOwner.destroy();
+        this.fail("The following mailables were queued unexpectedly: ", text.data, "");
+    }
+
+    frame assertQueuedCount(this: *Mailer, count: int) {
+        if (this.queuedMessages.len() != count) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("The total number of mailables queued was ");
+            message.appendInt(this.queuedMessages.len());
+            message.append(" instead of ");
+            message.appendInt(count);
+            message.append(".");
+            local text: String = String.new(message.toString());
+            message.destroy();
+            throw text.data;
+        }
     }
 
     # The default sender for messages without one, as mail.from.

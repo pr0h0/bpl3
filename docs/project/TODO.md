@@ -269,8 +269,10 @@ describes shipped APIs.
       lines, action and salutation layout, or a custom message) and the
       database channel (`notifications` table with read/unread helpers),
       with on-demand notifiables, Notification::fake() assertions,
-      `make:notification` and `make:notifications-table`. Markdown mail,
-      queued mail and notifications, failover/SES/Postmark transports and
+      `make:notification` and `make:notifications-table`. Mail can be
+      queued (`Mail::queue`/`later`, SendQueuedMailable jobs, MailFake
+      queue assertions). Markdown mail, queued notifications,
+      failover/SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its
