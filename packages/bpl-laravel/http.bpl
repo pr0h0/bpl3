@@ -9,9 +9,11 @@ import [Array] from "std/array.bpl";
 import [Base64] from "std/base64.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import free, malloc, strcmp, strlen, strncmp from "std/c.bpl";
+import [Entropy] from "std/entropy.bpl";
+import free, malloc, memcpy, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern usleep(microseconds: uint) ret int;
+extern memcmp(left: *void, right: *void, length: ulong) ret int;
 extern strncasecmp(left: string, right: string, length: ulong) ret int;
 
 export [HttpData];
@@ -29,6 +31,7 @@ global DATA_JSON: int = 3;
 global BODY_JSON: int = 0;
 global BODY_FORM: int = 1;
 global BODY_RAW: int = 2;
+global BODY_MULTIPART: int = 3;
 
 global HTTP_HEX: string = "0123456789ABCDEF";
 
@@ -246,6 +249,227 @@ struct HttpData {
     }
 }
 
+# One multipart part: a data field or an attached file. `data` holds
+# `length` bytes (NUL bytes allowed) plus a terminating NUL.
+struct HttpPart {
+    name: String,
+    data: string,
+    length: long,
+    filename: String,
+    contentType: String,
+
+    frame make(name: string, data: *u8, length: long, filename: string, contentType: string) ret HttpPart {
+        if ((name == nullptr) || (name[0] == 0) || ((data == nullptr) && (length > 0)) || (length < 0)) {
+            throw "Invalid multipart part";
+        }
+        local copy: string = cast<string>(malloc(length + cast<long>(1)));
+        if (copy == nullptr) {
+            throw "Out of memory";
+        }
+        if (length > 0) {
+            memcpy(cast<*void>(copy), cast<*void>(data), cast<ulong>(length));
+        }
+        copy[length] = 0;
+        return HttpPart { name: String.new(name), data: copy, length: length, filename: String.new(filename), contentType: String.new(contentType) };
+    }
+
+    frame copy(this: *HttpPart) ret HttpPart {
+        return HttpPart.make(this.name.data, cast<*u8>(this.data), this.length, this.filename.data, this.contentType.data);
+    }
+
+    frame destroy(this: *HttpPart) {
+        this.name.destroy();
+        free(cast<*void>(this.data));
+        this.filename.destroy();
+        this.contentType.destroy();
+    }
+
+    # Guzzle's MultipartStream element: Content-Disposition, Content-Length
+    # (when not empty) and, for a file, Content-Type, then the contents.
+    frame appendTo(this: *HttpPart, out: *StringBuilder, boundary: string) {
+        out.append("--");
+        out.append(boundary);
+        out.append("\r\nContent-Disposition: form-data; name=\"");
+        out.append(this.name.data);
+        out.appendChar('"');
+        if (this.filename.data != nullptr) {
+            out.append("; filename=\"");
+            out.append(baseName(this.filename.data));
+            out.appendChar('"');
+        }
+        out.append("\r\n");
+        if (this.length > 0) {
+            out.append("Content-Length: ");
+            out.appendLong(this.length);
+            out.append("\r\n");
+        }
+        if (this.contentType.data != nullptr) {
+            out.append("Content-Type: ");
+            out.append(this.contentType.data);
+            out.append("\r\n");
+        } else if (this.filename.data != nullptr) {
+            out.append("Content-Type: ");
+            out.append(mimeTypeFor(this.filename.data));
+            out.append("\r\n");
+        }
+        out.append("\r\n");
+        loop (local i: long = 0; i < this.length; i = i + 1) {
+            out.appendChar(this.data[i]);
+        }
+        out.append("\r\n");
+    }
+}
+
+frame destroyParts(parts: *Array<HttpPart>) {
+    loop (local i: int = 0; i < parts.len(); i = i + 1) {
+        parts.getRef(i).destroy();
+    }
+    parts.destroy();
+}
+
+frame copyParts(parts: *Array<HttpPart>) ret Array<HttpPart> {
+    local copy: Array<HttpPart> = Array<HttpPart>.new(parts.len() + 1);
+    loop (local i: int = 0; i < parts.len(); i = i + 1) {
+        copy.push(parts.getRef(i).copy());
+    }
+    return copy;
+}
+
+# basename(): the part after the last slash.
+frame baseName(path: string) ret string {
+    local start: int = 0;
+    loop (local i: int = 0; path[i] != 0; i = i + 1) {
+        if (path[i] == '/') {
+            start = i + 1;
+        }
+    }
+    return cast<string>(&path[start]);
+}
+
+# Guzzle's MimeType::fromFilename for common extensions, else
+# application/octet-stream.
+frame mimeTypeFor(filename: string) ret string {
+    local dot: int = -1;
+    loop (local i: int = 0; filename[i] != 0; i = i + 1) {
+        if (filename[i] == '.') {
+            dot = i;
+        } else if (filename[i] == '/') {
+            dot = -1;
+        }
+    }
+    if (dot < 0) {
+        return "application/octet-stream";
+    }
+    local extension: StringBuilder = StringBuilder.new(8);
+    local owner: *StringBuilder = &extension;
+    defer owner.destroy();
+    loop (local k: int = dot + 1; filename[k] != 0; k = k + 1) {
+        local c: char = filename[k];
+        if ((c >= 'A') && (c <= 'Z')) {
+            c = cast<char>(cast<int>(c) + 32);
+        }
+        extension.appendChar(c);
+    }
+    local wanted: string = extension.toString();
+    if (strcmp(wanted, "jpg") == 0) {
+        return "image/jpeg";
+    }
+    if (strcmp(wanted, "jpeg") == 0) {
+        return "image/jpeg";
+    }
+    if (strcmp(wanted, "png") == 0) {
+        return "image/png";
+    }
+    if (strcmp(wanted, "gif") == 0) {
+        return "image/gif";
+    }
+    if (strcmp(wanted, "webp") == 0) {
+        return "image/webp";
+    }
+    if (strcmp(wanted, "svg") == 0) {
+        return "image/svg+xml";
+    }
+    if (strcmp(wanted, "bmp") == 0) {
+        return "image/bmp";
+    }
+    if (strcmp(wanted, "ico") == 0) {
+        return "image/vnd.microsoft.icon";
+    }
+    if (strcmp(wanted, "tif") == 0) {
+        return "image/tiff";
+    }
+    if (strcmp(wanted, "tiff") == 0) {
+        return "image/tiff";
+    }
+    if (strcmp(wanted, "pdf") == 0) {
+        return "application/pdf";
+    }
+    if (strcmp(wanted, "txt") == 0) {
+        return "text/plain";
+    }
+    if (strcmp(wanted, "csv") == 0) {
+        return "text/csv";
+    }
+    if (strcmp(wanted, "htm") == 0) {
+        return "text/html";
+    }
+    if (strcmp(wanted, "html") == 0) {
+        return "text/html";
+    }
+    if (strcmp(wanted, "css") == 0) {
+        return "text/css";
+    }
+    if (strcmp(wanted, "js") == 0) {
+        return "text/javascript";
+    }
+    if (strcmp(wanted, "json") == 0) {
+        return "application/json";
+    }
+    if (strcmp(wanted, "xml") == 0) {
+        return "application/xml";
+    }
+    if (strcmp(wanted, "zip") == 0) {
+        return "application/zip";
+    }
+    if (strcmp(wanted, "gz") == 0) {
+        return "application/gzip";
+    }
+    if (strcmp(wanted, "tar") == 0) {
+        return "application/x-tar";
+    }
+    if (strcmp(wanted, "mp3") == 0) {
+        return "audio/mpeg";
+    }
+    if (strcmp(wanted, "wav") == 0) {
+        return "audio/x-wav";
+    }
+    if (strcmp(wanted, "ogg") == 0) {
+        return "audio/ogg";
+    }
+    if (strcmp(wanted, "mp4") == 0) {
+        return "video/mp4";
+    }
+    if (strcmp(wanted, "mov") == 0) {
+        return "video/quicktime";
+    }
+    if (strcmp(wanted, "webm") == 0) {
+        return "video/webm";
+    }
+    if (strcmp(wanted, "doc") == 0) {
+        return "application/msword";
+    }
+    if (strcmp(wanted, "docx") == 0) {
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    }
+    if (strcmp(wanted, "xls") == 0) {
+        return "application/vnd.ms-excel";
+    }
+    if (strcmp(wanted, "xlsx") == 0) {
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    }
+    return "application/octet-stream";
+}
+
 struct HeaderPair {
     name: String,
     value: String,
@@ -296,6 +520,8 @@ struct RecordedRequest {
     payload: String,
     fields: HttpData,
     format: int,
+    # The multipart parts (data fields, then attached files).
+    parts: Array<HttpPart>,
 
     frame destroy(this: *RecordedRequest) {
         this.verb.destroy();
@@ -303,6 +529,40 @@ struct RecordedRequest {
         destroyPairs(&this.headers);
         this.payload.destroy();
         this.fields.destroy();
+        destroyParts(&this.parts);
+    }
+
+    frame isMultipart(this: *RecordedRequest) ret bool {
+        local contentType: string = this.header("Content-Type");
+        return (contentType != nullptr) && (strncmp(contentType, "multipart/", 10) == 0);
+    }
+
+    # Request::hasFile($name, $value, $filename): a multipart part named
+    # `name`, with `contents` and `filename` when they are not null.
+    frame hasFile(this: *RecordedRequest, name: string, contents: string, filename: string) ret bool {
+        if (!this.isMultipart()) {
+            return false;
+        }
+        loop (local i: int = 0; i < this.parts.len(); i = i + 1) {
+            local part: *HttpPart = this.parts.getRef(i);
+            local matches: bool = strcmp(part.name.data, name) == 0;
+            if (matches && (contents != nullptr)) {
+                local length: long = cast<long>(strlen(contents));
+                matches = (length == part.length) && (memcmp(cast<*void>(part.data), cast<*void>(contents), cast<ulong>(length)) == 0);
+            }
+            if (matches && (filename != nullptr)) {
+                matches = (part.filename.data != nullptr) && (strcmp(part.filename.data, filename) == 0);
+            }
+            if (matches) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # The body's length in bytes (a multipart body may contain NUL bytes).
+    frame bodyLength(this: *RecordedRequest) ret int {
+        return this.payload.length;
     }
 
     frame method(this: *RecordedRequest) ret string {
@@ -757,9 +1017,10 @@ struct PendingRequest {
     tries: int,
     retryDelay: int,
     retryThrows: bool,
+    files: Array<HttpPart>,
 
     frame new(factory: *Http) ret PendingRequest {
-        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true };
+        local request: PendingRequest = PendingRequest { factory: factory, base: String.new(nullptr), headers: Array<HeaderPair>.new(4), format: BODY_JSON, rawBody: String.new(nullptr), query: HttpData.new(), timeoutSeconds: 30, tries: 1, retryDelay: 0, retryThrows: true, files: Array<HttpPart>.new(1) };
         setPair(&request.headers, "User-Agent", "GuzzleHttp/7");
         return request;
     }
@@ -769,6 +1030,7 @@ struct PendingRequest {
         destroyPairs(&this.headers);
         this.rawBody.destroy();
         this.query.destroy();
+        destroyParts(&this.files);
     }
 
     frame baseUrl(this: *PendingRequest, url: string) ret *PendingRequest {
@@ -835,6 +1097,29 @@ struct PendingRequest {
 
     frame asForm(this: *PendingRequest) ret *PendingRequest {
         this.format = BODY_FORM;
+        return this;
+    }
+
+    # asMultipart(): data fields are sent as multipart/form-data parts.
+    frame asMultipart(this: *PendingRequest) ret *PendingRequest {
+        this.format = BODY_MULTIPART;
+        return this;
+    }
+
+    # attach($name, $contents, $filename, ['Content-Type' => ...]): adds a
+    # file part and switches to multipart. `filename` and `contentType`
+    # may be null; a file's type is then guessed from its extension.
+    frame attach(this: *PendingRequest, name: string, contents: string, filename: string, contentType: string) ret *PendingRequest {
+        if (contents == nullptr) {
+            throw "Invalid multipart part";
+        }
+        return this.attachBytes(name, cast<*u8>(contents), cast<long>(strlen(contents)), filename, contentType);
+    }
+
+    # attach() with binary contents of `length` bytes.
+    frame attachBytes(this: *PendingRequest, name: string, data: *u8, length: long, filename: string, contentType: string) ret *PendingRequest {
+        this.files.push(HttpPart.make(name, data, length, filename, contentType));
+        this.format = BODY_MULTIPART;
         return this;
     }
 
@@ -970,7 +1255,50 @@ struct PendingRequest {
         local body: StringBuilder = StringBuilder.new(128);
         local bodyOwner: *StringBuilder = &body;
         defer bodyOwner.destroy();
-        if (this.format == BODY_RAW) {
+        local parts: Array<HttpPart> = Array<HttpPart>.new(1);
+        local partsOwner: *Array<HttpPart> = &parts;
+        local keepParts: bool = false;
+        local keepPartsOwner: *bool = &keepParts;
+        defer {
+            if (!keepPartsOwner[0]) {
+                destroyParts(partsOwner);
+            }
+        }
+        if ((this.format == BODY_MULTIPART) && !queryData) {
+            # Data fields come first, then the attached files, as Laravel
+            # merges pendingFiles after the parsed data.
+            if (data != nullptr) {
+                loop (local i: int = 0; i < data.fields.len(); i = i + 1) {
+                    local field: *HttpField = data.fields.getRef(i);
+                    local value: string = field.value.data;
+                    if (field.kind == DATA_BOOL) {
+                        if (strcmp(value, "true") == 0) {
+                            value = "1";
+                        } else {
+                            value = "";
+                        }
+                    }
+                    parts.push(HttpPart.make(field.key.data, cast<*u8>(value), cast<long>(strlen(value)), nullptr, nullptr));
+                }
+            }
+            loop (local k: int = 0; k < this.files.len(); k = k + 1) {
+                parts.push(this.files.getRef(k).copy());
+            }
+            # Guzzle's boundary: sha1(uniqid('', true)), 40 hex digits.
+            local boundary: string = Entropy.hexToken(20);
+            defer free(cast<*void>(boundary));
+            loop (local p: int = 0; p < parts.len(); p = p + 1) {
+                parts.getRef(p).appendTo(&body, boundary);
+            }
+            body.append("--");
+            body.append(boundary);
+            body.append("--\r\n");
+            local contentType: StringBuilder = StringBuilder.new(64);
+            contentType.append("multipart/form-data; boundary=");
+            contentType.append(boundary);
+            setPair(&headers, "Content-Type", contentType.toString());
+            contentType.destroy();
+        } else if (this.format == BODY_RAW) {
             if (this.rawBody.data != nullptr) {
                 body.append(this.rawBody.data);
             }
@@ -998,7 +1326,18 @@ struct PendingRequest {
             fields.destroy();
             fields = data.clone();
         }
-        local recorded: RecordedRequest = RecordedRequest { verb: String.new(verb), target: String.new(target.data), headers: copyPairs(&headers), payload: String.new(body.toString()), fields: fields, format: this.format };
+        local payload: String = String.new("");
+        if (body.len() > 0) {
+            payload.destroy();
+            local bytes: string = cast<string>(malloc(cast<long>(body.len()) + cast<long>(1)));
+            if (bytes == nullptr) {
+                throw "Out of memory";
+            }
+            memcpy(cast<*void>(bytes), cast<*void>(body.toString()), cast<ulong>(body.len() + 1));
+            payload = String { data: bytes, length: body.len() };
+        }
+        keepParts = true;
+        local recorded: RecordedRequest = RecordedRequest { verb: String.new(verb), target: String.new(target.data), headers: copyPairs(&headers), payload: payload, fields: fields, format: this.format, parts: parts };
         local keep: bool = false;
         local recordedOwner: *RecordedRequest = &recorded;
         local keepOwner: *bool = &keep;
@@ -1011,7 +1350,7 @@ struct PendingRequest {
         loop {
             local inner: *HttpResponse = this.factory.fakeResponse(target.data);
             if (inner == nullptr) {
-                inner = this.transmit(verb, target.data, &headers, body.toString());
+                inner = this.transmit(verb, target.data, &headers, body.toString(), cast<long>(body.len()));
             }
             if ((inner.status == 0) && (attempt >= this.tries)) {
                 local error: String = String.new(inner.error);
@@ -1045,7 +1384,7 @@ struct PendingRequest {
         return ClientResponse.wrap(nullptr);
     }
 
-    frame transmit(this: *PendingRequest, verb: string, url: string, headers: *Array<HeaderPair>, body: string) ret *HttpResponse {
+    frame transmit(this: *PendingRequest, verb: string, url: string, headers: *Array<HeaderPair>, body: string, length: long) ret *HttpResponse {
         local request: RequestBuilder = RequestBuilder.new(url);
         local owner: *RequestBuilder = &request;
         defer owner.destroy();
@@ -1068,7 +1407,7 @@ struct PendingRequest {
         loop (local i: int = 0; i < headers.len(); i = i + 1) {
             request.header(headers.getRef(i).name.data, headers.getRef(i).value.data);
         }
-        request.body = body;
+        request.bytes(body, length);
         return request.send();
     }
 }

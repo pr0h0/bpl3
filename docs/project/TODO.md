@@ -289,8 +289,9 @@ describes shipped APIs.
       client wraps bpl-http-client in Laravel's PendingRequest (headers,
       token/basic auth, JSON/form/raw bodies, query data, timeouts,
       retries, RequestException) and Http::fake() with URL stubs,
-      sequences, stray-request prevention and assertions; pools,
-      middleware, multipart and redirects remain open. Other generators, custom stubs, and the
+      sequences, stray-request prevention and assertions, and multipart
+      uploads (attach/asMultipart in Guzzle's format, hasFile); pools,
+      middleware and redirects remain open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
       points, and first-party package workflows. The translator reads

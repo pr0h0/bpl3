@@ -20,8 +20,10 @@ frame main() {
 }
 ```
 
-`setMethod`, `methodCustom`, `header`, `text`, and `json` are chainable. `text` and
-`json` set the body and media type but do not change the method. `HEAD` responses
+`setMethod`, `methodCustom`, `header`, `text`, `json`, and `bytes` are chainable.
+`text` and `json` set the body and media type but do not change the method.
+`bytes(body, length)` sends exactly `length` bytes, NUL bytes included, without
+setting a media type. `HEAD` responses
 have no body whether selected through `setMethod(HttpMethod.HEAD)` or
 `methodCustom("HEAD")`; method names are case-sensitive. Request URL/body
 strings are borrowed until send returns. Headers copy their strings and use

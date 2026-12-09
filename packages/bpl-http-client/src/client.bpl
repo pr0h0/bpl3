@@ -222,6 +222,8 @@ struct RequestBuilder {
     url_str: string,
     headers: HttpHeaders,
     body: string,
+    # The body's length in bytes; negative measures `body` up to its NUL.
+    body_length: long,
     timeout_seconds: long,
     ca_file: string,
     frame new(url: string) ret RequestBuilder {
@@ -230,6 +232,7 @@ struct RequestBuilder {
         r.method = HttpMethod.GET;
         r.headers = HttpHeaders.new();
         r.body = "";
+        r.body_length = -1;
         r.custom_method = "";
         r.timeout_seconds = 5;
         r.ca_file = nullptr;
@@ -268,12 +271,24 @@ struct RequestBuilder {
     }
     frame json(this: *RequestBuilder, body: string) ret *RequestBuilder {
         this.body = body;
+        this.body_length = -1;
         this.headers.set("content-type", "application/json");
         return this;
     }
     frame text(this: *RequestBuilder, body: string) ret *RequestBuilder {
         this.body = body;
+        this.body_length = -1;
         this.headers.set("content-type", "text/plain");
+        return this;
+    }
+    # A binary body of `length` bytes (borrowed until send), which may
+    # contain NUL bytes.
+    frame bytes(this: *RequestBuilder, body: string, length: long) ret *RequestBuilder {
+        if ((body == nullptr) || (length < 0)) {
+            throw "Invalid request body";
+        }
+        this.body = body;
+        this.body_length = length;
         return this;
     }
     frame build(this: *RequestBuilder) ret *RequestBuilder {
@@ -394,7 +409,11 @@ frame executeRequest(req: *RequestBuilder) ret *HttpResponse {
     }
     local length: long = 0;
     if (req.body != nullptr) {
-        length = cast<long>(strlen(req.body));
+        if (req.body_length >= 0) {
+            length = req.body_length;
+        } else {
+            length = cast<long>(strlen(req.body));
+        }
     }
     sprintf(cast<string>(&number[0]), "%ld", length);
     sb.append("Content-Length: ");

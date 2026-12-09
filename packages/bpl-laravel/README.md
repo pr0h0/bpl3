@@ -1646,6 +1646,24 @@ after `asForm()`. `delete` sends no body without data, and
 default) complete the options. Requests send Guzzle's `User-Agent`. A
 relative URL joins the base URL.
 
+`attach(name, contents, filename, contentType)` adds a file and switches
+the request to `multipart/form-data`. `attachBytes(name, data, length,
+filename, contentType)` takes binary contents, and `asMultipart()` sends
+the data fields alone as parts. The body follows Guzzle's MultipartStream:
+
+- The boundary is 40 hex digits.
+- The data fields come first, then the files, as Laravel merges them.
+- Each part has a `Content-Disposition` with `name` and, for a file, the
+  basename of `filename`.
+- Each non-empty part has a `Content-Length`.
+- A file has a `Content-Type`: the one given, else one guessed from its
+  extension (`application/octet-stream` when unknown).
+- Booleans are sent as `1` or an empty string.
+
+```bpl
+request.attach("avatar", contents, "photo.jpg", nullptr).post("/profile", &data);
+```
+
 `ClientResponse` offers `status`, `body`, `header`, `ok`, `successful`,
 `redirect`, `failed`, `clientError`, and `serverError`. `json(key)`
 returns the decoded body, or the value at a dotted key, as a `JsonValue`
@@ -1669,9 +1687,10 @@ requests throw `Attempted request to [url] without a matching fake.`.
 While faking, `assertSent(|r: *RecordedRequest| ret bool { ... })`,
 `assertNotSent`, `assertSentCount`, `assertNothingSent`, and
 `assertSequencesAreEmpty` throw Laravel's messages. `RecordedRequest`
-exposes `method`, `url`, `body`, `header`, `hasHeader`, `isJson`,
-`isForm`, and `data(key)`. Concurrent pools, middleware, multipart
-uploads, cookies, and redirects are not implemented yet.
+exposes `method`, `url`, `body` (`bodyLength` counts its bytes), `header`,
+`hasHeader`, `isJson`, `isForm`, `isMultipart`, `hasFile(name, contents,
+filename)` (null arguments match anything), and `data(key)`. Concurrent
+pools, middleware, cookies, and redirects are not implemented yet.
 
 ## Localization
 
