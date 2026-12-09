@@ -718,6 +718,62 @@ struct Encrypter {
     frame cookiePrefix(this: *Encrypter, name: string, out: *StringBuilder) {
         cookiePrefixFor(this.key, this.keyLength, name, out);
     }
+
+    # A cookie value as EncryptCookies writes it: the prefixed value
+    # encrypted, then rawurlencoded.
+    frame encryptCookie(this: *Encrypter, name: string, value: string) ret String {
+        local plain: StringBuilder = StringBuilder.new(64);
+        local plainOwner: *StringBuilder = &plain;
+        defer plainOwner.destroy();
+        this.cookiePrefix(name, &plain);
+        plain.append(value);
+        local sealed: String = this.encryptString(plain.toString());
+        local sealedOwner: *String = &sealed;
+        defer sealedOwner.destroy();
+        local encoded: StringBuilder = StringBuilder.new(sealed.length + 16);
+        appendRawUrlEncoded(&encoded, sealed.toString());
+        local result: String = String.new(encoded.toString());
+        encoded.destroy();
+        return result;
+    }
+
+    # The plaintext of an encrypted cookie value, or None. Previous keys
+    # decrypt too, and the prefix may have been made with any of the keys.
+    frame decryptCookie(this: *Encrypter, name: string, value: string) ret Option<String> {
+        local decoded: StringBuilder = StringBuilder.new(cast<int>(strlen(value)));
+        local decodedOwner: *StringBuilder = &decoded;
+        defer decodedOwner.destroy();
+        appendPercentDecoded(&decoded, value, 0, cast<int>(strlen(value)));
+        local plain: String = String.new("");
+        try {
+            plain.destroy();
+            plain = this.decryptString(decoded.toString());
+        } catch {
+            return Option<String>.None;
+        }
+        local plainOwner: *String = &plain;
+        defer plainOwner.destroy();
+        local prefix: StringBuilder = StringBuilder.new(48);
+        local prefixOwner: *StringBuilder = &prefix;
+        defer prefixOwner.destroy();
+        local count: int = this.previous.len() + 1;
+        loop (local k: int = 0; k < count; k = k + 1) {
+            local key: *u8 = this.key;
+            if (k > 0) {
+                key = this.previous.get(k - 1);
+            }
+            cookiePrefixFor(key, this.keyLength, name, &prefix);
+            if ((plain.length >= prefix.len()) && (strncmp(plain.toString(), prefix.toString(), cast<long>(prefix.len())) == 0)) {
+                local rest: String = plain.substring(prefix.len(), plain.length - prefix.len());
+                if (!cookieOctets(rest.toString())) {
+                    rest.destroy();
+                    return Option<String>.None;
+                }
+                return Option<String>.Some(rest);
+            }
+        }
+        return Option<String>.None;
+    }
 }
 
 frame cookiePrefixFor(key: *u8, keyLength: int, name: string, out: *StringBuilder) {
@@ -876,42 +932,9 @@ struct EncryptCookies {
         next();
     }
 
-    # The plaintext of one cookie value, or None. Previous keys decrypt too,
-    # and the prefix may have been made with any of the keys.
+    # The plaintext of one cookie value, or None (Encrypter.decryptCookie).
     frame decryptCookie(this: *EncryptCookies, name: string, value: string) ret Option<String> {
-        local decoded: StringBuilder = StringBuilder.new(cast<int>(strlen(value)));
-        local decodedOwner: *StringBuilder = &decoded;
-        defer decodedOwner.destroy();
-        appendPercentDecoded(&decoded, value, 0, cast<int>(strlen(value)));
-        local plain: String = String.new("");
-        try {
-            plain.destroy();
-            plain = this.encrypter.decryptString(decoded.toString());
-        } catch {
-            return Option<String>.None;
-        }
-        local plainOwner: *String = &plain;
-        defer plainOwner.destroy();
-        local prefix: StringBuilder = StringBuilder.new(48);
-        local prefixOwner: *StringBuilder = &prefix;
-        defer prefixOwner.destroy();
-        local count: int = this.encrypter.previous.len() + 1;
-        loop (local k: int = 0; k < count; k = k + 1) {
-            local key: *u8 = this.encrypter.key;
-            if (k > 0) {
-                key = this.encrypter.previous.get(k - 1);
-            }
-            cookiePrefixFor(key, this.encrypter.keyLength, name, &prefix);
-            if ((plain.length >= prefix.len()) && (strncmp(plain.toString(), prefix.toString(), cast<long>(prefix.len())) == 0)) {
-                local rest: String = plain.substring(prefix.len(), plain.length - prefix.len());
-                if (!cookieOctets(rest.toString())) {
-                    rest.destroy();
-                    return Option<String>.None;
-                }
-                return Option<String>.Some(rest);
-            }
-        }
-        return Option<String>.None;
+        return this.encrypter.decryptCookie(name, value);
     }
 
     # Rewrites the request's Cookie header with decrypted values.

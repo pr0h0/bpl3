@@ -142,6 +142,11 @@ sends `Cache-Control: public, max-age=N` (`0` sends `no-cache`, which
 revalidates with the ETag each time). Use long max-ages only for fingerprinted
 file names.
 
+Setting `res.capture` to a `StringBuilder` makes the response append the bytes
+it would write (status line, headers and body) to that builder instead of the
+connection. In-process test clients such as `bpl-laravel/testing` use it with
+`Response.new(-1)`; the builder is borrowed.
+
 ## Cookies
 
 `Cookies` reads the `Cookie` header and writes `Set-Cookie` lines:

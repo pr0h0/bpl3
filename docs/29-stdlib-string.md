@@ -220,7 +220,9 @@ Besides `append`, `appendChar`, `appendString` and `appendInt`, a
 `appendFloat(value)` in its shortest `%g` form (`0.25`, `1e+20`, `inf`),
 `appendFixed(value, decimals)` with exactly `decimals` digits after the point
 (clamped to 0 to 17; halves round to even, as in C's `printf`), and
-`appendBool(value)` as `true` or `false`.
+`appendBool(value)` as `true` or `false`. `appendBytes(data, size)` copies
+`size` raw bytes, NUL bytes included; `toString()` then stops at the first NUL,
+so read `length` for binary content.
 
 ## Concatenation failures
 

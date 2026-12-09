@@ -35,6 +35,11 @@
     "String object: 'Convert to String'",
     "String length: 17",
     "",
+    "--- Appending Bytes ---",
+    "Text: 'abcd'",
+    "Length: 7",
+    "After NUL: 'ef'",
+    "",
     "=== All StringBuilder Tests Complete ==="
   ],
   "args": [],

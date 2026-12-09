@@ -306,7 +306,13 @@ describes shipped APIs.
       open. Other generators, custom stubs, and the
       remaining subsystems are open.
 - [ ] Framework test helpers, application localization, package extension
-      points, and first-party package workflows. The translator reads
+      points, and first-party package workflows. HTTP tests
+      (bpl-laravel/testing) send requests through the application in
+      process (JSON and form bodies, headers, tokens, encrypted cookies,
+      followed redirects) and offer TestResponse's status, redirect,
+      header, content, JSON, validation-error, cookie and download
+      assertions with Laravel's messages; actingAs, session and view
+      assertions and AssertableJson remain open. The translator reads
       Laravel-style JSON locale and group files with fallback locales,
       :placeholder replacements, `trans_choice` conditions and plural
       rules, and Blade's `__`, `trans`, `trans_choice`, `@lang` and

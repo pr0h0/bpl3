@@ -1,0 +1,1414 @@
+# Laravel's HTTP testing layer: TestClient sends requests through the
+# application in process (MakesHttpRequests), and TestResponse offers
+# Illuminate\Testing\TestResponse's assertions. A failed assertion throws
+# Laravel's (or PHPUnit's) message; the response owns that string until its
+# next failure or destroy(), so callers never free it.
+
+import [Application] from "./src/application.bpl";
+import [Request], [Response], [HttpMethod], [RouteHandler] from "bpl-express";
+import [HttpResponse] from "bpl-http-client";
+import [Json], [JsonValue] from "bpl-json";
+import [ClientResponse], [HttpData] from "./http.bpl";
+import [Encrypter] from "./encryption.bpl";
+import [Array] from "std/array.bpl";
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import strcmp, strlen, strncmp from "std/c.bpl";
+
+extern strncasecmp(left: string, right: string, length: ulong) ret int;
+extern strcasecmp(left: string, right: string) ret int;
+extern strstr(haystack: string, needle: string) ret string;
+
+export [TestClient];
+export [TestResponse];
+
+global TEST_ROOT: string = "http://localhost";
+
+struct TestPair {
+    name: String,
+    value: String,
+}
+
+frame destroyTestPairs(list: *Array<TestPair>) {
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        list.getRef(i).name.destroy();
+        list.getRef(i).value.destroy();
+    }
+    list.destroy();
+}
+
+frame setTestPair(list: *Array<TestPair>, name: string, value: string) {
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        if (strcasecmp(list.getRef(i).name.data, name) == 0) {
+            list.getRef(i).value.destroy();
+            list.getRef(i).value = String.new(value);
+            return;
+        }
+    }
+    list.push(TestPair { name: String.new(name), value: String.new(value) });
+}
+
+frame removeTestPair(list: *Array<TestPair>, name: string) {
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        if (strcasecmp(list.getRef(i).name.data, name) == 0) {
+            list.getRef(i).name.destroy();
+            list.getRef(i).value.destroy();
+            list.removeAt(i);
+            return;
+        }
+    }
+}
+
+# A Location header as a path on the test application ("" when it points
+# elsewhere).
+frame localTarget(location: string, out: *StringBuilder) {
+    local root: int = cast<int>(strlen(TEST_ROOT));
+    out.clear();
+    if (strncmp(location, TEST_ROOT, cast<ulong>(root)) == 0) {
+        out.append(cast<string>(&location[root]));
+    } else if (location[0] == '/') {
+        out.append(location);
+    }
+    if ((out.len() > 0) && (out.toString()[0] != '/')) {
+        local rest: String = String.new(out.toString());
+        out.clear();
+        out.appendChar('/');
+        out.append(rest.data);
+        rest.destroy();
+    } else if ((out.len() == 0) && (strncmp(location, TEST_ROOT, cast<ulong>(root)) == 0)) {
+        out.appendChar('/');
+    }
+}
+
+# Laravel's MakesHttpRequests: requests built in memory and dispatched
+# through the application's request hooks, router and completion
+# callbacks, the way the server would. It borrows the application.
+struct TestClient {
+    app: *Application,
+    headers: Array<TestPair>,
+    cookies: Array<TestPair>,
+    plainCookies: Array<TestPair>,
+    encrypter: *Encrypter,
+    follow: bool,
+
+    frame new(app: *Application) ret TestClient {
+        return TestClient { app: app, headers: Array<TestPair>.new(2), cookies: Array<TestPair>.new(0), plainCookies: Array<TestPair>.new(0), encrypter: nullptr, follow: false };
+    }
+
+    frame destroy(this: *TestClient) {
+        destroyTestPairs(&this.headers);
+        destroyTestPairs(&this.cookies);
+        destroyTestPairs(&this.plainCookies);
+    }
+
+    frame withHeader(this: *TestClient, name: string, value: string) ret *TestClient {
+        setTestPair(&this.headers, name, value);
+        return this;
+    }
+
+    frame withoutHeader(this: *TestClient, name: string) ret *TestClient {
+        removeTestPair(&this.headers, name);
+        return this;
+    }
+
+    # withToken($token, $type = 'Bearer'); a null `kind` means Bearer.
+    frame withToken(this: *TestClient, token: string, kind: string) ret *TestClient {
+        local value: StringBuilder = StringBuilder.new(64);
+        if (kind == nullptr) {
+            value.append("Bearer");
+        } else {
+            value.append(kind);
+        }
+        value.appendChar(' ');
+        value.append(token);
+        this.withHeader("Authorization", value.toString());
+        value.destroy();
+        return this;
+    }
+
+    # The encrypter EncryptCookies uses: withCookie then encrypts values
+    # and responses' assertCookie decrypts them, as in Laravel.
+    frame withEncrypter(this: *TestClient, encrypter: *Encrypter) ret *TestClient {
+        this.encrypter = encrypter;
+        return this;
+    }
+
+    # withCookie($name, $value): encrypted with Laravel's cookie prefix when
+    # an encrypter is set, otherwise sent as is.
+    frame withCookie(this: *TestClient, name: string, value: string) ret *TestClient {
+        setTestPair(&this.cookies, name, value);
+        return this;
+    }
+
+    frame withUnencryptedCookie(this: *TestClient, name: string, value: string) ret *TestClient {
+        setTestPair(&this.plainCookies, name, value);
+        return this;
+    }
+
+    # followingRedirects(): responses that redirect within the
+    # application are followed with GET requests.
+    frame followingRedirects(this: *TestClient) ret *TestClient {
+        this.follow = true;
+        return this;
+    }
+
+    frame get(this: *TestClient, uri: string) ret TestResponse {
+        return this.call("GET", uri, nullptr, nullptr, false);
+    }
+
+    frame getJson(this: *TestClient, uri: string) ret TestResponse {
+        return this.call("GET", uri, nullptr, nullptr, true);
+    }
+
+    frame head(this: *TestClient, uri: string) ret TestResponse {
+        return this.call("HEAD", uri, nullptr, nullptr, false);
+    }
+
+    frame options(this: *TestClient, uri: string) ret TestResponse {
+        return this.call("OPTIONS", uri, nullptr, nullptr, false);
+    }
+
+    # post($uri, $data): the data as a form body.
+    frame post(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("POST", uri, data, false);
+    }
+
+    # postJson($uri, $data): the data as JSON, accepting JSON.
+    frame postJson(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("POST", uri, data, true);
+    }
+
+    frame put(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("PUT", uri, data, false);
+    }
+
+    frame putJson(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("PUT", uri, data, true);
+    }
+
+    frame patch(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("PATCH", uri, data, false);
+    }
+
+    frame patchJson(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("PATCH", uri, data, true);
+    }
+
+    frame delete(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("DELETE", uri, data, false);
+    }
+
+    frame deleteJson(this: *TestClient, uri: string, data: *HttpData) ret TestResponse {
+        return this.sendData("DELETE", uri, data, true);
+    }
+
+    frame sendData(this: *TestClient, verb: string, uri: string, data: *HttpData, json: bool) ret TestResponse {
+        local body: StringBuilder = StringBuilder.new(64);
+        local bodyOwner: *StringBuilder = &body;
+        defer bodyOwner.destroy();
+        if (json) {
+            if (data != nullptr) {
+                data.appendJson(&body);
+            } else {
+                body.append("[]");
+            }
+            return this.call(verb, uri, body.toString(), "application/json", true);
+        }
+        if (data != nullptr) {
+            data.appendQuery(&body, true);
+        }
+        return this.call(verb, uri, body.toString(), "application/x-www-form-urlencoded", false);
+    }
+
+    # call($method, $uri, ...): one request with a raw body of
+    # `contentType` (null for none). `json` adds Accept: application/json.
+    frame call(this: *TestClient, verb: string, uri: string, body: string, contentType: string, json: bool) ret TestResponse {
+        local response: TestResponse = this.dispatch(verb, uri, body, contentType, json);
+        local hops: int = 0;
+        loop (this.follow && response.isRedirect() && (hops < 20)) {
+            local location: string = response.header("Location");
+            if (location == nullptr) {
+                break;
+            }
+            local target: StringBuilder = StringBuilder.new(64);
+            localTarget(location, &target);
+            if (target.len() == 0) {
+                target.destroy();
+                break;
+            }
+            local next: TestResponse = this.dispatch("GET", target.toString(), nullptr, nullptr, json);
+            target.destroy();
+            response.destroy();
+            response = next;
+            hops = hops + 1;
+        }
+        return response;
+    }
+
+    frame dispatch(this: *TestClient, verb: string, uri: string, body: string, contentType: string, json: bool) ret TestResponse {
+        if ((uri == nullptr) || (uri[0] == 0)) {
+            throw "A test request needs a URI";
+        }
+        local raw: StringBuilder = StringBuilder.new(256);
+        local rawOwner: *StringBuilder = &raw;
+        defer rawOwner.destroy();
+        raw.append(verb);
+        raw.appendChar(' ');
+        if (uri[0] != '/') {
+            raw.appendChar('/');
+        }
+        raw.append(uri);
+        raw.append(" HTTP/1.1\r\nHost: localhost\r\n");
+        loop (local i: int = 0; i < this.headers.len(); i = i + 1) {
+            raw.append(this.headers.getRef(i).name.data);
+            raw.append(": ");
+            raw.append(this.headers.getRef(i).value.data);
+            raw.append("\r\n");
+        }
+        if (json && (this.headerIndex("Accept") < 0)) {
+            raw.append("Accept: application/json\r\n");
+        }
+        this.appendCookies(&raw);
+        local length: long = 0;
+        if (body != nullptr) {
+            length = cast<long>(strlen(body));
+        }
+        if (contentType != nullptr) {
+            raw.append("Content-Type: ");
+            raw.append(contentType);
+            raw.append("\r\n");
+        }
+        raw.append("Content-Length: ");
+        raw.appendLong(length);
+        raw.append("\r\n\r\n");
+        if (body != nullptr) {
+            raw.append(body);
+        }
+        local captured: StringBuilder = StringBuilder.new(512);
+        local capturedOwner: *StringBuilder = &captured;
+        defer capturedOwner.destroy();
+        local req: Request = this.app.http.parseRequest(raw.toString());
+        local reqOwner: *Request = &req;
+        defer reqOwner.destroy();
+        local res: Response = Response.new(-1);
+        res.capture = &captured;
+        local resOwner: *Response = &res;
+        defer resOwner.destroy();
+        res.head_only = req.method == HttpMethod.HEAD;
+        try {
+            loop (local i: int = 0; i < this.app.http.before_requests.len(); i = i + 1) {
+                local ware: RouteHandler = this.app.http.before_requests.get(i);
+                ware(&req, &res);
+                if (res.body_sent) {
+                    break;
+                }
+            }
+            if (!res.body_sent) {
+                if ((req.method == HttpMethod.UNKNOWN) && !this.app.http.router.methodFallback) {
+                    res.status(405).text("Unsupported method");
+                } else if (!this.app.http.tryServeStatic(&req, &res)) {
+                    this.app.http.router.handle(&req, &res);
+                }
+            }
+            res.end();
+        } catch {
+            # As the server does: an exception becomes a 500 response.
+            res.handler_failed = true;
+            if (!res.headers_sent) {
+                res.status(500).text("Internal server error");
+            } else {
+                res.end();
+            }
+        }
+        this.app.http.complete(&req, &res);
+        local parsed: *HttpResponse = HttpResponse.parseBytes(captured.toString(), cast<long>(captured.length), res.head_only);
+        if (parsed.status == 0) {
+            local message: String = String.new(parsed.error);
+            parsed.destroy();
+            throw message.data;
+        }
+        return TestResponse.wrap(parsed, this.encrypter);
+    }
+
+    frame headerIndex(this: *TestClient, name: string) ret int {
+        loop (local i: int = 0; i < this.headers.len(); i = i + 1) {
+            if (strcasecmp(this.headers.getRef(i).name.data, name) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    frame appendCookies(this: *TestClient, raw: *StringBuilder) {
+        if ((this.cookies.len() == 0) && (this.plainCookies.len() == 0)) {
+            return;
+        }
+        raw.append("Cookie: ");
+        local first: bool = true;
+        loop (local i: int = 0; i < this.cookies.len(); i = i + 1) {
+            local cookie: *TestPair = this.cookies.getRef(i);
+            if (!first) {
+                raw.append("; ");
+            }
+            first = false;
+            raw.append(cookie.name.data);
+            raw.appendChar('=');
+            if (this.encrypter != nullptr) {
+                local sealed: String = this.encrypter.encryptCookie(cookie.name.data, cookie.value.data);
+                raw.append(sealed.data);
+                sealed.destroy();
+            } else {
+                raw.append(cookie.value.data);
+            }
+        }
+        loop (local i: int = 0; i < this.plainCookies.len(); i = i + 1) {
+            if (!first) {
+                raw.append("; ");
+            }
+            first = false;
+            raw.append(this.plainCookies.getRef(i).name.data);
+            raw.appendChar('=');
+            raw.append(this.plainCookies.getRef(i).value.data);
+        }
+        raw.append("\r\n");
+    }
+}
+
+# e(): htmlspecialchars with ENT_QUOTES.
+frame appendEscaped(out: *StringBuilder, text: string) {
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        local ch: char = text[i];
+        if (ch == '&') {
+            out.append("&amp;");
+        } else if (ch == '<') {
+            out.append("&lt;");
+        } else if (ch == '>') {
+            out.append("&gt;");
+        } else if (ch == '"') {
+            out.append("&quot;");
+        } else if (ch == '\'') {
+            out.append("&#039;");
+        } else {
+            out.appendChar(ch);
+        }
+    }
+}
+
+# strip_tags: the text outside <...>.
+frame appendStripped(out: *StringBuilder, text: string) {
+    local inTag: bool = false;
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        if (text[i] == '<') {
+            inTag = true;
+        } else if (text[i] == '>') {
+            inTag = false;
+        } else if (!inTag) {
+            out.appendChar(text[i]);
+        }
+    }
+}
+
+frame appendJsonString(out: *StringBuilder, text: string) {
+    local digits: string = "0123456789abcdef";
+    out.appendChar('"');
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        local ch: char = text[i];
+        if (ch == '"') {
+            out.append("\\\"");
+        } else if (ch == '\\') {
+            out.append("\\\\");
+        } else if (ch == '/') {
+            out.append("\\/");
+        } else if (ch == '\n') {
+            out.append("\\n");
+        } else if (ch == '\r') {
+            out.append("\\r");
+        } else if (ch == '\t') {
+            out.append("\\t");
+        } else if (cast<int>(cast<u8>(ch)) < 32) {
+            out.append("\\u00");
+            out.appendChar(digits[cast<int>(cast<u8>(ch)) >> 4]);
+            out.appendChar(digits[cast<int>(cast<u8>(ch)) & 15]);
+        } else {
+            out.appendChar(ch);
+        }
+    }
+    out.appendChar('"');
+}
+
+# json_encode(Arr::sortRecursive($value)): compact JSON with object keys
+# sorted, as Laravel's fragment and exact-JSON assertions compare it.
+frame appendCanonical(out: *StringBuilder, value: *JsonValue) {
+    if ((value == nullptr) || value.isNull()) {
+        out.append("null");
+    } else if (value.isBool()) {
+        if (value.asBool(false)) {
+            out.append("true");
+        } else {
+            out.append("false");
+        }
+    } else if (value.isNumber()) {
+        JsonValue.writeNumber(out, value);
+    } else if (value.isString()) {
+        appendJsonString(out, value.asString(nullptr));
+    } else if (value.isArray()) {
+        out.appendChar('[');
+        loop (local i: int = 0; i < value.len(); i = i + 1) {
+            if (i > 0) {
+                out.appendChar(',');
+            }
+            appendCanonical(out, value.at(i));
+        }
+        out.appendChar(']');
+    } else {
+        local keys: Array<string> = sortedJsonKeys(value);
+        out.appendChar('{');
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            if (i > 0) {
+                out.appendChar(',');
+            }
+            appendJsonString(out, keys.get(i));
+            out.appendChar(':');
+            appendCanonical(out, value.get(keys.get(i)));
+        }
+        out.appendChar('}');
+        keys.destroy();
+    }
+}
+
+frame sortedJsonKeys(value: *JsonValue) ret Array<string> {
+    local keys: Array<string> = Array<string>.new(value.len());
+    loop (local i: int = 0; i < value.len(); i = i + 1) {
+        local key: string = value.keyAt(i);
+        local duplicate: bool = false;
+        loop (local k: int = 0; k < keys.len(); k = k + 1) {
+            if (strcmp(keys.get(k), key) == 0) {
+                duplicate = true;
+            }
+        }
+        if (duplicate) {
+            continue;
+        }
+        local position: int = keys.len();
+        keys.push(key);
+        loop ((position > 0) && (strcmp(keys.get(position - 1), key) > 0)) {
+            keys.set(position, keys.get(position - 1));
+            position = position - 1;
+        }
+        keys.set(position, key);
+    }
+    return keys;
+}
+
+frame canonicalText(value: *JsonValue) ret String {
+    local out: StringBuilder = StringBuilder.new(64);
+    appendCanonical(&out, value);
+    local text: String = String.new(out.toString());
+    out.destroy();
+    return text;
+}
+
+# PHPUnit's ArraySubset over decoded JSON: every key of an expected object
+# exists with a matching value, list items compare by position, and
+# scalars compare loosely (a number equals its numeric string).
+frame jsonSubset(expected: *JsonValue, actual: *JsonValue) ret bool {
+    if (expected.isObject() || expected.isArray()) {
+        if ((actual == nullptr) || !(actual.isObject() || actual.isArray())) {
+            return false;
+        }
+        loop (local i: int = 0; i < expected.len(); i = i + 1) {
+            local mine: *JsonValue = expected.at(i);
+            local theirs: *JsonValue = nullptr;
+            if (expected.isObject()) {
+                if (!actual.isObject() || !actual.has(expected.keyAt(i))) {
+                    return false;
+                }
+                theirs = actual.get(expected.keyAt(i));
+            } else {
+                if (!actual.isArray() || (i >= actual.len())) {
+                    return false;
+                }
+                theirs = actual.at(i);
+            }
+            if (!jsonSubset(mine, theirs)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (actual == nullptr) {
+        return expected.isNull();
+    }
+    if (expected.equals(actual)) {
+        return true;
+    }
+    if ((expected.isNumber() && actual.isString()) || (expected.isString() && actual.isNumber())) {
+        local left: String = canonicalText(expected);
+        local right: String = canonicalText(actual);
+        local text: string = left.data;
+        if (expected.isString()) {
+            text = expected.asString(nullptr);
+        }
+        local other: string = right.data;
+        if (actual.isString()) {
+            other = actual.asString(nullptr);
+        }
+        local same: bool = strcmp(text, other) == 0;
+        left.destroy();
+        right.destroy();
+        return same;
+    }
+    return false;
+}
+
+# Illuminate\Testing\TestResponse over a captured response.
+struct TestResponse {
+    response: ClientResponse,
+    encrypter: *Encrypter,
+    failure: String,
+
+    frame wrap(inner: *HttpResponse, encrypter: *Encrypter) ret TestResponse {
+        return TestResponse { response: ClientResponse.wrap(inner), encrypter: encrypter, failure: String.new(nullptr) };
+    }
+
+    frame destroy(this: *TestResponse) {
+        this.response.destroy();
+        this.failure.destroy();
+    }
+
+    # Throws `message`, which this response keeps.
+    frame fail(this: *TestResponse, message: *StringBuilder) {
+        this.failure.destroy();
+        this.failure = String.new(message.toString());
+        message.destroy();
+        throw this.failure.data;
+    }
+
+    frame status(this: *TestResponse) ret int {
+        return this.response.status();
+    }
+
+    frame content(this: *TestResponse) ret string {
+        return this.response.body();
+    }
+
+    frame header(this: *TestResponse, name: string) ret string {
+        return this.response.header(name);
+    }
+
+    # The decoded JSON body, or the value at a dotted path (null when
+    # absent); the response owns it.
+    frame json(this: *TestResponse, path: string) ret *JsonValue {
+        return this.response.json(path);
+    }
+
+    frame isRedirect(this: *TestResponse) ret bool {
+        local code: int = this.status();
+        return (code == 201) || (code == 301) || (code == 302) || (code == 303) || (code == 307) || (code == 308);
+    }
+
+    # TestResponse::statusMessageWithDetails.
+    frame failStatus(this: *TestResponse, expected: string) {
+        local message: StringBuilder = StringBuilder.new(96);
+        message.append("Expected response status code [");
+        message.append(expected);
+        message.append("] but received ");
+        message.appendInt(this.status());
+        message.append(".");
+        local errors: *JsonValue = nullptr;
+        if (this.status() == 422) {
+            errors = this.json("errors");
+        }
+        if (errors != nullptr) {
+            message.append("\n\nThe following errors occurred during the last request:\n\n");
+            appendCanonical(&message, errors);
+        }
+        this.fail(&message);
+    }
+
+    frame assertStatus(this: *TestResponse, code: int) ret *TestResponse {
+        if (this.status() != code) {
+            local expected: StringBuilder = StringBuilder.new(8);
+            expected.appendInt(code);
+            local text: String = String.new(expected.toString());
+            expected.destroy();
+            local textOwner: *String = &text;
+            defer textOwner.destroy();
+            this.failStatus(text.data);
+        }
+        return this;
+    }
+
+    frame assertOk(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(200);
+    }
+
+    frame assertCreated(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(201);
+    }
+
+    frame assertAccepted(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(202);
+    }
+
+    # assertNoContent($status = 204): the status and an empty body.
+    frame assertNoContent(this: *TestResponse) ret *TestResponse {
+        this.assertStatus(204);
+        if ((this.content() != nullptr) && (this.content()[0] != 0)) {
+            local message: StringBuilder = StringBuilder.new(32);
+            message.append("Response content is not empty.");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame assertMovedPermanently(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(301);
+    }
+
+    frame assertFound(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(302);
+    }
+
+    frame assertNotModified(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(304);
+    }
+
+    frame assertTemporaryRedirect(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(307);
+    }
+
+    frame assertPermanentRedirect(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(308);
+    }
+
+    frame assertBadRequest(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(400);
+    }
+
+    frame assertUnauthorized(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(401);
+    }
+
+    frame assertPaymentRequired(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(402);
+    }
+
+    frame assertForbidden(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(403);
+    }
+
+    frame assertNotFound(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(404);
+    }
+
+    frame assertMethodNotAllowed(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(405);
+    }
+
+    frame assertNotAcceptable(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(406);
+    }
+
+    frame assertRequestTimeout(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(408);
+    }
+
+    frame assertConflict(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(409);
+    }
+
+    frame assertGone(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(410);
+    }
+
+    frame assertUnsupportedMediaType(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(415);
+    }
+
+    frame assertUnprocessable(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(422);
+    }
+
+    frame assertTooManyRequests(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(429);
+    }
+
+    frame assertInternalServerError(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(500);
+    }
+
+    frame assertServiceUnavailable(this: *TestResponse) ret *TestResponse {
+        return this.assertStatus(503);
+    }
+
+    frame assertSuccessful(this: *TestResponse) ret *TestResponse {
+        if ((this.status() < 200) || (this.status() >= 300)) {
+            this.failStatus(">=200, <300");
+        }
+        return this;
+    }
+
+    frame assertClientError(this: *TestResponse) ret *TestResponse {
+        if ((this.status() < 400) || (this.status() >= 500)) {
+            this.failStatus(">=400, < 500");
+        }
+        return this;
+    }
+
+    frame assertServerError(this: *TestResponse) ret *TestResponse {
+        if ((this.status() < 500) || (this.status() >= 600)) {
+            this.failStatus(">=500, < 600");
+        }
+        return this;
+    }
+
+    # assertRedirect($uri = null): a redirect status and, when `uri` is
+    # given, that Location (both resolved against http://localhost).
+    frame assertRedirect(this: *TestResponse, uri: string) ret *TestResponse {
+        if (!this.isRedirect()) {
+            this.failStatus("201, 301, 302, 303, 307, 308");
+        }
+        if (uri != nullptr) {
+            this.assertLocation(uri);
+        }
+        return this;
+    }
+
+    frame assertLocation(this: *TestResponse, uri: string) ret *TestResponse {
+        local location: string = this.header("Location");
+        if (location == nullptr) {
+            location = "";
+        }
+        local expected: StringBuilder = StringBuilder.new(64);
+        local actual: StringBuilder = StringBuilder.new(64);
+        TestResponse.absolute(uri, &expected);
+        TestResponse.absolute(location, &actual);
+        if (strcmp(expected.toString(), actual.toString()) != 0) {
+            local message: StringBuilder = StringBuilder.new(128);
+            message.append("Failed asserting that two strings are equal.\nExpected: '");
+            message.append(expected.toString());
+            message.append("'\nActual: '");
+            message.append(actual.toString());
+            message.append("'");
+            expected.destroy();
+            actual.destroy();
+            this.fail(&message);
+        }
+        expected.destroy();
+        actual.destroy();
+        return this;
+    }
+
+    frame assertRedirectContains(this: *TestResponse, text: string) ret *TestResponse {
+        if (!this.isRedirect()) {
+            this.failStatus("201, 301, 302, 303, 307, 308");
+        }
+        local location: string = this.header("Location");
+        if ((location == nullptr) || (strstr(location, text) == nullptr)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Redirect location [");
+            if (location != nullptr) {
+                message.append(location);
+            }
+            message.append("] does not contain [");
+            message.append(text);
+            message.append("].");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # url()->to(): an absolute URL on http://localhost.
+    frame absolute(uri: string, out: *StringBuilder) {
+        out.clear();
+        if ((strncasecmp(uri, "http://", 7) == 0) || (strncasecmp(uri, "https://", 8) == 0)) {
+            out.append(uri);
+        } else {
+            out.append(TEST_ROOT);
+            if (uri[0] != '/') {
+                out.appendChar('/');
+            }
+            out.append(uri);
+        }
+        # UrlGenerator::to trims a trailing slash.
+        loop ((out.len() > 0) && (out.toString()[out.len() - 1] == '/')) {
+            local trimmed: String = String.new(out.toString());
+            out.clear();
+            loop (local i: int = 0; i < (trimmed.length - 1); i = i + 1) {
+                out.appendChar(trimmed.data[i]);
+            }
+            trimmed.destroy();
+        }
+    }
+
+    frame assertHeader(this: *TestResponse, name: string, value: string) ret *TestResponse {
+        local actual: string = this.header(name);
+        if (actual == nullptr) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Header [");
+            message.append(name);
+            message.append("] not present on response.");
+            this.fail(&message);
+        }
+        if ((value != nullptr) && (strcmp(actual, value) != 0)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Header [");
+            message.append(name);
+            message.append("] was found, but value [");
+            message.append(actual);
+            message.append("] does not match [");
+            message.append(value);
+            message.append("].");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame assertHeaderMissing(this: *TestResponse, name: string) ret *TestResponse {
+        if (this.header(name) != nullptr) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Unexpected header [");
+            message.append(name);
+            message.append("] is present on response.");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame assertContent(this: *TestResponse, value: string) ret *TestResponse {
+        if (strcmp(this.content(), value) != 0) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed asserting that two strings are identical.\nExpected: '");
+            message.append(value);
+            message.append("'\nActual: '");
+            message.append(this.content());
+            message.append("'");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame failContains(this: *TestResponse, haystack: string, needle: string, negated: bool) {
+        local message: StringBuilder = StringBuilder.new(128);
+        message.append("Failed asserting that '");
+        message.append(haystack);
+        if (negated) {
+            message.append("' does not contain \"");
+        } else {
+            message.append("' contains \"");
+        }
+        message.append(needle);
+        message.append("\".");
+        this.fail(&message);
+    }
+
+    frame checkSee(this: *TestResponse, value: string, escape: bool, text: bool, negated: bool) {
+        local needle: StringBuilder = StringBuilder.new(64);
+        local needleOwner: *StringBuilder = &needle;
+        defer needleOwner.destroy();
+        if (escape) {
+            appendEscaped(&needle, value);
+        } else {
+            needle.append(value);
+        }
+        local haystack: StringBuilder = StringBuilder.new(256);
+        local haystackOwner: *StringBuilder = &haystack;
+        defer haystackOwner.destroy();
+        if (text) {
+            appendStripped(&haystack, this.content());
+        } else {
+            haystack.append(this.content());
+        }
+        local found: bool = strstr(haystack.toString(), needle.toString()) != nullptr;
+        if (found == negated) {
+            this.failContains(haystack.toString(), needle.toString(), negated);
+        }
+    }
+
+    # assertSee($value): the escaped value appears in the content.
+    frame assertSee(this: *TestResponse, value: string) ret *TestResponse {
+        this.checkSee(value, true, false, false);
+        return this;
+    }
+
+    frame assertSeeHtml(this: *TestResponse, value: string) ret *TestResponse {
+        this.checkSee(value, false, false, false);
+        return this;
+    }
+
+    frame assertDontSee(this: *TestResponse, value: string) ret *TestResponse {
+        this.checkSee(value, true, false, true);
+        return this;
+    }
+
+    frame assertDontSeeHtml(this: *TestResponse, value: string) ret *TestResponse {
+        this.checkSee(value, false, false, true);
+        return this;
+    }
+
+    # assertSeeText($value): the escaped value in the content without tags.
+    frame assertSeeText(this: *TestResponse, value: string) ret *TestResponse {
+        this.checkSee(value, true, true, false);
+        return this;
+    }
+
+    frame assertDontSeeText(this: *TestResponse, value: string) ret *TestResponse {
+        this.checkSee(value, true, true, true);
+        return this;
+    }
+
+    # assertSeeInOrder($values): each escaped value after the previous one.
+    frame assertSeeInOrder(this: *TestResponse, values: *Array<string>) ret *TestResponse {
+        local at: string = this.content();
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            local needle: StringBuilder = StringBuilder.new(64);
+            appendEscaped(&needle, values.get(i));
+            local found: string = strstr(at, needle.toString());
+            if (found == nullptr) {
+                local message: StringBuilder = StringBuilder.new(128);
+                message.append("Failed asserting that '");
+                message.append(this.content());
+                message.append("' contains \"");
+                message.append(needle.toString());
+                message.append("\" in specified order.");
+                needle.destroy();
+                this.fail(&message);
+            }
+            at = cast<string>(cast<*u8>(found) + needle.len());
+            needle.destroy();
+        }
+        return this;
+    }
+
+    frame decoded(this: *TestResponse) ret *JsonValue {
+        local value: *JsonValue = this.json(nullptr);
+        if (value == nullptr) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Invalid JSON was returned from the route.");
+            this.fail(&message);
+        }
+        return value;
+    }
+
+    frame parseExpected(json: string) ret *JsonValue {
+        local expected: *JsonValue = Json.parse(json);
+        if (expected == nullptr) {
+            throw "The expected JSON is invalid";
+        }
+        return expected;
+    }
+
+    # assertJson($data): the response JSON contains `json` (a subset).
+    frame assertJson(this: *TestResponse, json: string) ret *TestResponse {
+        local actual: *JsonValue = this.decoded();
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local ok: bool = jsonSubset(expected, actual);
+        if (!ok) {
+            local message: StringBuilder = StringBuilder.new(128);
+            message.append("Unable to find JSON: \n\n[");
+            appendCanonical(&message, expected);
+            message.append("]\n\nwithin response JSON:\n\n[");
+            appendCanonical(&message, actual);
+            message.append("].\n\n");
+            expected.destroy();
+            this.fail(&message);
+        }
+        expected.destroy();
+        return this;
+    }
+
+    # assertExactJson($data): the same JSON, ignoring object key order.
+    frame assertExactJson(this: *TestResponse, json: string) ret *TestResponse {
+        local actual: *JsonValue = this.decoded();
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local left: String = canonicalText(expected);
+        local right: String = canonicalText(actual);
+        expected.destroy();
+        local same: bool = strcmp(left.data, right.data) == 0;
+        if (!same) {
+            local message: StringBuilder = StringBuilder.new(128);
+            message.append("Failed asserting that two strings are equal.\nExpected: '");
+            message.append(left.data);
+            message.append("'\nActual: '");
+            message.append(right.data);
+            message.append("'");
+            left.destroy();
+            right.destroy();
+            this.fail(&message);
+        }
+        left.destroy();
+        right.destroy();
+        return this;
+    }
+
+    # PHPUnit's export of a value in assertSame messages.
+    frame appendExported(out: *StringBuilder, value: *JsonValue) {
+        if ((value != nullptr) && value.isString()) {
+            out.appendChar('\'');
+            out.append(value.asString(nullptr));
+            out.appendChar('\'');
+        } else {
+            appendCanonical(out, value);
+        }
+    }
+
+    # assertJsonPath($path, $expect): the value at the dotted path is
+    # identical to `json`.
+    frame assertJsonPath(this: *TestResponse, path: string, json: string) ret *TestResponse {
+        this.decoded();
+        local actual: *JsonValue = this.json(path);
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        local same: bool = (actual != nullptr) && expected.equals(actual);
+        if (!same) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed asserting that ");
+            TestResponse.appendExported(&message, actual);
+            message.append(" is identical to ");
+            TestResponse.appendExported(&message, expected);
+            message.append(".");
+            expected.destroy();
+            this.fail(&message);
+        }
+        expected.destroy();
+        return this;
+    }
+
+    frame assertJsonMissingPath(this: *TestResponse, path: string) ret *TestResponse {
+        this.decoded();
+        if (this.json(path) != nullptr) {
+            local message: StringBuilder = StringBuilder.new(48);
+            message.append("Failed asserting that true is false.");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # assertJsonCount($count, $key = null): items in the JSON (or at `key`).
+    frame assertJsonCount(this: *TestResponse, count: int, key: string) ret *TestResponse {
+        local root: *JsonValue = this.decoded();
+        local target: *JsonValue = root;
+        if (key != nullptr) {
+            target = this.json(key);
+        }
+        local actual: int = -1;
+        if ((target != nullptr) && (target.isArray() || target.isObject())) {
+            actual = target.len();
+        }
+        if (actual != count) {
+            local message: StringBuilder = StringBuilder.new(80);
+            message.append("Failed to assert that the response count matched the expected ");
+            message.appendInt(count);
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # jsonSearchStrings: `"key":value` followed by "]", "}" or ",".
+    frame fragmentFound(haystack: string, key: string, value: *JsonValue) ret bool {
+        local needle: StringBuilder = StringBuilder.new(64);
+        appendJsonString(&needle, key);
+        needle.appendChar(':');
+        appendCanonical(&needle, value);
+        local endings: string = "]},";
+        local found: bool = false;
+        loop (local i: int = 0; (i < 3) && !found; i = i + 1) {
+            needle.appendChar(endings[i]);
+            found = strstr(haystack, needle.toString()) != nullptr;
+            local trimmed: String = String.new(needle.toString());
+            needle.clear();
+            loop (local k: int = 0; k < (trimmed.length - 1); k = k + 1) {
+                needle.appendChar(trimmed.data[k]);
+            }
+            trimmed.destroy();
+        }
+        needle.destroy();
+        return found;
+    }
+
+    # assertJsonFragment($data): each key/value pair of `json` appears
+    # somewhere in the response JSON.
+    frame assertJsonFragment(this: *TestResponse, json: string) ret *TestResponse {
+        local actual: String = canonicalText(this.decoded());
+        local actualOwner: *String = &actual;
+        defer actualOwner.destroy();
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        if (!expected.isObject()) {
+            expected.destroy();
+            throw "assertJsonFragment expects a JSON object";
+        }
+        local keys: Array<string> = sortedJsonKeys(expected);
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            if (!TestResponse.fragmentFound(actual.data, keys.get(i), expected.get(keys.get(i)))) {
+                local message: StringBuilder = StringBuilder.new(128);
+                message.append("Unable to find JSON fragment: \n\n[{");
+                appendJsonString(&message, keys.get(i));
+                message.appendChar(':');
+                appendCanonical(&message, expected.get(keys.get(i)));
+                message.append("}]\n\nwithin\n\n[");
+                message.append(actual.data);
+                message.append("].");
+                keys.destroy();
+                expected.destroy();
+                this.fail(&message);
+            }
+        }
+        keys.destroy();
+        expected.destroy();
+        return this;
+    }
+
+    # assertJsonMissing($data): fails only when every pair is present.
+    frame assertJsonMissing(this: *TestResponse, json: string) ret *TestResponse {
+        local actual: String = canonicalText(this.decoded());
+        local actualOwner: *String = &actual;
+        defer actualOwner.destroy();
+        local expected: *JsonValue = TestResponse.parseExpected(json);
+        if (!expected.isObject()) {
+            expected.destroy();
+            throw "assertJsonMissing expects a JSON object";
+        }
+        local keys: Array<string> = sortedJsonKeys(expected);
+        local allFound: bool = true;
+        loop (local i: int = 0; i < keys.len(); i = i + 1) {
+            if (!TestResponse.fragmentFound(actual.data, keys.get(i), expected.get(keys.get(i)))) {
+                allFound = false;
+            }
+        }
+        keys.destroy();
+        if (allFound) {
+            local message: StringBuilder = StringBuilder.new(128);
+            message.append("Found unexpected JSON fragment: \n\n[");
+            appendCanonical(&message, expected);
+            message.append("]\n\nwithin\n\n[");
+            message.append(actual.data);
+            message.append("].");
+            expected.destroy();
+            this.fail(&message);
+        }
+        expected.destroy();
+        return this;
+    }
+
+    # assertJsonStructure($structure): names in a list must exist, an
+    # object maps names to nested structures, and "*" applies the nested
+    # structure to every item.
+    frame assertJsonStructure(this: *TestResponse, structure: string) ret *TestResponse {
+        local actual: *JsonValue = this.decoded();
+        local expected: *JsonValue = TestResponse.parseExpected(structure);
+        local missing: StringBuilder = StringBuilder.new(32);
+        local ok: bool = TestResponse.structureMatches(expected, actual, &missing);
+        expected.destroy();
+        if (!ok) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed asserting that an array has the key '");
+            message.append(missing.toString());
+            message.append("'.");
+            missing.destroy();
+            this.fail(&message);
+        }
+        missing.destroy();
+        return this;
+    }
+
+    frame structureMatches(structure: *JsonValue, actual: *JsonValue, missing: *StringBuilder) ret bool {
+        loop (local i: int = 0; i < structure.len(); i = i + 1) {
+            local name: string = nullptr;
+            local nested: *JsonValue = nullptr;
+            if (structure.isObject()) {
+                name = structure.keyAt(i);
+                nested = structure.at(i);
+            } else if (structure.at(i).isString()) {
+                name = structure.at(i).asString(nullptr);
+            } else {
+                throw "A JSON structure lists names or maps them to structures";
+            }
+            if (strcmp(name, "*") == 0) {
+                if ((actual == nullptr) || !(actual.isArray() || actual.isObject())) {
+                    missing.clear();
+                    missing.append("*");
+                    return false;
+                }
+                loop (local k: int = 0; k < actual.len(); k = k + 1) {
+                    if ((nested != nullptr) && !TestResponse.structureMatches(nested, actual.at(k), missing)) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if ((actual == nullptr) || !actual.isObject() || !actual.has(name)) {
+                missing.clear();
+                missing.append(name);
+                return false;
+            }
+            if ((nested != nullptr) && !TestResponse.structureMatches(nested, actual.get(name), missing)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    # assertJsonValidationErrorFor($key): a validation error for `key`
+    # under "errors".
+    frame assertJsonValidationErrorFor(this: *TestResponse, key: string) ret *TestResponse {
+        local errors: *JsonValue = nullptr;
+        if (this.json(nullptr) != nullptr) {
+            errors = this.json("errors");
+        }
+        if ((errors == nullptr) || !errors.isObject() || !errors.has(key)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Failed to find a validation error in the response for key: '");
+            message.append(key);
+            message.append("'");
+            if ((errors != nullptr) && errors.isObject()) {
+                message.append("\n\nResponse has the following JSON validation errors:\n\n");
+                appendCanonical(&message, errors);
+                message.append("\n");
+            } else {
+                message.append("\n\nResponse does not have JSON validation errors.");
+            }
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    frame assertJsonMissingValidationErrors(this: *TestResponse, key: string) ret *TestResponse {
+        local errors: *JsonValue = nullptr;
+        if (this.json(nullptr) != nullptr) {
+            errors = this.json("errors");
+        }
+        if ((errors != nullptr) && errors.isObject() && errors.has(key)) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Found unexpected validation error for key: '");
+            message.append(key);
+            message.append("'");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # assertInvalid($key) for JSON responses: a 422-style validation error.
+    frame assertInvalid(this: *TestResponse, key: string) ret *TestResponse {
+        return this.assertJsonValidationErrorFor(key);
+    }
+
+    frame assertValid(this: *TestResponse, key: string) ret *TestResponse {
+        return this.assertJsonMissingValidationErrors(key);
+    }
+
+    # The raw value of a Set-Cookie for `name`, or None.
+    frame rawCookie(this: *TestResponse, name: string) ret Option<String> {
+        local values: Array<string> = this.response.inner.headers.getAll("set-cookie");
+        local length: ulong = strlen(name);
+        local found: Option<String> = Option<String>.None;
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            local header: string = values.get(i);
+            if ((strncmp(header, name, length) == 0) && (header[length] == '=')) {
+                local value: StringBuilder = StringBuilder.new(64);
+                loop (local k: ulong = length + 1; (header[k] != 0) && (header[k] != ';'); k = k + 1) {
+                    value.appendChar(header[k]);
+                }
+                found = Option<String>.Some(String.new(value.toString()));
+                value.destroy();
+            }
+        }
+        values.destroy();
+        return found;
+    }
+
+    # The cookie's value, decrypted when the client has an encrypter (and
+    # `encrypted` is true); None when it is missing or does not decrypt.
+    frame cookieValue(this: *TestResponse, name: string, encrypted: bool) ret Option<String> {
+        local raw: Option<String> = this.rawCookie(name);
+        if (!raw.isSome() || !encrypted || (this.encrypter == nullptr)) {
+            return raw;
+        }
+        local sealed: String = raw.unwrap();
+        local plain: Option<String> = this.encrypter.decryptCookie(name, sealed.data);
+        sealed.destroy();
+        return plain;
+    }
+
+    frame checkCookie(this: *TestResponse, name: string, value: string, encrypted: bool) {
+        local actual: Option<String> = this.cookieValue(name, encrypted);
+        if (!actual.isSome()) {
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Cookie [");
+            message.append(name);
+            message.append("] not present on response.");
+            this.fail(&message);
+        }
+        local text: String = actual.unwrap();
+        local textOwner: *String = &text;
+        defer textOwner.destroy();
+        if ((value != nullptr) && (strcmp(text.data, value) != 0)) {
+            local message: StringBuilder = StringBuilder.new(96);
+            message.append("Cookie [");
+            message.append(name);
+            message.append("] was found, but value [");
+            message.append(text.data);
+            message.append("] does not match [");
+            message.append(value);
+            message.append("].");
+            this.fail(&message);
+        }
+    }
+
+    # assertCookie($name, $value = null): decrypted when the client has an
+    # encrypter.
+    frame assertCookie(this: *TestResponse, name: string, value: string) ret *TestResponse {
+        this.checkCookie(name, value, true);
+        return this;
+    }
+
+    frame assertPlainCookie(this: *TestResponse, name: string, value: string) ret *TestResponse {
+        this.checkCookie(name, value, false);
+        return this;
+    }
+
+    frame assertCookieMissing(this: *TestResponse, name: string) ret *TestResponse {
+        local raw: Option<String> = this.rawCookie(name);
+        if (raw.isSome()) {
+            local text: String = raw.unwrap();
+            text.destroy();
+            local message: StringBuilder = StringBuilder.new(64);
+            message.append("Cookie [");
+            message.append(name);
+            message.append("] is present on response.");
+            this.fail(&message);
+        }
+        return this;
+    }
+
+    # assertDownload($filename = null): a Content-Disposition attachment,
+    # with that file name when given.
+    frame assertDownload(this: *TestResponse, filename: string) ret *TestResponse {
+        local disposition: string = this.header("Content-Disposition");
+        if ((disposition == nullptr) || (strncasecmp(disposition, "attachment", 10) != 0)) {
+            local message: StringBuilder = StringBuilder.new(48);
+            message.append("Response does not offer a file download.");
+            this.fail(&message);
+        }
+        if (filename != nullptr) {
+            local quoted: StringBuilder = StringBuilder.new(64);
+            quoted.append("filename=\"");
+            quoted.append(filename);
+            quoted.append("\"");
+            local plain: StringBuilder = StringBuilder.new(64);
+            plain.append("filename=");
+            plain.append(filename);
+            local found: bool = (strstr(disposition, quoted.toString()) != nullptr) || (strstr(disposition, plain.toString()) != nullptr);
+            quoted.destroy();
+            plain.destroy();
+            if (!found) {
+                local message: StringBuilder = StringBuilder.new(80);
+                message.append("Expected file [");
+                message.append(filename);
+                message.append("] is not present in Content-Disposition header.");
+                this.fail(&message);
+            }
+        }
+        return this;
+    }
+}

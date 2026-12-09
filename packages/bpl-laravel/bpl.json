@@ -32,6 +32,7 @@
     "storage.bpl",
     "http.bpl",
     "throttle.bpl",
-    "url.bpl"
+    "url.bpl",
+    "testing.bpl"
   ]
 }

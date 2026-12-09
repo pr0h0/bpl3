@@ -103,6 +103,18 @@ frame main() ret int {
     str.destroy();
     printf("\n");
 
+    # appendBytes copies raw bytes, NUL bytes included.
+    printf("--- Appending Bytes ---\n");
+    local sb9: StringBuilder = StringBuilder.new(2);
+    sb9.append("ab");
+    sb9.appendBytes("cd\0ef", 5);
+    sb9.appendBytes("ignored", 0);
+    printf("Text: '%s'\n", sb9.toString());
+    printf("Length: %d\n", sb9.length);
+    printf("After NUL: '%s'\n", cast<string>(&sb9.buffer[5]));
+    sb9.destroy();
+    printf("\n");
+
     printf("=== All StringBuilder Tests Complete ===\n");
     return 0;
 }

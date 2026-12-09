@@ -1882,6 +1882,74 @@ the jar works as Guzzle's:
 `getCookieByName`, `count`, and `at` read it, and each `SetCookie` has
 `getName`, `getValue`, `getDomain`, `getPath`, and `getSecure`.
 
+## HTTP tests
+
+`bpl-laravel/testing` follows Laravel's HTTP tests. A `TestClient`
+borrows the application and sends each request through it in process,
+the way the server would: request hooks, static files, the router and its
+middleware, then the completion callbacks. An exception becomes a 500
+"Internal server error" response. Each request returns a `TestResponse`,
+whose assertions chain and throw Laravel's (or PHPUnit's) message when
+they fail. The response owns that message, so callers never free it.
+
+```bpl
+import [TestClient], [TestResponse] from "bpl-laravel/testing";
+import [HttpData] from "bpl-laravel/http";
+
+local client: TestClient = TestClient.new(&app);
+local page: TestResponse = client.get("/");
+page.assertOk().assertSee("Hello & welcome").assertHeader("Content-Type", "text/html; charset=utf-8");
+page.destroy();
+
+local data: HttpData = HttpData.new();
+data.set("name", "Ada");
+local created: TestResponse = client.withToken("secret", nullptr).postJson("/users", &data);
+created.assertCreated().assertJsonPath("name", "\"Ada\"").assertJsonCount(2, nullptr);
+created.destroy();
+data.destroy();
+client.destroy();
+```
+
+The client sends `get`, `getJson`, `head`, `options`, `post`, `put`,
+`patch` and `delete` with form bodies, their `...Json` variants (a JSON
+body and `Accept: application/json`), and `call(verb, uri, body,
+contentType, json)` for raw bodies. `withHeader`, `withoutHeader`,
+`withToken(token, kind)` (Bearer when `kind` is null),
+`withCookie`, `withUnencryptedCookie` and `followingRedirects` (GET
+requests for redirects within the application) configure later requests.
+After `withEncrypter(&encrypter)`, `withCookie` values are encrypted as
+`EncryptCookies` expects, and `assertCookie` decrypts response cookies.
+
+`TestResponse` has `status()`, `content()`, `header(name)` and
+`json(path)`, and these assertions:
+
+- Status: `assertStatus(code)`, `assertOk`, `assertCreated`,
+  `assertAccepted`, `assertNoContent` (also an empty body), the redirect,
+  4xx and 5xx names Laravel uses (`assertFound`, `assertNotFound`,
+  `assertForbidden`, `assertUnprocessable`, `assertTooManyRequests`, ...),
+  and the ranges `assertSuccessful`, `assertClientError` and
+  `assertServerError`. A failed 422 lists the validation errors.
+- Redirects: `assertRedirect(uri)` (any redirect when `uri` is null),
+  `assertLocation` and `assertRedirectContains`, comparing URLs on
+  `http://localhost`.
+- Headers and content: `assertHeader(name, value)`,
+  `assertHeaderMissing`, `assertContent`, `assertDownload(filename)`, and
+  `assertSee`, `assertDontSee`, `assertSeeText`, `assertDontSeeText` and
+  `assertSeeInOrder`, which escape the value with `e()` first, and
+  `assertSeeHtml`/`assertDontSeeHtml`, which do not.
+- JSON (expected values are JSON text): `assertJson` (a subset; list
+  items compare by position), `assertExactJson`, `assertJsonPath`,
+  `assertJsonMissingPath`, `assertJsonCount(count, key)`,
+  `assertJsonFragment`, `assertJsonMissing`, `assertJsonStructure`
+  (with `*` for every item), `assertJsonValidationErrorFor`,
+  `assertJsonMissingValidationErrors`, `assertInvalid` and `assertValid`.
+- Cookies: `assertCookie(name, value)`, `assertPlainCookie` and
+  `assertCookieMissing`.
+
+`actingAs`, session assertions (`assertSessionHas`, `withSession`), view
+assertions and `assertJson` with closures (AssertableJson) are not
+available yet.
+
 ## Localization
 
 Import `Translator`, `Replacements`, and `Lang` from

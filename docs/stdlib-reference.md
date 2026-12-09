@@ -4355,6 +4355,7 @@ frame newDefault() ret StringBuilder
 frame destroy(this: *StringBuilder)
 frame ensureCapacity(this: *StringBuilder, additional: int)
 frame append(this: *StringBuilder, str: string)
+frame appendBytes(this: *StringBuilder, data: string, size: long)
 frame appendString(this: *StringBuilder, str: String)
 frame appendChar(this: *StringBuilder, ch: char)
 frame appendInt(this: *StringBuilder, value: int)

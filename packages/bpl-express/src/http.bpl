@@ -220,6 +220,9 @@ struct Response {
     completed: bool,
     header_hooks: Array<HeaderCallback>,
     headers_finalized: bool,
+    # When set, the bytes the response writes are appended here instead of
+    # being sent to the client (in-process test clients). Borrowed.
+    capture: *StringBuilder,
     frame new(fd: int) ret Response {
         local res: Response;
         res.client_fd = fd;
@@ -241,6 +244,7 @@ struct Response {
         res.completed = false;
         res.header_hooks = Array<HeaderCallback>.new(0);
         res.headers_finalized = false;
+        res.capture = nullptr;
         return res;
     }
     frame status(this: *Response, code: int) ret *Response {
@@ -309,6 +313,10 @@ struct Response {
         return this;
     }
     frame _output(this: *Response, data: string, size: long) {
+        if (this.capture != nullptr) {
+            this.capture.appendBytes(data, size);
+            return;
+        }
         if (!this.io_failed) {
             local ok: bool = false;
             if (this.tls == nullptr) {
