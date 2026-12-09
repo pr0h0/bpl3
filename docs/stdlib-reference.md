@@ -2,7 +2,7 @@
 
 Generated from parsed library declarations with `bun run docs:stdlib`. Do not edit by hand.
 
-This index covers all 96 BPL modules under `lib/`, including memory and low-level modules.
+This index covers all 97 BPL modules under `lib/`, including memory and low-level modules.
 It lists explicit exports and declarations defined in each source file. Re-exported symbols
 are listed under exports; their definitions are in the originating modules. Inherited members
 are not repeated. An exported type's declared members include implementation helpers and fields;
@@ -65,6 +65,7 @@ platform has been validated. C/POSIX extern declarations retain their native ABI
 - [std/map.bpl](../lib/map.bpl)
 - [std/math.bpl](../lib/math.bpl)
 - [std/matrix.bpl](../lib/matrix.bpl)
+- [std/md5.bpl](../lib/md5.bpl)
 - [std/memory/allocator.bpl](../lib/memory/allocator.bpl)
 - [std/memory/arena_allocator.bpl](../lib/memory/arena_allocator.bpl)
 - [std/memory/page_allocator.bpl](../lib/memory/page_allocator.bpl)
@@ -2777,6 +2778,37 @@ frame inverse(this: *Matrix) ret Matrix
 frame rank(this: *Matrix) ret int
 frame approxEquals(this: *Matrix, other: *Matrix, tolerance: float) ret bool
 frame toString(this: *Matrix, decimals: int) ret String
+```
+
+## std/md5.bpl
+
+[Source](../lib/md5.bpl)
+
+Exports:
+
+```bpl
+export [Md5];
+```
+
+### Md5
+
+```bpl
+struct Md5
+state: u32[4]
+block: u8[64]
+blockLength: int
+totalLength: ulong
+frame new() ret Md5
+frame init(this: *Md5)
+frame update(this: *Md5, data: *u8, length: long)
+frame finish(this: *Md5, digest: *u8)
+frame compress(this: *Md5)
+frame shift(round: int) ret int
+frame constant(round: int) ret u32
+frame rotl(value: u32, bits: int) ret u32
+frame digest(data: *u8, length: long, digest: *u8)
+frame hexBytes(data: *u8, length: long) ret string
+frame hex(text: string) ret string
 ```
 
 ## std/memory/allocator.bpl

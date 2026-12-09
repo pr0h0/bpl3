@@ -709,6 +709,22 @@ git object ids.
 - `Sha1.hexBytes(data: *u8, length: long) ret string`
 - `Sha1.hex(text: string) ret string`
 
+### Md5 (`std/md5.bpl`)
+
+MD5 digests (RFC 1321), with the same interface as `Sha1` and 16-byte
+digests; `hexBytes` and `hex` return a caller-owned 32-character string, the
+value of PHP's `md5()`. MD5 is broken for collision resistance, so use it only
+for checksums and for keys that existing formats define with it, never for
+signatures or passwords.
+
+- `Md5.new() ret Md5`
+- `context.init()`
+- `context.update(data: *u8, length: long)`
+- `context.finish(digest: *u8)` — writes 16 bytes
+- `Md5.digest(data: *u8, length: long, digest: *u8)`
+- `Md5.hexBytes(data: *u8, length: long) ret string`
+- `Md5.hex(text: string) ret string`
+
 ### Sha256 (`std/sha256.bpl`)
 
 SHA-256 digests (FIPS 180-4), implemented in BPL with no external library.
