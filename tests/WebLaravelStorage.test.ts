@@ -91,7 +91,7 @@ frame main(argc: int, argv: *string) ret int {
     check("traversal deep", || { disks.disk("local").exists("a/../../b"); });
     check("corrupted", || { disks.disk("local").exists("a\tb"); });
     check("size missing", || { disks.disk("local").size("none.txt"); });
-    check("url local", || { local _u: String = disks.disk("local").url("a.txt"); });
+    show("url local", disks.disk("local").url("a.txt"));
     check("unknown disk", || { disks.disk("s3"); });
     local pub: *Disk = storage.disk("public");
     show("url", pub.url("/avatars/1.png"));
@@ -160,7 +160,7 @@ test.skipIf(skip)(
           "traversal deep: Path traversal detected: a/../../b",
           "corrupted: Corrupted path detected: a\tb",
           "size missing: Unable to retrieve the file_size for file at location: none.txt.",
-          "url local: This driver does not support retrieving URLs.",
+          "url local: /storage/a.txt",
           "unknown disk: Disk [s3] does not have a configured driver.",
           "url: https://example.com/storage/avatars/1.png",
           `fake root: ${app}/storage/framework/testing/disks/public`,

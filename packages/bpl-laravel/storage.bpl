@@ -4,12 +4,16 @@
 # disk root or using control characters throws.
 
 import [Console] from "./src/console.bpl";
+import [App], [Request], [Response] from "bpl-express";
+import [RouteGroup] from "./src/routes.bpl";
+import [UrlGenerator] from "./url.bpl";
 import [Array] from "std/array.bpl";
+import [Map] from "std/map.bpl";
 import [Env] from "std/env.bpl";
 import [FS], [FileInfo] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import free, malloc, printf, strcmp, strlen from "std/c.bpl";
+import free, malloc, printf, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern open(path: string, flags: int) ret int;
 extern close(fd: int) ret int;
@@ -69,6 +73,100 @@ frame storageFail(prefix: string, path: string, suffix: string) {
     local text: String = String.new(message.toString());
     message.destroy();
     throw text.data;
+}
+
+# Symfony's HeaderUtils::quote: a token stays bare, anything else is quoted
+# with backslash escapes.
+frame appendHeaderValue(out: *StringBuilder, value: string) {
+    local token: bool = value[0] != 0;
+    loop (local i: int = 0; value[i] != 0; i = i + 1) {
+        local c: char = value[i];
+        local plain: bool = ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) || ((c >= '0') && (c <= '9'));
+        if (!plain) {
+            local extra: string = "!#$%&'*.^_`|~-";
+            plain = false;
+            loop (local j: int = 0; extra[j] != 0; j = j + 1) {
+                if (extra[j] == c) {
+                    plain = true;
+                }
+            }
+        }
+        if (!plain) {
+            token = false;
+        }
+    }
+    if (token) {
+        out.append(value);
+        return;
+    }
+    out.appendChar('"');
+    loop (local i: int = 0; value[i] != 0; i = i + 1) {
+        if ((value[i] == '"') || (value[i] == '\\')) {
+            out.appendChar('\\');
+        }
+        out.appendChar(value[i]);
+    }
+    out.appendChar('"');
+}
+
+# FilesystemAdapter::response's Content-Disposition (Symfony's
+# makeDisposition): the ASCII fallback name without "%", plus filename*
+# with the UTF-8 name when they differ. The fallback transliterates
+# Latin-1 letters as Str::ascii does (é is e, ß is ss) and drops other
+# non-ASCII characters.
+frame contentDisposition(disposition: string, filename: string) ret String {
+    local latin: string[64] = ["A", "A", "A", "A", "A", "A", "AE", "C", "E", "E", "E", "E", "I", "I", "I", "I", "D", "N", "O", "O", "O", "O", "O", "x", "O", "U", "U", "U", "U", "Y", "TH", "ss", "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e", "i", "i", "i", "i", "d", "n", "o", "o", "o", "o", "o", "", "o", "u", "u", "u", "u", "y", "th", "y"];
+    local fallback: StringBuilder = StringBuilder.new(64);
+    local fallbackOwner: *StringBuilder = &fallback;
+    defer fallbackOwner.destroy();
+    loop (local i: int = 0; filename[i] != 0; i = i + 1) {
+        local byte: int = cast<int>(cast<u8>(filename[i]));
+        local next: int = cast<int>(cast<u8>(filename[i + 1]));
+        if ((byte == 195) && (next >= 128) && (next < 192)) {
+            fallback.append(latin[next - 128]);
+            i = i + 1;
+        } else if ((byte >= 32) && (byte < 127) && (filename[i] != '%')) {
+            fallback.appendChar(filename[i]);
+        }
+    }
+    local out: StringBuilder = StringBuilder.new(96);
+    local outOwner: *StringBuilder = &out;
+    defer outOwner.destroy();
+    out.append(disposition);
+    out.append("; filename=");
+    appendHeaderValue(&out, fallback.toString());
+    if (strcmp(fallback.toString(), filename) != 0) {
+        local encoded: StringBuilder = StringBuilder.new(96);
+        local encodedOwner: *StringBuilder = &encoded;
+        defer encodedOwner.destroy();
+        encoded.append("utf-8''");
+        local digits: string = "0123456789ABCDEF";
+        loop (local i: int = 0; filename[i] != 0; i = i + 1) {
+            local c: char = filename[i];
+            if (((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) || ((c >= '0') && (c <= '9')) || (c == '-') || (c == '.') || (c == '_') || (c == '~')) {
+                encoded.appendChar(c);
+            } else {
+                local byte: int = cast<int>(cast<u8>(c));
+                encoded.appendChar('%');
+                encoded.appendChar(digits[byte >> 4]);
+                encoded.appendChar(digits[byte & 15]);
+            }
+        }
+        out.append("; filename*=");
+        appendHeaderValue(&out, encoded.toString());
+    }
+    return String.new(out.toString());
+}
+
+# The last segment of a normalized path.
+frame baseName(path: string) ret string {
+    local start: int = 0;
+    loop (local i: int = 0; path[i] != 0; i = i + 1) {
+        if (path[i] == '/') {
+            start = i + 1;
+        }
+    }
+    return cast<string>(&path[start]);
 }
 
 # Flysystem's path normalization; the result is relative to the root.
@@ -190,6 +288,10 @@ struct Disk {
     # else private), as config/filesystems.php.
     visibility: String,
     directoryVisibility: String,
+    # The disk's `serve` option: Storage.serveFiles registers its
+    # storage.<name> route, which temporaryUrl signs. `urls` is set then.
+    serves: bool,
+    urls: *UrlGenerator,
 
     frame create(name: string, root: string, url: string) ret Disk {
         if ((root == nullptr) || (root[0] == 0)) {
@@ -207,7 +309,7 @@ struct Disk {
             rootText.appendChar(text[i]);
         }
         trimmed.destroy();
-        local disk: Disk = Disk { name: String.new(name), root: String.new(rootText.toString()), baseUrl: String.new(nullptr), visibility: String.new(""), directoryVisibility: String.new("") };
+        local disk: Disk = Disk { name: String.new(name), root: String.new(rootText.toString()), baseUrl: String.new(nullptr), visibility: String.new(""), directoryVisibility: String.new(""), serves: false, urls: nullptr };
         rootText.destroy();
         if ((url != nullptr) && (url[0] != 0)) {
             local base: StringBuilder = StringBuilder.new(64);
@@ -250,6 +352,13 @@ struct Disk {
         }
         this.visibility.destroy();
         this.visibility = String.new(visibility);
+        return this;
+    }
+
+    # The disk's `serve` option (config/filesystems.php serves the local
+    # disk): Storage.serveFiles exposes its files through signed URLs.
+    frame serving(this: *Disk, enabled: bool) ret *Disk {
+        this.serves = enabled;
         return this;
     }
 
@@ -568,20 +677,132 @@ struct Disk {
         return seconds;
     }
 
-    # The public URL: the disk's url, a slash, then the path.
+    # The public URL: the disk's url, a slash, then the path. Without a url
+    # it is "/storage/<path>" (with "/storage/public/" shortened to
+    # "/storage/"), as FilesystemAdapter::getLocalUrl.
     frame url(this: *Disk, path: string) ret String {
-        if (this.baseUrl.data == nullptr) {
-            throw "This driver does not support retrieving URLs.";
-        }
         local relative: String = normalizeStoragePath(path);
         local out: StringBuilder = StringBuilder.new(128);
-        out.append(this.baseUrl.data);
-        out.appendChar('/');
-        out.append(relative.data);
+        if (this.baseUrl.data != nullptr) {
+            out.append(this.baseUrl.data);
+            out.appendChar('/');
+            out.append(relative.data);
+        } else if (strncmp(relative.data, "public/", 7) == 0) {
+            out.append("/storage/");
+            out.append(&relative.data[7]);
+        } else {
+            out.append("/storage/");
+            out.append(relative.data);
+        }
         relative.destroy();
         local result: String = String.new(out.toString());
         out.destroy();
         return result;
+    }
+
+    # Whether temporaryUrl works: the disk serves files and serveFiles has
+    # registered its route.
+    frame providesTemporaryUrls(this: *Disk) ret bool {
+        return this.serves && (this.urls != nullptr);
+    }
+
+    # Storage::temporaryUrl($path, now()->addSeconds($seconds)) on a local
+    # disk: a temporary signed storage.<disk> route, signed relative to the
+    # root and returned absolute.
+    frame temporaryUrl(this: *Disk, path: string, seconds: long) ret String {
+        if (!this.providesTemporaryUrls()) {
+            throw "This driver does not support creating temporary URLs.";
+        }
+        local relative: String = normalizeStoragePath(path);
+        local relativeOwner: *String = &relative;
+        defer relativeOwner.destroy();
+        local route: StringBuilder = StringBuilder.new(32);
+        local routeOwner: *StringBuilder = &route;
+        defer routeOwner.destroy();
+        route.append("storage.");
+        route.append(this.name.data);
+        local parameters: Map<string, string> = Map<string, string>.new();
+        local parametersOwner: *Map<string, string> = &parameters;
+        defer parametersOwner.destroy();
+        parameters.set("path", relative.data);
+        local signed: String = this.urls.temporarySignedRoute(route.toString(), seconds, &parameters, false);
+        local signedOwner: *String = &signed;
+        defer signedOwner.destroy();
+        local out: StringBuilder = StringBuilder.new(160);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        out.append(this.urls.root.data);
+        out.append(signed.data);
+        return String.new(out.toString());
+    }
+
+    # Storage::response($path, $name): sends the file inline with its
+    # Content-Type, Content-Length and Content-Disposition. `name` (or
+    # null for the file's own name) is the client's file name.
+    frame response(this: *Disk, res: *Response, path: string, name: string) {
+        this.sendFile(res, path, name, "inline");
+    }
+
+    # Storage::download($path, $name): the file as an attachment.
+    frame download(this: *Disk, res: *Response, path: string, name: string) {
+        this.sendFile(res, path, name, "attachment");
+    }
+
+    frame sendFile(this: *Disk, res: *Response, path: string, name: string, disposition: string) {
+        local relative: String = normalizeStoragePath(path);
+        local relativeOwner: *String = &relative;
+        defer relativeOwner.destroy();
+        local bytes: Array<u8> = this.getBytes(path);
+        local bytesOwner: *Array<u8> = &bytes;
+        defer bytesOwner.destroy();
+        local filename: string = name;
+        if ((filename == nullptr) || (filename[0] == 0)) {
+            filename = baseName(relative.data);
+        }
+        local header: String = contentDisposition(disposition, filename);
+        local headerOwner: *String = &header;
+        defer headerOwner.destroy();
+        if (!res.headers.has("Content-Type")) {
+            res.setHeader("Content-Type", App.mimeType(relative.data));
+        }
+        res.setHeader("Content-Disposition", header.data);
+        res.sendBytes(cast<string>(bytes.data), cast<long>(bytes.len()));
+    }
+
+    # ServeFile: the storage.<disk> route. Private disks need a valid
+    # relative signature (else 403, or 404 when APP_ENV is production);
+    # missing files and path traversal are 404s. Responses are not cached
+    # and carry a sandboxing Content-Security-Policy.
+    frame serveFile(this: *Disk, req: *Request, res: *Response) {
+        local publicDisk: bool = strcmp(this.visibility.toString(), "public") == 0;
+        if (!publicDisk && ((this.urls == nullptr) || !this.urls.hasValidRelativeSignature(req))) {
+            local production: bool = strcmp(Env.getOr("APP_ENV", "production"), "production") == 0;
+            if (production) {
+                res.status(404).html("Not Found");
+            } else {
+                res.status(403).html("Forbidden");
+            }
+            return;
+        }
+        local path: string = req.getParam("path").unwrapOr("");
+        local relative: String = String.new(nullptr);
+        try {
+            relative = normalizeStoragePath(path);
+        } catch (error: string) {
+            free(cast<*void>(error));
+            res.status(404).html("Not Found");
+            return;
+        }
+        local relativeOwner: *String = &relative;
+        defer relativeOwner.destroy();
+        if ((relative.length == 0) || !this.fileExists(relative.data)) {
+            res.status(404).html("Not Found");
+            return;
+        }
+        # Symfony sorts the directives and adds "private".
+        res.setHeader("Cache-Control", "max-age=0, must-revalidate, no-cache, no-store, private");
+        res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+        this.response(res, relative.data, nullptr);
     }
 
     frame makeDirectory(this: *Disk, path: string) ret bool {
@@ -759,7 +980,7 @@ struct Storage {
         local owner: *StringBuilder = &root;
         defer owner.destroy();
         storage.appendBase(&root, "storage/app/private");
-        storage.addDisk("local", root.toString(), nullptr);
+        storage.addDisk("local", root.toString(), nullptr).serving(true);
         root.clear();
         storage.appendBase(&root, "storage/app/public");
         local url: StringBuilder = StringBuilder.new(64);
@@ -882,9 +1103,13 @@ struct Storage {
         local url: String = String.new(nullptr);
         local visibility: String = String.new("");
         local directoryVisibility: String = String.new("");
+        local serves: bool = false;
+        local urls: *UrlGenerator = nullptr;
         local index: int = this.find(name);
         if (index >= 0) {
             local current: *Disk = this.disks.get(index);
+            serves = current.serves;
+            urls = current.urls;
             url.destroy();
             url = String.new(current.baseUrl.data);
             visibility.assign(current.visibility.toString());
@@ -896,8 +1121,65 @@ struct Storage {
         disk.visibility = visibility;
         disk.directoryVisibility.destroy();
         disk.directoryVisibility = directoryVisibility;
+        disk.serves = serves;
+        disk.urls = urls;
         url.destroy();
         return disk;
+    }
+
+    # FilesystemServiceProvider::serveFiles: for each disk with `serve`, a
+    # GET <path of its url, or /storage>/{path} route named
+    # storage.<disk>, whose path parameter spans segments. `urls` signs and
+    # checks the temporary URLs. The routes borrow the disks, so keep the
+    # storage alive and do not replace a served disk afterwards.
+    frame serveFiles(this: *Storage, routes: *RouteGroup, urls: *UrlGenerator) {
+        loop (local i: int = 0; i < this.disks.len(); i = i + 1) {
+            local disk: *Disk = this.disks.get(i);
+            if (!disk.serves) {
+                continue;
+            }
+            disk.urls = urls;
+            local uri: StringBuilder = StringBuilder.new(64);
+            local uriOwner: *StringBuilder = &uri;
+            defer uriOwner.destroy();
+            appendUrlPath(&uri, disk.baseUrl.data);
+            uri.append("/{path}");
+            local name: StringBuilder = StringBuilder.new(32);
+            local nameOwner: *StringBuilder = &name;
+            defer nameOwner.destroy();
+            name.append("storage.");
+            name.append(disk.name.data);
+            routes.get(uri.toString(), name.toString(), disk.serveFile).where("path", ".*");
+        }
+    }
+}
+
+# The path of a disk URL without its trailing slash ("/storage" when the
+# disk has no URL).
+frame appendUrlPath(out: *StringBuilder, url: string) {
+    if (url == nullptr) {
+        out.append("/storage");
+        return;
+    }
+    local start: int = 0;
+    local scheme: int = -1;
+    loop (local i: int = 0; (url[i] != 0) && (url[i] != '/'); i = i + 1) {
+        if (url[i] == ':') {
+            scheme = i;
+        }
+    }
+    if ((scheme >= 0) && (url[scheme + 1] == '/') && (url[scheme + 2] == '/')) {
+        start = scheme + 3;
+        loop ((url[start] != 0) && (url[start] != '/')) {
+            start = start + 1;
+        }
+    }
+    local length: int = cast<int>(strlen(url));
+    loop ((length > start) && (url[length - 1] == '/')) {
+        length = length - 1;
+    }
+    loop (local i: int = start; i < length; i = i + 1) {
+        out.appendChar(url[i]);
     }
 }
 

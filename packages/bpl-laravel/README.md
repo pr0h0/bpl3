@@ -1793,8 +1793,8 @@ missing. `getBytes`, `exists`, `missing`, `fileExists`, `directoryExists`,
 `deleteDirectory` follow the facade. `files(dir, recursive)`, `allFiles`,
 `directories`, and `allDirectories` return root-relative paths sorted by
 path, and skip symbolic links. Deleting a missing file or directory counts
-as success, as Flysystem's local adapter does. A disk without a URL throws
-`This driver does not support retrieving URLs.`.
+as success, as Flysystem's local adapter does. A disk without a URL
+returns `/storage/<path>` from `url`, as `getLocalUrl` does.
 
 Visibility follows Flysystem's local adapter:
 
@@ -1825,8 +1825,52 @@ visibility options, as `Storage::fake()` does. `assertExists`, `assertExistsWith
 (`--force` replaces an existing link). It creates the relative
 `public/storage` link to `storage/app/public` and prints Laravel's
 messages. `storage:unlink` removes it. The Notes starter registers both.
-Cloud disks (S3, FTP, SFTP), streams, and temporary URLs are not
-implemented yet.
+Cloud disks (S3, FTP, SFTP) and streams are not implemented yet.
+
+### Serving files and temporary URLs
+
+`disk.response(res, path, name)` sends a file inline, and
+`disk.download(res, path, name)` sends it as an attachment, as
+`Storage::response` and `Storage::download` do. Both set Content-Type,
+Content-Length and Content-Disposition. Pass `nullptr` for `name` to use
+the file's own name. The disposition has an ASCII fallback name without `%`,
+which transliterates Latin-1 letters (é is e, ß is ss), plus a UTF-8
+`filename*` when the two differ. A missing file throws
+`Unable to read file from location: <path>.`.
+
+The `local` disk from `Storage.fromEnvironment` has Laravel 11's
+`serve` option. Other disks can opt in with `disk.serving(true)`.
+`storage.serveFiles(&group, &urls)` is FilesystemServiceProvider's
+`serveFiles`. It registers `GET /storage/{path}` (or the path of the disk's
+URL) named `storage.<disk>` for each serving disk. Its `path` parameter is
+a catch-all.
+
+```bpl
+local urls: UrlGenerator = UrlGenerator.fromEnvironment(&app.routes);
+local storage: Storage = Storage.fromEnvironment(".");
+local web: RouteGroup = app.group("");
+storage.serveFiles(&web, &urls);
+local link: String = storage.disk("local").temporaryUrl("reports/q1.pdf", 300);
+```
+
+`disk.temporaryUrl(path, seconds)` is `Storage::temporaryUrl`. It returns
+the generator's root followed by a relative temporary signed route, which
+Laravel's ServeFile accepts. Disks that are not served, or are served
+before `serveFiles` runs, throw `This driver does not support creating
+temporary URLs.`. `providesTemporaryUrls()` reports which case applies.
+
+The route:
+
+- requires a valid relative signature, unless the disk's visibility is
+  `public`;
+- answers 403 to a bad or expired signature, or 404 when `APP_ENV` is
+  `production` or unset;
+- answers 404 for missing files and path traversal;
+- serves files with `Cache-Control: max-age=0, must-revalidate, no-cache,
+no-store, private` and a sandboxing `Content-Security-Policy`.
+
+The routes borrow the disks and the generator, so keep both alive and do
+not replace a served disk afterwards.
 
 ## HTTP client
 
