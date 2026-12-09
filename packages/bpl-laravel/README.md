@@ -802,7 +802,6 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
     exception message. An unregistered job fails at once.
 - **Sync connection:** `Queue.syncConnection()` runs jobs as they are
   dispatched, and their exceptions propagate.
-- **Not yet supported:** adding jobs to a dispatched batch.
 
 ### Interacting with the queue
 
@@ -929,6 +928,28 @@ batch.destroy();
 - An empty batch finishes at once. On the sync connection jobs run as
   they are dispatched; give it a database with `useBatchDatabase(&db)`.
   A faked queue records the jobs and returns an unsaved batch.
+
+`batch.add(name, data)`, `addWith(name, data, &options)` and
+`addJob<T>(name, &job)` are `Batch::add`:
+
+- The job is added to a dispatched batch, which gains a pending job and is
+  no longer finished.
+- The job goes on the batch's queue unless its options name another.
+- The `Batch` is then reloaded.
+
+A batched job reaches its own batch, as `$this->batch()` does, with
+`queue.currentBatch(&batch)`. It returns false outside a batched job.
+
+```bpl
+frame importCsv(data: string) {
+    local batch: Batch = Batch.empty(QUEUE);
+    local owner: *Batch = &batch;
+    defer owner.destroy();
+    if (QUEUE.currentBatch(&batch)) {
+        batch.add("ImportRow", "1");   # $this->batch()->add(...)
+    }
+}
+```
 
 ### Job middleware
 

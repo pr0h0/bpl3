@@ -262,22 +262,27 @@ struct JobContext {
     deleted: bool,
     failed: bool,
     failure: String,
+    batchId: String,
 
     frame idle() ret JobContext {
-        return JobContext { active: false, uuid: String.new(nullptr), attempts: 0, released: false, releaseDelay: 0, deleted: false, failed: false, failure: String.new(nullptr) };
+        return JobContext { active: false, uuid: String.new(nullptr), attempts: 0, released: false, releaseDelay: 0, deleted: false, failed: false, failure: String.new(nullptr), batchId: String.new(nullptr) };
     }
 
-    frame begin(uuid: string, attempts: long) ret JobContext {
+    frame begin(uuid: string, attempts: long, batchId: string) ret JobContext {
         local context: JobContext = JobContext.idle();
         context.active = true;
         context.uuid.assign(uuid);
         context.attempts = attempts;
+        if (batchId != nullptr) {
+            context.batchId.assign(batchId);
+        }
         return context;
     }
 
     frame destroy(this: *JobContext) {
         this.uuid.destroy();
         this.failure.destroy();
+        this.batchId.destroy();
     }
 }
 
@@ -1051,9 +1056,9 @@ struct Queue {
 
     # Starts the running job's context, returning the one it replaces (a
     # job may dispatch sync jobs).
-    frame enterJob(this: *Queue, uuid: string, attempts: long) ret JobContext {
+    frame enterJob(this: *Queue, uuid: string, attempts: long, batchId: string) ret JobContext {
         local saved: JobContext = this.current;
-        this.current = JobContext.begin(uuid, attempts);
+        this.current = JobContext.begin(uuid, attempts, batchId);
         return saved;
     }
 
@@ -1114,6 +1119,19 @@ struct Queue {
         } else {
             this.current.failure.assign(message);
         }
+    }
+
+    # Batchable::batch(): loads the running job's batch into `out` (a Batch
+    # such as Batch.empty(&queue); destroy it after). False when no batched
+    # job is running or its batch no longer exists.
+    frame currentBatch(this: *Queue, out: *Batch) ret bool {
+        if (!this.current.active || (this.current.batchId.length == 0)) {
+            return false;
+        }
+        local id: String = this.current.batchId.clone();
+        local owner: *String = &id;
+        defer owner.destroy();
+        return this.findBatch(id.toString(), out);
     }
 
     # InteractsWithQueue: whether the running job was released, deleted or
@@ -1211,7 +1229,7 @@ struct Queue {
                 }
                 if (!batched || !this.batchCancelled(batchId)) {
                     local delay: long = 0;
-                    local saved: JobContext = this.enterJob(uuid.toString(), 1);
+                    local saved: JobContext = this.enterJob(uuid.toString(), 1, batchId);
                     local outcome: int = OUTCOME_RAN;
                     try {
                         outcome = this.runThrough(name, data, 0, &delay);
@@ -1525,6 +1543,57 @@ struct Batch {
         this.queue.cancelBatch(this.id.toString());
         this.cancelledAt = this.queue.clock();
         this.finishedAt = this.cancelledAt;
+    }
+
+    # Batch::add(): adds the job `name` with `data` to the batch, which
+    # gains a pending job (and is no longer finished), queues it on the
+    # batch's queue, and reloads the batch. A batched job adds jobs to its
+    # own batch through Queue.currentBatch.
+    frame add(this: *Batch, name: string, data: string) {
+        local options: JobOptions = JobOptions.defaults();
+        this.addWith(name, data, &options);
+    }
+
+    # Batch::add() for one job with its own queue, delay, tries and backoff.
+    frame addWith(this: *Batch, name: string, data: string, options: *JobOptions) {
+        if (!validName(name) || (data == nullptr) || (options.delay < 0) || (options.tries < 0) || (options.backoff < 0)) {
+            throw "Invalid job";
+        }
+        if (this.queue.faked) {
+            this.queue.record(name, data, options, nullptr);
+            this.totalJobs = this.totalJobs + 1;
+            this.pendingJobs = this.pendingJobs + 1;
+            this.finishedAt = 0;
+            return;
+        }
+        local settings: *BatchOptions = this.queue.batchOptions(this.id.toString());
+        if (settings == nullptr) {
+            throw "The batch no longer exists";
+        }
+        local job: JobOptions = *options;
+        local queueName: String = String.new(settings.queue);
+        local queueOwner: *String = &queueName;
+        defer queueOwner.destroy();
+        JSON.free<BatchOptions>(settings);
+        if ((job.queue == nullptr) && (queueName.length > 0)) {
+            job.queue = queueName.toString();
+        }
+        local row: Statement = this.queue.batchDatabase().prepare("UPDATE job_batches SET total_jobs = total_jobs + 1, pending_jobs = pending_jobs + 1, finished_at = NULL WHERE id = ?");
+        row.bindText(1, this.id.toString());
+        row.step();
+        row.close();
+        this.queue.pushJob(name, data, &job, nullptr, this.id.toString(), nullptr).destroy();
+        this.fresh();
+    }
+
+    # Batch::add() for a T job serialized as JSON.
+    frame addJob<T>(this: *Batch, name: string, job: *T) {
+        local json: String = JSON.stringify<T>(job);
+        local owner: *String = &json;
+        defer owner.destroy();
+        local compact: string = JSON.minify(json.toString());
+        defer free(cast<*void>(compact));
+        this.add(name, compact);
     }
 
     # Reloads the counts from job_batches.
@@ -1897,7 +1966,7 @@ struct Worker {
             unknown.append("] is not registered.");
             failure = unknown.toString();
         } else {
-            local saved: JobContext = this.queue.enterJob(job.uuid, attempts);
+            local saved: JobContext = this.queue.enterJob(job.uuid, attempts, job.batchId);
             try {
                 outcome = this.queue.runThrough(job.job, job.data, 0, &delay);
             } catch (message: string) {

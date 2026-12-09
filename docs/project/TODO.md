@@ -255,8 +255,8 @@ describes shipped APIs.
       assertions are implemented, as are job batches (`Bus::batch` over
       `job_batches` with named then/catch/finally callbacks,
       `queue:retry-batch`, `queue:prune-batches` and
-      `make:queue-batches-table`) and chain catch callbacks; adding jobs
-      to a running batch remains open. Job middleware (WithoutOverlapping,
+      `make:queue-batches-table`, `Batch::add` and a job's own batch)
+      and chain catch callbacks. Job middleware (WithoutOverlapping,
       RateLimited, ThrottlesExceptions), InteractsWithQueue (`attempts`,
       `release`, `delete`, `fail`) and job `failed()` handlers are
       implemented. The
