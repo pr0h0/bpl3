@@ -409,6 +409,27 @@ guard.attempt(req, &credentials, true);
 - The recaller's third segment (the password hash in Laravel, read only by
   `AuthenticateSession`) is left empty.
 
+### Authentication events
+
+Give the guard an event dispatcher with `guard.setDispatcher(&events)`.
+It dispatches Laravel's `Illuminate\Auth\Events` as typed events
+exported by `bpl-laravel/auth`. Each event carries the guard's name, and
+the user or credentials it carries are borrowed for the dispatch:
+
+| Event                      | When                                                     |
+| -------------------------- | -------------------------------------------------------- |
+| `Attempting<TCredentials>` | `attempt` starts (credentials, remember)                 |
+| `Validated<TUser>`         | the credentials matched a user                           |
+| `Failed<TCredentials>`     | the credentials did not match                            |
+| `Login<TUser>`             | `login`, or a user restored from the remember cookie     |
+| `Authenticated<TUser>`     | a user is first resolved in a request (once per request) |
+| `Logout<TUser>`            | `logout`; `user` is `nullptr` when nobody was logged in  |
+
+```bpl
+events.listen<Login<User>>(recordLastLogin);
+guard.setDispatcher(&events);
+```
+
 ## Gates and model policies
 
 Import `Authorization`, `Gate<Actor, Resource>`, and

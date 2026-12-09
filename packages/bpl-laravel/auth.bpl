@@ -6,11 +6,54 @@ import localRedirectPath, prefersJson from "./src/responses.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
+import [Events] from "./events.bpl";
 import free, malloc, memcpy, strlen from "std/c.bpl";
 
 export [UserProvider];
 export [SessionGuard];
+export [Attempting];
+export [Validated];
+export [Failed];
+export [Login];
+export [Authenticated];
+export [Logout];
 export redirectIntended;
+
+# Laravel's authentication events (Illuminate\Auth\Events), dispatched by
+# a guard given an event dispatcher with setDispatcher. `guard` is the
+# guard's name; users and credentials are borrowed for the dispatch.
+struct Attempting<TCredentials> {
+    guard: string,
+    credentials: *TCredentials,
+    remember: bool,
+}
+
+struct Validated<TUser> {
+    guard: string,
+    user: *TUser,
+}
+
+struct Failed<TCredentials> {
+    guard: string,
+    credentials: *TCredentials,
+}
+
+struct Login<TUser> {
+    guard: string,
+    user: *TUser,
+    remember: bool,
+}
+
+struct Authenticated<TUser> {
+    guard: string,
+    user: *TUser,
+}
+
+# `user` is nullptr when nobody was logged in.
+struct Logout<TUser> {
+    guard: string,
+    user: *TUser,
+}
 
 # sha1('Illuminate\Auth\SessionGuard'), the suffix of Laravel's
 # remember-me cookie name: remember_{guard}_{sha1(SessionGuard::class)}.
@@ -85,6 +128,9 @@ struct SessionGuard<TUser, TCredentials> {
     recaller: String,
     viaRememberKey: String,
     rememberOptions: CookieOptions,
+    name: String,
+    authenticatedKey: String,
+    events: *Events,
 
     frame new(name: string, loginPath: string, provider: UserProvider<TUser, TCredentials>) ret SessionGuard<TUser, TCredentials> {
         if ((name == nullptr) || (name[0] == 0) || !localRedirectPath(loginPath)) {
@@ -109,13 +155,48 @@ struct SessionGuard<TUser, TCredentials> {
         local options: CookieOptions = CookieOptions.defaults();
         # Laravel's $rememberDuration: 576000 minutes (400 days).
         options.max_age = cast<long>(576000) * cast<long>(60);
-        return SessionGuard<TUser, TCredentials> { key: String.new(key.toString()), login_path: loginPath, provider: provider, recaller: String.new(recaller.toString()), viaRememberKey: String.new(via.toString()), rememberOptions: options };
+        local authenticated: StringBuilder = StringBuilder.new(32);
+        local authenticatedOwner: *StringBuilder = &authenticated;
+        defer authenticatedOwner.destroy();
+        authenticated.append("auth.authenticated.");
+        authenticated.append(name);
+        return SessionGuard<TUser, TCredentials> { key: String.new(key.toString()), login_path: loginPath, provider: provider, recaller: String.new(recaller.toString()), viaRememberKey: String.new(via.toString()), rememberOptions: options, name: String.new(name), authenticatedKey: String.new(authenticated.toString()), events: nullptr };
     }
 
     frame destroy(this: *SessionGuard<TUser, TCredentials>) {
         this.key.destroy();
         this.recaller.destroy();
         this.viaRememberKey.destroy();
+        this.name.destroy();
+        this.authenticatedKey.destroy();
+    }
+
+    # setDispatcher(): the guard dispatches Attempting, Validated, Failed,
+    # Login, Authenticated and Logout on `events` (borrowed; it must
+    # outlive the guard).
+    frame setDispatcher(this: *SessionGuard<TUser, TCredentials>, events: *Events) {
+        this.events = events;
+    }
+
+    frame getName(this: *SessionGuard<TUser, TCredentials>) ret string {
+        return this.name.toString();
+    }
+
+    # Authenticated fires once per request, when the user is first set.
+    frame fireAuthenticated(this: *SessionGuard<TUser, TCredentials>, req: *Request, user: *TUser) {
+        if ((this.events == nullptr) || req.state.get(this.authenticatedKey.toString()).isSome()) {
+            return;
+        }
+        req.setState(this.authenticatedKey.toString(), "1");
+        local event: Authenticated<TUser> = Authenticated<TUser> { guard: this.name.toString(), user: user };
+        this.events.dispatch<Authenticated<TUser>>(&event);
+    }
+
+    frame fireLogin(this: *SessionGuard<TUser, TCredentials>, user: *TUser, remember: bool) {
+        if (this.events != nullptr) {
+            local event: Login<TUser> = Login<TUser> { guard: this.name.toString(), user: user, remember: remember };
+            this.events.dispatch<Login<TUser>>(&event);
+        }
     }
 
     # The remember-me cookie's name: remember_{guard}_{sha1}.
@@ -157,7 +238,18 @@ struct SessionGuard<TUser, TCredentials> {
         local identifier: String = stored.unwrap();
         local owner: *String = &identifier;
         defer owner.destroy();
-        return this.provider.retrieve(identifier.data);
+        local found: Option<TUser> = this.provider.retrieve(identifier.data);
+        if (found.isSome() && (this.events != nullptr)) {
+            local user: TUser = found.unwrap();
+            try {
+                this.fireAuthenticated(req, &user);
+            } catch (message: string) {
+                this.provider.release(&user);
+                throw message;
+            }
+            return Option<TUser>.Some(user);
+        }
+        return found;
     }
 
     # Auth::id(): the authenticated user's identifier from the session,
@@ -218,11 +310,13 @@ struct SessionGuard<TUser, TCredentials> {
         local user: TUser = found.unwrap();
         try {
             this.updateSession(req, &user);
+            req.setState(this.viaRememberKey.toString(), "1");
+            this.fireLogin(&user, true);
+            this.fireAuthenticated(req, &user);
         } catch (message: string) {
             this.provider.release(&user);
             throw message;
         }
-        req.setState(this.viaRememberKey.toString(), "1");
         return Option<TUser>.Some(user);
     }
 
@@ -264,6 +358,8 @@ struct SessionGuard<TUser, TCredentials> {
             value.appendChar('|');
             Cookies.set(session(req).response, this.recaller.toString(), value.toString(), &this.rememberOptions);
         }
+        this.fireLogin(user, remember);
+        this.fireAuthenticated(req, user);
     }
 
     # Stores a new random 60-character remember token for `user`.
@@ -274,9 +370,18 @@ struct SessionGuard<TUser, TCredentials> {
     }
 
     # Auth::attempt($credentials, $remember).
+    # Dispatches Attempting, then Validated and Login on success or Failed.
     frame attempt(this: *SessionGuard<TUser, TCredentials>, req: *Request, credentials: *TCredentials, remember: bool) ret bool {
+        if (this.events != nullptr) {
+            local attempting: Attempting<TCredentials> = Attempting<TCredentials> { guard: this.name.toString(), credentials: credentials, remember: remember };
+            this.events.dispatch<Attempting<TCredentials>>(&attempting);
+        }
         local found: Option<TUser> = this.provider.authenticate(credentials);
         if (!found.isSome()) {
+            if (this.events != nullptr) {
+                local failed: Failed<TCredentials> = Failed<TCredentials> { guard: this.name.toString(), credentials: credentials };
+                this.events.dispatch<Failed<TCredentials>>(&failed);
+            }
             return false;
         }
         local user: TUser = found.unwrap();
@@ -285,6 +390,10 @@ struct SessionGuard<TUser, TCredentials> {
         # pointer, since login may give the user a new remember token.
         local userOwner: *TUser = &user;
         defer release(userOwner);
+        if (this.events != nullptr) {
+            local validated: Validated<TUser> = Validated<TUser> { guard: this.name.toString(), user: &user };
+            this.events.dispatch<Validated<TUser>>(&validated);
+        }
         this.login(req, &user, remember);
         return true;
     }
@@ -293,27 +402,52 @@ struct SessionGuard<TUser, TCredentials> {
     # logout. As in Laravel, the remember-me cookie is expired and a user
     # with a remember token gets a new one, so other remembered devices
     # are signed out too.
+    # Dispatches Logout with the user (nullptr when nobody was logged in).
     frame logout(this: *SessionGuard<TUser, TCredentials>, req: *Request) {
-        if (this.provider.remembers) {
-            local found: Option<TUser> = this.user(req);
-            if (found.isSome()) {
-                local user: TUser = found.unwrap();
-                local release: Func<void>(*TUser) = this.provider.release;
-                local userOwner: *TUser = &user;
-                defer release(userOwner);
-                local token: string = this.provider.rememberToken(&user);
-                if ((token != nullptr) && (token[0] != 0)) {
-                    this.cycleRememberToken(&user);
+        if (!this.provider.remembers && (this.events == nullptr)) {
+            session(req).forget(this.key.data);
+            return;
+        }
+        local found: Option<TUser> = this.user(req);
+        local hasUser: bool = found.isSome();
+        local user: TUser;
+        if (hasUser) {
+            user = found.unwrap();
+        }
+        local release: Func<void>(*TUser) = this.provider.release;
+        try {
+            session(req).forget(this.key.data);
+            if (this.provider.remembers) {
+                local cookie: Option<String> = Cookies.get(req, this.recaller.toString());
+                if (cookie.isSome()) {
+                    local value: String = cookie.unwrap();
+                    value.destroy();
+                    Cookies.clear(session(req).response, this.recaller.toString(), &this.rememberOptions);
+                }
+                if (hasUser) {
+                    local token: string = this.provider.rememberToken(&user);
+                    if ((token != nullptr) && (token[0] != 0)) {
+                        this.cycleRememberToken(&user);
+                    }
                 }
             }
-            local cookie: Option<String> = Cookies.get(req, this.recaller.toString());
-            if (cookie.isSome()) {
-                local value: String = cookie.unwrap();
-                value.destroy();
-                Cookies.clear(session(req).response, this.recaller.toString(), &this.rememberOptions);
+            if (this.events != nullptr) {
+                local subject: *TUser = nullptr;
+                if (hasUser) {
+                    subject = &user;
+                }
+                local event: Logout<TUser> = Logout<TUser> { guard: this.name.toString(), user: subject };
+                this.events.dispatch<Logout<TUser>>(&event);
             }
+        } catch (message: string) {
+            if (hasUser) {
+                release(&user);
+            }
+            throw message;
         }
-        session(req).forget(this.key.data);
+        if (hasUser) {
+            release(&user);
+        }
     }
 
     frame requireAuth(this: *SessionGuard<TUser, TCredentials>, req: *Request, res: *Response, next: MiddlewareNext) {

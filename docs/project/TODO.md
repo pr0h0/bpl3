@@ -202,7 +202,9 @@ describes shipped APIs.
       abilities, and before and after hooks. Bound model policies support
       route checks and custom denial statuses. Remember-me cookies
       (`remember_web_*` recallers, viaRemember, token cycling on logout)
-      are implemented; authentication events, automatic policy discovery, and
+      and the authentication events (Attempting, Validated, Failed,
+      Login, Authenticated, Logout) are implemented; automatic policy
+      discovery and
       account-management workflows remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
