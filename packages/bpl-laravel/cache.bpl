@@ -29,6 +29,7 @@ export [Cache];
 export [CacheLock];
 export [CacheCommands];
 export [RateLimiter];
+export [Limit];
 
 # FileStore's expiration for items kept forever.
 global FILE_FOREVER: long = 9999999999;
@@ -885,6 +886,56 @@ struct CacheLock {
         defer owner.close();
         row.bindText(1, this.name.toString());
         row.step();
+    }
+}
+
+# Illuminate\Cache\RateLimiting\Limit: `maxAttempts` hits per
+# `decaySeconds`, counted per `key`. Limit.none() is Unlimited.
+struct Limit {
+    key: String,
+    maxAttempts: long,
+    decaySeconds: long,
+    unlimited: bool,
+
+    frame perSecond(maxAttempts: long) ret Limit {
+        return Limit.make(maxAttempts, 1);
+    }
+
+    frame perMinute(maxAttempts: long) ret Limit {
+        return Limit.make(maxAttempts, 60);
+    }
+
+    frame perMinutes(decayMinutes: long, maxAttempts: long) ret Limit {
+        return Limit.make(maxAttempts, 60 * decayMinutes);
+    }
+
+    frame perHour(maxAttempts: long) ret Limit {
+        return Limit.make(maxAttempts, 3600);
+    }
+
+    frame perDay(maxAttempts: long) ret Limit {
+        return Limit.make(maxAttempts, 86400);
+    }
+
+    frame none() ret Limit {
+        local limit: Limit = Limit.make(0, 60);
+        limit.unlimited = true;
+        return limit;
+    }
+
+    frame make(maxAttempts: long, decaySeconds: long) ret Limit {
+        return Limit { key: String.new(""), maxAttempts: maxAttempts, decaySeconds: decaySeconds, unlimited: false };
+    }
+
+    # Counts hits per `key`, such as a user id or an IP address.
+    frame by(this: *Limit, key: string) ret Limit {
+        this.key.destroy();
+        this.key = String.new(key);
+        return *this;
+    }
+
+    frame destroy(this: *Limit) {
+        this.key.destroy();
     }
 }
 

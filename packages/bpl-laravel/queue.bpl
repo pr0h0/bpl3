@@ -5,7 +5,8 @@
 # Laravel's uuid, displayName, job, maxTries, backoff and data members,
 # plus the jobs chained after this one and the job's unique lock key.
 
-import [Cache], [CacheLock] from "./cache.bpl";
+import [Cache], [CacheLock], [RateLimiter], [Limit] from "./cache.bpl";
+import [Md5] from "std/md5.bpl";
 
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Console] from "./src/console.bpl";
@@ -29,6 +30,7 @@ export [PendingChain];
 export [PushedJob];
 export [Batch];
 export [PendingBatch];
+export [JobMiddleware];
 
 # A job waiting in a chain (Bus::chain): the jobs after the current one
 # travel in its payload and are dispatched one at a time as each succeeds.
@@ -79,6 +81,130 @@ struct BatchOptions {
     thenCallbacks: string,
     catchCallbacks: string,
     finallyCallbacks: string,
+}
+
+# Job middleware kinds.
+global MIDDLEWARE_WITHOUT_OVERLAPPING: int = 0;
+global MIDDLEWARE_RATE_LIMITED: int = 1;
+global MIDDLEWARE_THROTTLES_EXCEPTIONS: int = 2;
+
+# What running a job through its middleware did.
+global OUTCOME_RAN: int = 0;
+global OUTCOME_RELEASED: int = 1;
+global OUTCOME_DELETED: int = 2;
+global OUTCOME_RELEASED_AFTER_EXCEPTION: int = 3;
+
+frame dataAsKey(data: string) ret String {
+    return String.new(data);
+}
+
+# Laravel's job middleware, registered for a job name with
+# Queue.middleware(name, ...): WithoutOverlapping, RateLimited and
+# ThrottlesExceptions.
+struct JobMiddleware {
+    kind: int,
+    key: String,
+    keyFromData: bool,
+    sharedKey: bool,
+    releaseSeconds: long,
+    expireSeconds: long,
+    limiterName: String,
+    maxAttempts: long,
+    decaySeconds: long,
+    backoffSeconds: long,
+
+    frame make(kind: int) ret JobMiddleware {
+        return JobMiddleware { kind: kind, key: String.new(""), keyFromData: false, sharedKey: false, releaseSeconds: 0, expireSeconds: 0, limiterName: String.new(""), maxAttempts: 0, decaySeconds: 0, backoffSeconds: 0 };
+    }
+
+    # WithoutOverlapping($key): holds the cache lock
+    # laravel-queue-overlap:<job>:<key> while the job runs; an overlapping
+    # job is released again at once (see releaseAfter and dontRelease).
+    frame withoutOverlapping(key: string) ret JobMiddleware {
+        local middleware: JobMiddleware = JobMiddleware.make(MIDDLEWARE_WITHOUT_OVERLAPPING);
+        middleware.key.destroy();
+        middleware.key = String.new(key);
+        return middleware;
+    }
+
+    # RateLimited($limiter): the job runs within the limit that the queue's
+    # rateLimiter(name, ...) returns for its data, or is released until the
+    # window ends.
+    frame rateLimited(limiter: string) ret JobMiddleware {
+        local middleware: JobMiddleware = JobMiddleware.make(MIDDLEWARE_RATE_LIMITED);
+        middleware.limiterName.destroy();
+        middleware.limiterName = String.new(limiter);
+        return middleware;
+    }
+
+    # ThrottlesExceptions($maxAttempts, $decaySeconds): after maxAttempts
+    # exceptions within decaySeconds the job is released until the window
+    # ends; each exception releases the job after the backoff instead of
+    # failing it.
+    frame throttlesExceptions(maxAttempts: long, decaySeconds: long) ret JobMiddleware {
+        local middleware: JobMiddleware = JobMiddleware.make(MIDDLEWARE_THROTTLES_EXCEPTIONS);
+        middleware.maxAttempts = maxAttempts;
+        middleware.decaySeconds = decaySeconds;
+        return middleware;
+    }
+
+    # Seconds before an overlapping job is retried.
+    frame releaseAfter(this: *JobMiddleware, seconds: long) ret JobMiddleware {
+        this.releaseSeconds = seconds;
+        return *this;
+    }
+
+    # Deletes the overlapping or rate-limited job instead of releasing it.
+    frame dontRelease(this: *JobMiddleware) ret JobMiddleware {
+        this.releaseSeconds = -1;
+        return *this;
+    }
+
+    # The overlap lock's lifetime (0: until released).
+    frame expireAfter(this: *JobMiddleware, seconds: long) ret JobMiddleware {
+        this.expireSeconds = seconds;
+        return *this;
+    }
+
+    # Shares the overlap lock with other jobs using the same key.
+    frame shared(this: *JobMiddleware) ret JobMiddleware {
+        this.sharedKey = true;
+        return *this;
+    }
+
+    # Uses the job's data string as the key (overlap) or throttle key.
+    frame byData(this: *JobMiddleware) ret JobMiddleware {
+        this.keyFromData = true;
+        return *this;
+    }
+
+    # ThrottlesExceptions: the key shared by the jobs it throttles.
+    frame by(this: *JobMiddleware, key: string) ret JobMiddleware {
+        this.key.destroy();
+        this.key = String.new(key);
+        return *this;
+    }
+
+    # ThrottlesExceptions: minutes before a job that threw is retried.
+    frame backoff(this: *JobMiddleware, minutes: long) ret JobMiddleware {
+        this.backoffSeconds = minutes * 60;
+        return *this;
+    }
+
+    frame destroy(this: *JobMiddleware) {
+        this.key.destroy();
+        this.limiterName.destroy();
+    }
+}
+
+struct MiddlewareEntry {
+    job: String,
+    middleware: JobMiddleware,
+}
+
+struct JobLimiter {
+    name: String,
+    resolve: Lambda<Limit>(string),
 }
 
 struct BatchCallback {
@@ -192,6 +318,8 @@ struct Queue {
     pushed: Array<PushedJob>,
     batchDb: *SQLite,
     batchCallbacks: Array<BatchCallback>,
+    middlewares: Array<MiddlewareEntry>,
+    jobLimiters: Array<JobLimiter>,
 
     # Creates Laravel's jobs and failed_jobs tables when missing, as the
     # create_jobs_table migration does.
@@ -210,13 +338,13 @@ struct Queue {
         if (db == nullptr) {
             throw "Invalid queue connection";
         }
-        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1) };
+        return Queue { db: db, sync: false, connection: String.new("database"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: db, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1) };
     }
 
     # The sync connection: dispatching runs the job at once and its
     # exception propagates to the dispatcher.
     frame syncConnection() ret Queue {
-        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1) };
+        return Queue { db: nullptr, sync: true, connection: String.new("sync"), retryAfter: 90, handlers: Array<JobHandler>.new(4), clock: systemClock, cache: nullptr, faked: false, pushed: Array<PushedJob>.new(1), batchDb: nullptr, batchCallbacks: Array<BatchCallback>.new(1), middlewares: Array<MiddlewareEntry>.new(1), jobLimiters: Array<JobLimiter>.new(1) };
     }
 
     frame destroy(this: *Queue) {
@@ -233,6 +361,156 @@ struct Queue {
             this.batchCallbacks.getRef(i).name.destroy();
         }
         this.batchCallbacks.destroy();
+        loop (local i: int = 0; i < this.middlewares.len(); i = i + 1) {
+            local entry: *MiddlewareEntry = this.middlewares.getRef(i);
+            entry.job.destroy();
+            entry.middleware.destroy();
+        }
+        this.middlewares.destroy();
+        loop (local i: int = 0; i < this.jobLimiters.len(); i = i + 1) {
+            this.jobLimiters.getRef(i).name.destroy();
+        }
+        this.jobLimiters.destroy();
+    }
+
+    # Adds middleware to the job `name` (the job class's middleware()),
+    # outermost first. The queue takes the middleware.
+    frame middleware(this: *Queue, name: string, middleware: JobMiddleware) {
+        if (!validName(name)) {
+            local owned: JobMiddleware = middleware;
+            owned.destroy();
+            throw "Invalid job name";
+        }
+        this.middlewares.push(MiddlewareEntry { job: String.new(name), middleware: middleware });
+    }
+
+    # RateLimiter::for(name, ...) for RateLimited job middleware: the
+    # callback returns the Limit for a job's data.
+    frame rateLimiter(this: *Queue, name: string, resolve: Lambda<Limit>(string)) {
+        if (!validName(name)) {
+            throw "Invalid rate limiter name";
+        }
+        this.jobLimiters.push(JobLimiter { name: String.new(name), resolve: resolve });
+    }
+
+    frame findJobLimiter(this: *Queue, name: string) ret int {
+        loop (local i: int = 0; i < this.jobLimiters.len(); i = i + 1) {
+            if (strcmp(this.jobLimiters.getRef(i).name.toString(), name) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    frame middlewareCache(this: *Queue) ret *Cache {
+        if (this.cache == nullptr) {
+            throw "Job middleware needs a cache: call useCache() first";
+        }
+        return this.cache;
+    }
+
+    # Runs the job `name` through its middleware from `index` on. Returns
+    # an OUTCOME_* value; `delay` receives a release delay.
+    frame runThrough(this: *Queue, name: string, data: string, index: int, delay: *long) ret int {
+        local position: int = index;
+        loop ((position < this.middlewares.len()) && (strcmp(this.middlewares.getRef(position).job.toString(), name) != 0)) {
+            position = position + 1;
+        }
+        if (position >= this.middlewares.len()) {
+            this.run(name, data);
+            return OUTCOME_RAN;
+        }
+        local middleware: *JobMiddleware = &this.middlewares.getRef(position).middleware;
+        local key: StringBuilder = StringBuilder.new(64);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        if (middleware.kind == MIDDLEWARE_WITHOUT_OVERLAPPING) {
+            key.append("laravel-queue-overlap:");
+            if (!middleware.sharedKey) {
+                key.append(name);
+                key.append(":");
+            }
+            if (middleware.keyFromData) {
+                key.append(data);
+            } else {
+                key.append(middleware.key.toString());
+            }
+            local lock: CacheLock = this.middlewareCache().lock(key.toString(), middleware.expireSeconds);
+            local lockOwner: *CacheLock = &lock;
+            defer lockOwner.destroy();
+            if (!lock.get()) {
+                if (middleware.releaseSeconds < 0) {
+                    return OUTCOME_DELETED;
+                }
+                *delay = middleware.releaseSeconds;
+                return OUTCOME_RELEASED;
+            }
+            local outcome: int = OUTCOME_RAN;
+            try {
+                outcome = this.runThrough(name, data, position + 1, delay);
+            } catch (message: string) {
+                lock.release();
+                throw message;
+            }
+            lock.release();
+            return outcome;
+        }
+        local limiter: RateLimiter = RateLimiter.new(this.middlewareCache());
+        if (middleware.kind == MIDDLEWARE_RATE_LIMITED) {
+            local found: int = this.findJobLimiter(middleware.limiterName.toString());
+            if (found < 0) {
+                return this.runThrough(name, data, position + 1, delay);
+            }
+            local resolve: JobLimiter = this.jobLimiters.get(found);
+            local limit: Limit = resolve.resolve(data);
+            local limitOwner: *Limit = &limit;
+            defer limitOwner.destroy();
+            if (limit.unlimited) {
+                return this.runThrough(name, data, position + 1, delay);
+            }
+            local source: StringBuilder = StringBuilder.new(64);
+            source.append(middleware.limiterName.toString());
+            source.append(limit.key.toString());
+            local digest: string = Md5.hex(source.toString());
+            source.destroy();
+            key.append(digest);
+            free(cast<*void>(digest));
+            if (limiter.tooManyAttempts(key.toString(), limit.maxAttempts)) {
+                if (middleware.releaseSeconds < 0) {
+                    return OUTCOME_DELETED;
+                }
+                *delay = limiter.availableIn(key.toString()) + 3;
+                return OUTCOME_RELEASED;
+            }
+            limiter.hit(key.toString(), limit.decaySeconds);
+            return this.runThrough(name, data, position + 1, delay);
+        }
+        key.append("laravel_throttles_exceptions:");
+        if (middleware.keyFromData) {
+            key.append(data);
+        } else if (middleware.key.length > 0) {
+            key.append(middleware.key.toString());
+        } else {
+            local digest: string = Md5.hex(name);
+            key.append(digest);
+            free(cast<*void>(digest));
+        }
+        if (limiter.tooManyAttempts(key.toString(), middleware.maxAttempts)) {
+            *delay = limiter.availableIn(key.toString()) + 3;
+            return OUTCOME_RELEASED;
+        }
+        local result: int = OUTCOME_RAN;
+        try {
+            result = this.runThrough(name, data, position + 1, delay);
+        } catch (_message: string) {
+            limiter.hit(key.toString(), middleware.decaySeconds);
+            *delay = middleware.backoffSeconds;
+            return OUTCOME_RELEASED_AFTER_EXCEPTION;
+        }
+        if (result == OUTCOME_RAN) {
+            limiter.clear(key.toString());
+        }
+        return result;
     }
 
     # The database (borrowed) holding job_batches; the database connection
@@ -733,7 +1011,12 @@ struct Queue {
                     this.releaseUnique(uniqueKey.toString());
                 }
                 if (!batched || !this.batchCancelled(batchId)) {
-                    this.run(name, data);
+                    local delay: long = 0;
+                    local outcome: int = this.runThrough(name, data, 0, &delay);
+                    if ((outcome == OUTCOME_RELEASED) || (outcome == OUTCOME_RELEASED_AFTER_EXCEPTION)) {
+                        # A sync job released by middleware is not run again.
+                        return uuid;
+                    }
                 }
             } catch (message: string) {
                 if (options.unique) {
@@ -1347,7 +1630,19 @@ struct Worker {
         local unknownOwner: *StringBuilder = &unknown;
         defer unknownOwner.destroy();
         local batched: bool = (job.batchId != nullptr) && (job.batchId[0] != 0);
-        if (batched && this.queue.batchCancelled(job.batchId)) {
+        local maxTries: long = cast<long>(job.maxTries);
+        if (maxTries <= 0) {
+            maxTries = cast<long>(this.tries);
+        }
+        local outcome: int = OUTCOME_RAN;
+        local delay: long = 0;
+        if ((maxTries > 0) && (attempts > maxTries)) {
+            # A job released by middleware can run out of tries without
+            # failing (MaxAttemptsExceededException).
+            unknown.append(job.displayName);
+            unknown.append(" has been attempted too many times.");
+            failure = unknown.toString();
+        } else if (batched && this.queue.batchCancelled(job.batchId)) {
             # A job of a cancelled batch is skipped, as SkipIfBatchCancelled
             # does, and counts as processed.
         } else if (this.queue.find(job.job) < 0) {
@@ -1357,7 +1652,7 @@ struct Worker {
             failure = unknown.toString();
         } else {
             try {
-                this.queue.run(job.job, job.data);
+                outcome = this.queue.runThrough(job.job, job.data, 0, &delay);
             } catch (message: string) {
                 failure = message;
             } catch {
@@ -1365,7 +1660,16 @@ struct Worker {
             }
         }
         local failed: bool = false;
-        if (failure == nullptr) {
+        if ((failure == nullptr) && ((outcome == OUTCOME_RELEASED) || (outcome == OUTCOME_RELEASED_AFTER_EXCEPTION))) {
+            # Released by middleware: the job stays queued with its chain,
+            # batch and unique lock.
+            this.releaseJob(id, delay);
+            if (outcome == OUTCOME_RELEASED) {
+                this.log(job.displayName, "DONE");
+            } else {
+                this.log(job.displayName, "FAIL");
+            }
+        } else if (failure == nullptr) {
             this.deleteJob(id);
             this.log(job.displayName, "DONE");
             if (unique && !job.uniqueUntilProcessing) {
@@ -1378,10 +1682,6 @@ struct Worker {
                 this.queue.dispatchNext(&job.chained);
             }
         } else {
-            local maxTries: long = cast<long>(job.maxTries);
-            if (maxTries <= 0) {
-                maxTries = cast<long>(this.tries);
-            }
             local backoff: long = job.backoff;
             if (backoff <= 0) {
                 backoff = this.backoff;

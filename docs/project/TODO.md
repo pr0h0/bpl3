@@ -254,7 +254,8 @@ describes shipped APIs.
       `job_batches` with named then/catch/finally callbacks,
       `queue:retry-batch`, `queue:prune-batches` and
       `make:queue-batches-table`); chain catch callbacks, adding jobs to
-      a running batch and job middleware remain open. The
+      a running batch remain open. Job middleware (WithoutOverlapping,
+      RateLimited, ThrottlesExceptions) is implemented. The
       task scheduler runs commands and callbacks on cron expressions with
       Laravel's frequency helpers, time windows, filters, environments,
       hooks and overlap locks through `schedule:run`, `schedule:list`,

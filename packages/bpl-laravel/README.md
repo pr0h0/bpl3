@@ -773,7 +773,8 @@ queue.dispatch<SendInvoice>("SendInvoice", &invoice, &options).destroy();
 - **Sync connection:** `Queue.syncConnection()` runs jobs as they are
   dispatched, and their exceptions propagate.
 - **Not yet supported:** chain `catch`/`finally` callbacks, adding jobs
-  to a dispatched batch, and middleware.
+  to a dispatched batch, and releasing or failing a job from inside its
+  handler.
 
 ### Faking the queue
 
@@ -840,6 +841,39 @@ batch.destroy();
 - An empty batch finishes at once. On the sync connection jobs run as
   they are dispatched; give it a database with `useBatchDatabase(&db)`.
   A faked queue records the jobs and returns an unsaved batch.
+
+### Job middleware
+
+`queue.middleware(name, middleware)` adds Laravel's job middleware to the
+job `name`, outermost first (the job class's `middleware()`). It keeps its
+locks and counters in the cache given to `useCache`:
+
+```bpl
+local overlap: JobMiddleware = JobMiddleware.withoutOverlapping("reports");
+queue.middleware("GenerateReport", overlap.releaseAfter(60).expireAfter(180));
+local limited: JobMiddleware = JobMiddleware.rateLimited("backups");
+queue.middleware("Backup", limited);
+queue.rateLimiter("backups", backupLimit); # Lambda<Limit>(string data)
+local throttled: JobMiddleware = JobMiddleware.throttlesExceptions(10, 300);
+queue.middleware("SyncOrders", throttled.backoff(5));
+```
+
+- `withoutOverlapping(key)` holds the lock
+  `laravel-queue-overlap:<job>:<key>` (`shared()` drops the job name)
+  while the job runs. An overlapping job is released after `releaseAfter`
+  seconds (0 by default), or deleted with `dontRelease()`; `expireAfter`
+  bounds the lock.
+- `rateLimited(name)` asks the limiter registered with
+  `queue.rateLimiter(name, ...)` for the job data's `Limit`. Over the limit
+  the job is released until the window ends, plus 3 seconds, or deleted
+  with `dontRelease()`.
+- `throttlesExceptions(maxAttempts, decaySeconds)` turns an exception into
+  a release after `backoff(minutes)`; after `maxAttempts` exceptions within
+  the window the job waits for the window to end. `by(key)` or `byData()`
+  shares or splits the counter (the MD5 of the job name by default).
+- Releases count as attempts: a job that is still released when it has
+  used its tries fails with "<job> has been attempted too many times."
+  The worker logs a release as `DONE`, or `FAIL` after an exception.
 
 ### Unique jobs
 
