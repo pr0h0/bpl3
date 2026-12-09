@@ -467,6 +467,138 @@ other 9
 );
 
 test.skipIf(skip)(
+  "Blade @auth, @can and @for directives use registered guards and abilities",
+  () => {
+    const out = mkdtempSync(join(tmpdir(), "bpl-laravel-auth-view-"));
+    try {
+      const views = join(out, "views");
+      writeViews(views, {
+        auth: `@auth
+in
+@elseauth('admin')
+admin
+@else
+out
+@endauth
+@guest('admin')guest-admin @endguest
+@can('publish')pub @endcan
+@can('edit', $note)edit {{ $note->id }} @elsecan('view', $note)view @else none @endcan
+@cannot('edit', $other)cannot-other @endcannot
+@canany(['delete', 'edit'], $note)any @endcanany
+@can('edit', $count)wrong-type @else denied-type @endcan
+@can('unknown')x @else undefined @endcan
+@for ($i = 0; $i < 3; $i++){{ $i }},@endfor
+@for ($i = 10; $i > 0; $i -= 4){{ $i }} @endfor
+@for ($i = 0; $i < 10; ++$i)@continue($i % 2 == 0)@break($i > 6){{ $i }}@endfor
+@while ($count > 5)never @endwhile
+`,
+        "errors.step": `@for ($i = 0; $i < 3; $j++)@endfor`,
+        "errors.forever": `@while (true)@endwhile`,
+      });
+      const exe = buildNative(
+        String.raw`
+import [Views] from "bpl-laravel/view";
+import [Request] from "bpl-laravel";
+import [String] from "std/string.bpl";
+import printf from "std/c.bpl";
+
+struct Note {
+    id: int,
+}
+
+struct Page {
+    note: Note,
+    other: Note,
+    count: int,
+}
+
+global SIGNED_IN: bool = false;
+
+frame web(_req: *Request) ret bool {
+    return SIGNED_IN;
+}
+
+frame admin(_req: *Request) ret bool {
+    return true;
+}
+
+frame edit(_req: *Request, note: *Note) ret bool {
+    return note.id == 1;
+}
+
+frame view(_req: *Request, _note: *Note) ret bool {
+    return true;
+}
+
+frame expectError(views: *Views, req: *Request, name: string, page: *Page) {
+    try {
+        views.renderFor<Page>(req, name, page);
+        printf("rendered %s\n", name);
+    } catch (message: string) {
+        printf("%s => %s\n", name, views.lastError.data);
+    }
+}
+
+frame main(argc: int, argv: *string) ret int {
+    if (argc != 2) { return 1; }
+    local views: Views = Views.new(argv[1]);
+    local owner: *Views = &views;
+    defer owner.destroy();
+    views.useGuard("web", web);
+    views.useGuard("admin", admin);
+    views.define("publish", web);
+    views.defineFor<Note>("edit", edit);
+    views.defineFor<Note>("view", view);
+    local req: Request;
+    local page: Page = Page { note: Note { id: 1 }, other: Note { id: 2 }, count: 2 };
+    loop (local round: int = 0; round < 2; round = round + 1) {
+        local html: String = views.renderFor<Page>(&req, "auth", &page);
+        printf("%s=====\n", html.data);
+        html.destroy();
+        SIGNED_IN = true;
+        page.note.id = 3;
+    }
+    try {
+        views.defineFor<Note>("edit", edit);
+    } catch (message: string) {
+        printf("%s\n", message);
+    }
+    expectError(&views, &req, "errors.step", &page);
+    expectError(&views, &req, "errors.forever", &page);
+    local bare: Views = Views.new(argv[1]);
+    local bareOwner: *Views = &bare;
+    defer bareOwner.destroy();
+    expectError(&bare, &req, "auth", &page);
+    return 0;
+}
+`,
+        out,
+        ["--clang-flag=-l:libsqlite3.so.0"],
+      );
+      const run = spawnSync(exe, [views], {
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      expect(run.stdout.split("=====\n")).toEqual([
+        "admin\nedit 1 cannot-other any  denied-type  undefined 0,1,2,10 6 2 135",
+        "in\npub view cannot-other  denied-type  undefined 0,1,2,10 6 2 135",
+        [
+          "Duplicate view ability",
+          "errors.step => errors.step:1: Blade @for must step the variable it initializes",
+          "errors.forever => errors.forever:1: A Blade loop exceeded its iteration limit",
+          "auth => auth:1: Call views.useGuard before using @auth or @guest",
+          "",
+        ].join("\n"),
+      ]);
+    } finally {
+      rmSync(out, { force: true, recursive: true });
+    }
+  },
+  120_000,
+);
+
+test.skipIf(skip)(
   "Blade views read the session for @csrf, old input and flashed validation errors",
   async () => {
     const out = mkdtempSync(join(tmpdir(), "bpl-laravel-view-http-"));

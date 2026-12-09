@@ -181,8 +181,9 @@ describes shipped APIs.
       `route()`. Anonymous components support attributes, `@props`,
       `$attributes` merging, and named slots; stacks, `@once`, `@switch`,
       `@class`/`@style`, attribute conditionals, and `@include` data and
-      conditions are implemented. Class-based components, `@aware`, `@for`,
-      and `@auth`/`@can` remain open.
+      conditions are implemented, as are `@for`, `@while`, `@auth`/`@guest`
+      with registered guards, and `@can`/`@cannot`/`@canany` with typed
+      abilities. Class-based components and `@aware` remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input
@@ -197,8 +198,8 @@ describes shipped APIs.
       Typed gates support named abilities, default denials, explicit guest
       abilities, and before and after hooks. Bound model policies support
       route checks and custom denial statuses. Remember-me cookies,
-      authentication events, automatic policy discovery, authorization
-      template directives, and account-management workflows remain open.
+      authentication events, automatic policy discovery, and
+      account-management workflows remain open.
 - [ ] Database drivers, query builder, schemas and reversible migrations,
       Eloquent-style models, relationships, factories, seeding, and pagination.
       The SQLite schema builder supports Laravel's common column types,

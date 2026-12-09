@@ -517,7 +517,20 @@ value)`, `@yield('name', default)`, and layout sections ending in
   stack shows content pushed before it renders, which includes everything
   a child view pushes before its layout.
 - `@switch($value)`, `@case(value)`, `@default`, and `@endswitch` compare
-  with `==` and fall through until `@break`.
+  with `==` and fall through until `@break`. `@for ($i = 0; $i < 10; $i++)`
+  takes one variable, a condition, and a `++`, `--`, `+=`, `-=`, or `=`
+  step; `@while (condition)` repeats while the condition holds. Both accept
+  `@break` and `@continue`, and stop with an error after a million
+  iterations, as PHP's execution time limit would.
+- `@auth`, `@guest`, `@auth('admin')`, and `@elseauth` check guards
+  registered with `views.useGuard(name, check)`, where `check` is a
+  `Lambda<bool>(*Request)` such as a bound `SessionGuard.check`; the first
+  guard is the default. `@can('ability')`, `@can('ability', $resource)`,
+  `@cannot`, `@canany([...], $resource)`, and their `@else` forms use
+  abilities from `views.define(name, check)` and
+  `views.defineFor<T>(name, check)`, whose check receives the `*T`
+  resource. As with Laravel's gate, an undefined ability, or a resource
+  of a type without a definition, is denied.
 - `@class(['p-4', 'font-bold' => $active])` and `@style([...])` write
   `class` and `style` attributes from the entries that apply.
   `@checked`, `@selected`, `@disabled`, `@readonly`, and `@required`
@@ -536,9 +549,8 @@ value)`, `@yield('name', default)`, and layout sections ending in
 null pointers are `null`. Displaying a struct or array is an error.
 Like Blade, a directive or component tag consumes the newline that follows
 it. Syntax and runtime errors throw, and `views.lastError` holds the view
-name, line, and message. `@php`, `@for`, `@while`, `@auth`, `@can`,
-`@aware`, the `@component` directive, and class-based components are not
-supported and are reported as errors.
+name, line, and message. `@php`, `@aware`, the `@component` directive,
+and class-based components are not supported and are reported as errors.
 
 ### Components
 

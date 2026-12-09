@@ -894,6 +894,12 @@ global NODE_CASE: int = 23;
 global NODE_CLASS: int = 24;
 # @checked, @selected, @disabled, @readonly and @required.
 global NODE_FLAG: int = 25;
+# @for (`keyName` is the variable) and @while (no variable).
+global NODE_FOR: int = 26;
+
+# Iterations allowed for one @for or @while, standing in for PHP's
+# execution time limit.
+global LOOP_LIMIT: int = 1000000;
 
 struct Node {
     kind: int,
@@ -909,12 +915,18 @@ struct Node {
     chained: bool,
     # FOREACH: declared with @forelse. SECTION: rendered in place (@show).
     special: bool,
+    # FOR: the initial value, the step operand and its operator (0 assigns).
+    initial: *Expr,
+    step: *Expr,
+    stepOp: int,
 
     frame destroy(this: *Node) {
         this.text.destroy();
         this.keyName.destroy();
         this.itemName.destroy();
         freeExpr(this.expr);
+        freeExpr(this.initial);
+        freeExpr(this.step);
         freeNodes(&this.children);
         freeNodes(&this.alternate);
     }
@@ -936,6 +948,9 @@ frame newNode(kind: int, line: int) ret *Node {
     node.inAlternate = false;
     node.chained = false;
     node.special = false;
+    node.initial = nullptr;
+    node.step = nullptr;
+    node.stepOp = 0;
     return node;
 }
 
@@ -992,6 +1007,11 @@ frame isBlank(ch: char) ret bool {
 
 # Splits directive arguments on top-level commas. Returns start/end pairs.
 frame splitArguments(text: string, start: int, end: int, out: *Array<int>) {
+    splitOn(text, start, end, ',', out);
+}
+
+# Splits on top-level `separator` characters. Returns start/end pairs.
+frame splitOn(text: string, start: int, end: int, separator: char, out: *Array<int>) {
     local depth: int = 0;
     local quote: char = cast<char>(0);
     local segment: int = start;
@@ -1011,7 +1031,7 @@ frame splitArguments(text: string, start: int, end: int, out: *Array<int>) {
             depth = depth + 1;
         } else if ((ch == ')') || (ch == ']')) {
             depth = depth - 1;
-        } else if ((ch == ',') && (depth == 0)) {
+        } else if ((ch == separator) && (depth == 0)) {
             out.push(segment);
             out.push(i);
             segment = i + 1;
@@ -1217,15 +1237,55 @@ struct TemplateParser {
             return;
         }
         if (strcmp(n, "elseif") == 0) {
-            local current: *Node = this.top(NODE_IF);
-            if (current.inAlternate || !hasArgs) {
+            if (!hasArgs) {
                 throw "Unexpected @elseif";
             }
-            current.inAlternate = true;
-            local chained: *Node = newNode(NODE_IF, line);
-            chained.chained = true;
-            this.open(chained);
-            chained.expr = parseExpression(this.source, argsStart, argsEnd);
+            this.chain(line).expr = parseExpression(this.source, argsStart, argsEnd);
+            return;
+        }
+        if ((strcmp(n, "auth") == 0) || (strcmp(n, "guest") == 0) || (strcmp(n, "can") == 0) || (strcmp(n, "cannot") == 0) || (strcmp(n, "canany") == 0)) {
+            local guarded: *Node = newNode(NODE_IF, line);
+            this.open(guarded);
+            guarded.expr = this.authorization(n, argsStart, argsEnd, hasArgs);
+            return;
+        }
+        if ((strcmp(n, "elseauth") == 0) || (strcmp(n, "elseguest") == 0) || (strcmp(n, "elsecan") == 0) || (strcmp(n, "elsecannot") == 0) || (strcmp(n, "elsecanany") == 0)) {
+            local chainedCheck: *Node = this.chain(line);
+            chainedCheck.expr = this.authorization(&n[4], argsStart, argsEnd, hasArgs);
+            return;
+        }
+        if ((strcmp(n, "endauth") == 0) || (strcmp(n, "endguest") == 0) || (strcmp(n, "endcan") == 0) || (strcmp(n, "endcannot") == 0) || (strcmp(n, "endcanany") == 0)) {
+            this.closeIf();
+            return;
+        }
+        if ((strcmp(n, "for") == 0) || (strcmp(n, "while") == 0)) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local repeat: *Node = newNode(NODE_FOR, line);
+            this.open(repeat);
+            if (strcmp(n, "while") == 0) {
+                repeat.expr = parseExpression(this.source, argsStart, argsEnd);
+                return;
+            }
+            local clauses: Array<int> = Array<int>.new(6);
+            local clausesOwner: *Array<int> = &clauses;
+            defer clausesOwner.destroy();
+            splitOn(this.source, argsStart, argsEnd, ';', &clauses);
+            if (clauses.len() != 6) {
+                throw "Blade @for expects `$i = start; condition; step`";
+            }
+            this.forClause(repeat, clauses.get(0), clauses.get(1), true);
+            repeat.expr = parseExpression(this.source, clauses.get(2), clauses.get(3));
+            this.forClause(repeat, clauses.get(4), clauses.get(5), false);
+            return;
+        }
+        if ((strcmp(n, "endfor") == 0) || (strcmp(n, "endwhile") == 0)) {
+            local finished: *Node = this.top(NODE_FOR);
+            if ((finished.keyName.data == nullptr) != (strcmp(n, "endwhile") == 0)) {
+                throw "Mismatched Blade closing directive";
+            }
+            this.stack.pop();
             return;
         }
         if (strcmp(n, "else") == 0) {
@@ -1478,6 +1538,136 @@ struct TemplateParser {
             return;
         }
         throw "Unsupported Blade directive";
+    }
+
+    # Moves the open @if into its alternate branch and opens a chained @if.
+    frame chain(this: *TemplateParser, line: int) ret *Node {
+        local current: *Node = this.top(NODE_IF);
+        if (current.inAlternate) {
+            throw "Unexpected @elseif";
+        }
+        current.inAlternate = true;
+        local chained: *Node = newNode(NODE_IF, line);
+        chained.chained = true;
+        this.open(chained);
+        return chained;
+    }
+
+    # @auth('guard'), @guest('guard'), @can('ability', $resource),
+    # @cannot(...) and @canany([...], $resource) as internal helper calls.
+    frame authorization(this: *TemplateParser, n: string, argsStart: int, argsEnd: int, hasArgs: bool) ret *Expr {
+        local call: *Expr = newExpr(EXPR_CALL);
+        local negate: bool = strcmp(n, "cannot") == 0;
+        local result: *Expr = call;
+        if (negate) {
+            result = newExpr(EXPR_NOT);
+            result.left = call;
+        }
+        try {
+            # Template expressions cannot call these helpers: their names
+            # start with '@'.
+            if (strcmp(n, "auth") == 0) {
+                call.name = String.new("@auth");
+            } else if (strcmp(n, "guest") == 0) {
+                call.name = String.new("@guest");
+            } else if (strcmp(n, "canany") == 0) {
+                call.name = String.new("@canany");
+            } else {
+                call.name = String.new("@can");
+            }
+            if (hasArgs) {
+                local parts: Array<int> = Array<int>.new(4);
+                local partsOwner: *Array<int> = &parts;
+                defer partsOwner.destroy();
+                splitArguments(this.source, argsStart, argsEnd, &parts);
+                loop (local i: int = 0; i < parts.len(); i = i + 2) {
+                    call.args.push(parseExpression(this.source, parts.get(i), parts.get(i + 1)));
+                }
+            }
+            local auth: bool = (strcmp(n, "auth") == 0) || (strcmp(n, "guest") == 0);
+            if ((auth && (call.args.len() > 1)) || (!auth && ((call.args.len() < 1) || (call.args.len() > 2)))) {
+                throw "Wrong number of Blade directive arguments";
+            }
+        } catch (message: string) {
+            freeExpr(result);
+            throw message;
+        }
+        return result;
+    }
+
+    # The `$i = start` and `$i++` clauses of @for.
+    frame forClause(this: *TemplateParser, node: *Node, start: int, end: int, initial: bool) {
+        local first: int = start;
+        local last: int = end;
+        loop ((first < last) && isBlank(this.source[first])) {
+            first = first + 1;
+        }
+        loop ((last > first) && isBlank(this.source[last - 1])) {
+            last = last - 1;
+        }
+        local op: int = 0;
+        local prefixed: bool = startsAt(this.source, first, "++") || startsAt(this.source, first, "--");
+        if (prefixed) {
+            op = OP_ADD;
+            if (this.source[first] == '-') {
+                op = OP_SUBTRACT;
+            }
+            first = first + 2;
+        }
+        if ((this.source[first] != '$') || !identifierStart(this.source[first + 1])) {
+            throw "Blade @for clauses must assign a variable";
+        }
+        local nameEnd: int = first + 1;
+        loop (identifierPart(this.source[nameEnd])) {
+            nameEnd = nameEnd + 1;
+        }
+        local name: String = copyRange(this.source, first + 1, nameEnd);
+        local nameOwner: *String = &name;
+        defer nameOwner.destroy();
+        if (initial) {
+            node.keyName = String.new(name.data);
+        } else if (strcmp(node.keyName.data, name.data) != 0) {
+            throw "Blade @for must step the variable it initializes";
+        }
+        local at: int = nameEnd;
+        loop ((at < last) && isBlank(this.source[at])) {
+            at = at + 1;
+        }
+        local operand: int = at;
+        if (prefixed || startsAt(this.source, at, "++") || startsAt(this.source, at, "--")) {
+            if (!prefixed) {
+                op = OP_ADD;
+                if (this.source[at] == '-') {
+                    op = OP_SUBTRACT;
+                }
+                at = at + 2;
+            }
+            if (initial || (at != last)) {
+                throw "Invalid Blade @for clause";
+            }
+            node.stepOp = op;
+            node.step = newExpr(EXPR_LITERAL);
+            node.step.literal = intValue(1);
+            return;
+        }
+        if (!initial && (startsAt(this.source, at, "+=") || startsAt(this.source, at, "-="))) {
+            op = OP_ADD;
+            if (this.source[at] == '-') {
+                op = OP_SUBTRACT;
+            }
+            operand = at + 2;
+        } else if ((this.source[at] == '=') && (this.source[at + 1] != '=')) {
+            operand = at + 1;
+        } else {
+            throw "Invalid Blade @for clause";
+        }
+        local value: *Expr = parseExpression(this.source, operand, last);
+        if (initial) {
+            node.initial = value;
+        } else {
+            node.step = value;
+            node.stepOp = op;
+        }
     }
 
     # @include('view', [data]), @includeIf('view', [data]),
@@ -1790,16 +1980,16 @@ struct TemplateParser {
     }
 
     frame known(this: *TemplateParser, name: string) ret bool {
-        local directives: string[66] = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty", "foreach", "endforeach", "forelse", "endforelse", "break", "continue", "section", "endsection", "show", "stop", "yield", "extends", "include", "csrf", "method", "json", "error", "enderror", "hasSection", "verbatim", "endverbatim", "php", "endphp", "includeIf", "includeWhen", "includeUnless", "switch", "case", "default", "endswitch", "props", "push", "endpush", "prepend", "endprepend", "pushOnce", "endPushOnce", "prependOnce", "endPrependOnce", "stack", "once", "endonce", "class", "style", "checked", "selected", "disabled", "readonly", "required", "for", "endfor", "while", "endwhile", "component", "endcomponent", "parent"];
-        loop (local i: int = 0; i < 66; i = i + 1) {
+        local directives: string[81] = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty", "foreach", "endforeach", "forelse", "endforelse", "break", "continue", "section", "endsection", "show", "stop", "yield", "extends", "include", "csrf", "method", "json", "error", "enderror", "hasSection", "verbatim", "endverbatim", "php", "endphp", "includeIf", "includeWhen", "includeUnless", "switch", "case", "default", "endswitch", "props", "push", "endpush", "prepend", "endprepend", "pushOnce", "endPushOnce", "prependOnce", "endPrependOnce", "stack", "once", "endonce", "class", "style", "checked", "selected", "disabled", "readonly", "required", "for", "endfor", "while", "endwhile", "component", "endcomponent", "parent", "auth", "elseauth", "endauth", "guest", "elseguest", "endguest", "can", "elsecan", "endcan", "cannot", "elsecannot", "endcannot", "canany", "elsecanany", "endcanany"];
+        loop (local i: int = 0; i < 81; i = i + 1) {
             if (strcmp(directives[i], name) == 0) {
                 return true;
             }
         }
         # Directives Laravel provides that this engine does not, so they are
         # reported instead of being copied into the page.
-        local unsupported: string[9] = ["auth", "endauth", "guest", "endguest", "can", "endcan", "cannot", "endcannot", "aware"];
-        loop (local j: int = 0; j < 9; j = j + 1) {
+        local unsupported: string[1] = ["aware"];
+        loop (local j: int = 0; j < 1; j = j + 1) {
             if (strcmp(unsupported[j], name) == 0) {
                 return true;
             }
@@ -2027,6 +2217,8 @@ struct RenderContext {
     scopeBase: int,
     loopBase: int,
     switches: int,
+    # Open @for and @while loops, which accept @break and @continue.
+    repeats: int,
     bags: Array<AttributeBag>,
     stacks: Array<StackEntry>,
     onces: Array<ulong>,
@@ -2468,6 +2660,44 @@ struct RenderContext {
             }
             return nullValue();
         }
+        if ((strcmp(name, "@auth") == 0) || (strcmp(name, "@guest") == 0)) {
+            local guard: string = nullptr;
+            if (expr.args.len() == 1) {
+                guard = this.stringArgument(expr.args.get(0), "Blade @auth expects a guard name");
+            }
+            local signedIn: bool = false;
+            try {
+                signedIn = this.views.authenticated(this.requireRequest(), guard);
+            } catch (message: string) {
+                this.fail(message);
+            }
+            if (strcmp(name, "@auth") == 0) {
+                return boolValue(signedIn);
+            }
+            return boolValue(!signedIn);
+        }
+        if ((strcmp(name, "@can") == 0) || (strcmp(name, "@canany") == 0)) {
+            local resource: Value = nullValue();
+            local hasResource: bool = expr.args.len() == 2;
+            if (hasResource) {
+                resource = this.evaluate(expr.args.get(1));
+            }
+            local abilities: *Expr = expr.args.get(0);
+            if (strcmp(name, "@can") == 0) {
+                local ability: string = this.stringArgument(abilities, "Blade @can expects an ability name");
+                return boolValue(this.views.allows(this.requireRequest(), ability, resource, hasResource));
+            }
+            if (abilities.kind != EXPR_ARRAY) {
+                this.fail("Blade @canany expects an array of abilities");
+            }
+            loop (local i: int = 0; i < abilities.args.len(); i = i + 1) {
+                local each: string = this.stringArgument(abilities.args.get(i), "Blade @canany expects an array of abilities");
+                if (this.views.allows(this.requireRequest(), each, resource, hasResource)) {
+                    return boolValue(true);
+                }
+            }
+            return boolValue(false);
+        }
         if (strcmp(name, "csrf_token") == 0) {
             this.argumentCount(expr, 0, 0);
             return this.keep(csrfToken(this.requireRequest()));
@@ -2655,6 +2885,8 @@ struct RenderContext {
             }
         } else if (kind == NODE_SWITCH) {
             this.renderSwitch(node, out);
+        } else if (kind == NODE_FOR) {
+            this.renderFor(node, out);
         } else if (kind == NODE_CLASS) {
             this.renderClass(node, out);
         } else if (kind == NODE_FLAG) {
@@ -2675,7 +2907,7 @@ struct RenderContext {
         } else if (kind == NODE_ERROR) {
             this.renderError(node, out);
         } else if ((kind == NODE_BREAK) || (kind == NODE_CONTINUE)) {
-            if ((this.loops.len() == this.loopBase) && ((kind == NODE_CONTINUE) || (this.switches == 0))) {
+            if ((this.loops.len() == this.loopBase) && (this.repeats == 0) && ((kind == NODE_CONTINUE) || (this.switches == 0))) {
                 this.fail("@break and @continue must be inside a loop");
             }
             if ((node.expr == nullptr) || truthy(this.evaluate(node.expr))) {
@@ -2939,12 +3171,14 @@ struct RenderContext {
         local savedScopeBase: int = this.scopeBase;
         local savedLoopBase: int = this.loopBase;
         local savedSwitches: int = this.switches;
+        local savedRepeats: int = this.repeats;
         local savedRoot: ulong = this.root;
         local savedRootInfo: *TypeInfo = this.rootInfo;
         local savedTemplate: *Template = this.template;
         this.scopeBase = savedScope;
         this.loopBase = this.loops.len();
         this.switches = 0;
+        this.repeats = 0;
         this.root = 0;
         this.rootInfo = nullptr;
         this.template = template;
@@ -2977,6 +3211,7 @@ struct RenderContext {
         this.root = savedRoot;
         this.rootInfo = savedRootInfo;
         this.switches = savedSwitches;
+        this.repeats = savedRepeats;
         this.loopBase = savedLoopBase;
         this.scopeBase = savedScopeBase;
         loop (this.scope.len() > savedScope) {
@@ -3021,6 +3256,39 @@ struct RenderContext {
             if (!pushed.prepend && (strcmp(pushed.name, name) == 0)) {
                 out.append(pushed.content.data);
             }
+        }
+    }
+
+    frame renderFor(this: *RenderContext, node: *Node, out: *StringBuilder) {
+        local binding: int = this.scope.len();
+        if (node.keyName.data != nullptr) {
+            this.scope.push(Binding { name: node.keyName.data, value: this.evaluate(node.initial) });
+        }
+        this.repeats = this.repeats + 1;
+        local iterations: int = 0;
+        loop (truthy(this.evaluate(node.expr))) {
+            iterations = iterations + 1;
+            if (iterations > LOOP_LIMIT) {
+                this.fail("A Blade loop exceeded its iteration limit");
+            }
+            this.renderNodes(&node.children, out);
+            if (this.jump == 1) {
+                this.jump = 0;
+                break;
+            }
+            this.jump = 0;
+            if (node.step != nullptr) {
+                this.line = node.line;
+                local next: Value = this.evaluate(node.step);
+                if (node.stepOp != 0) {
+                    next = this.arithmetic(node.stepOp, this.scope.get(binding).value, next);
+                }
+                this.scope.getRef(binding).value = next;
+            }
+        }
+        this.repeats = this.repeats - 1;
+        loop (this.scope.len() > binding) {
+            this.scope.pop();
         }
     }
 
@@ -3480,6 +3748,39 @@ frame decodeJsonString(json: string, start: int, out: *StringBuilder) ret int {
 # View factory
 # ---------------------------------------------------------------------------
 
+struct ViewGuard {
+    name: string,
+    check: Lambda<bool>(*Request),
+}
+
+struct ViewAbility {
+    name: string,
+    info: *TypeInfo,
+    simple: Option<Lambda<bool>(*Request)>,
+    typed: Option<Lambda<bool>(*Request, ulong)>,
+    release: Option<Lambda<void>()>,
+}
+
+# Adapts a typed ability check to the reflected resource address.
+struct AbilityAdapter<T> {
+    check: Lambda<bool>(*Request, *T),
+
+    frame call(this: *AbilityAdapter<T>, req: *Request, address: ulong) ret bool {
+        return this.check(req, cast<*T>(address));
+    }
+
+    frame release(this: *AbilityAdapter<T>) {
+        free(cast<*void>(this));
+    }
+}
+
+frame sameType(left: *TypeInfo, right: *TypeInfo) ret bool {
+    if ((left == nullptr) || (right == nullptr)) {
+        return left == right;
+    }
+    return (left == right) || (strcmp(left.name, right.name) == 0);
+}
+
 # Loads Blade templates from `root` on first use and caches the parsed
 # templates. A view named "notes.index" is read from
 # `<root>/notes/index.blade.html`. Data is a struct whose fields become the
@@ -3490,12 +3791,14 @@ struct Views {
     templates: Array<*Template>,
     routes: *Routes,
     lastError: String,
+    guards: Array<ViewGuard>,
+    abilities: Array<ViewAbility>,
 
     frame new(root: string) ret Views {
         if ((root == nullptr) || (root[0] == 0)) {
             throw "Missing views directory";
         }
-        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr) };
+        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4) };
     }
 
     frame destroy(this: *Views) {
@@ -3503,6 +3806,99 @@ struct Views {
         this.templates.destroy();
         this.root.destroy();
         this.lastError.destroy();
+        this.guards.destroy();
+        loop (local i: int = 0; i < this.abilities.len(); i = i + 1) {
+            local ability: *ViewAbility = this.abilities.getRef(i);
+            if (ability.release.isSome()) {
+                local release: Lambda<void>() = ability.release.unwrap();
+                release();
+            }
+        }
+        this.abilities.destroy();
+    }
+
+    # Lets @auth('name') and @guest('name') check a guard, such as a bound
+    # SessionGuard.check. The first guard is the default. Names and checks
+    # are borrowed.
+    frame useGuard(this: *Views, name: string, check: Lambda<bool>(*Request)) {
+        if ((name == nullptr) || (name[0] == 0)) {
+            throw "Missing guard name";
+        }
+        loop (local i: int = 0; i < this.guards.len(); i = i + 1) {
+            if (strcmp(this.guards.getRef(i).name, name) == 0) {
+                throw "Duplicate view guard";
+            }
+        }
+        this.guards.push(ViewGuard { name: name, check: check });
+    }
+
+    # Defines an ability for @can('name') without a resource.
+    frame define(this: *Views, ability: string, check: Lambda<bool>(*Request)) {
+        this.addAbility(ViewAbility { name: ability, info: nullptr, simple: Option<Lambda<bool>(*Request)>.Some(check), typed: Option<Lambda<bool>(*Request, ulong)>.None, release: Option<Lambda<void>()>.None });
+    }
+
+    # Defines an ability for @can('name', $resource) where the resource is
+    # a T. Abilities with the same name may cover different types.
+    frame defineFor<T>(this: *Views, ability: string, check: Lambda<bool>(*Request, *T)) {
+        local adapter: *AbilityAdapter<T> = cast<*AbilityAdapter<T>>(malloc(sizeof<AbilityAdapter<T>>()));
+        if (adapter == nullptr) {
+            throw "Cannot allocate view ability";
+        }
+        *adapter = AbilityAdapter<T> { check: check };
+        try {
+            this.addAbility(ViewAbility { name: ability, info: typeof<T>(), simple: Option<Lambda<bool>(*Request)>.None, typed: Option<Lambda<bool>(*Request, ulong)>.Some(adapter.call), release: Option<Lambda<void>()>.Some(adapter.release) });
+        } catch (message: string) {
+            free(cast<*void>(adapter));
+            throw message;
+        }
+    }
+
+    frame addAbility(this: *Views, ability: ViewAbility) {
+        if ((ability.name == nullptr) || (ability.name[0] == 0)) {
+            throw "Missing ability name";
+        }
+        loop (local i: int = 0; i < this.abilities.len(); i = i + 1) {
+            local existing: *ViewAbility = this.abilities.getRef(i);
+            if ((strcmp(existing.name, ability.name) == 0) && sameType(existing.info, ability.info)) {
+                throw "Duplicate view ability";
+            }
+        }
+        this.abilities.push(ability);
+    }
+
+    frame authenticated(this: *Views, req: *Request, guard: string) ret bool {
+        if (this.guards.len() == 0) {
+            throw "Call views.useGuard before using @auth or @guest";
+        }
+        if (guard == nullptr) {
+            return this.guards.getRef(0).check(req);
+        }
+        loop (local i: int = 0; i < this.guards.len(); i = i + 1) {
+            if (strcmp(this.guards.getRef(i).name, guard) == 0) {
+                return this.guards.getRef(i).check(req);
+            }
+        }
+        throw "Unknown view guard";
+    }
+
+    # Undefined abilities, and resources of a type without a definition,
+    # are denied, as Laravel's gate denies them.
+    frame allows(this: *Views, req: *Request, ability: string, resource: Value, hasResource: bool) ret bool {
+        loop (local i: int = 0; i < this.abilities.len(); i = i + 1) {
+            local candidate: *ViewAbility = this.abilities.getRef(i);
+            if (strcmp(candidate.name, ability) != 0) {
+                continue;
+            }
+            if (!hasResource && candidate.simple.isSome()) {
+                local simple: Lambda<bool>(*Request) = candidate.simple.unwrap();
+                return simple(req);
+            }
+            if (hasResource && candidate.typed.isSome() && (resource.kind == VALUE_REF) && sameType(candidate.info, resource.info)) {
+                local typed: Lambda<bool>(*Request, ulong) = candidate.typed.unwrap();
+                return typed(req, resource.address);
+            }
+        }
+        return false;
     }
 
     # Lets templates call route(name) and route(name, parameter). The routes
@@ -3667,7 +4063,7 @@ struct Views {
 
     frame renderAny(this: *Views, request: *Request, name: string, data: ulong, info: *TypeInfo) ret String {
         local template: *Template = this.load(name);
-        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2) };
+        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2) };
         local contextOwner: *RenderContext = &context;
         defer contextOwner.destroy();
         local out: StringBuilder = StringBuilder.new(1024);
