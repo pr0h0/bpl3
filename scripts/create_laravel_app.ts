@@ -35,6 +35,7 @@ function create(destination: string): void {
       "bootstrap",
       "config",
       "database",
+      "resources",
       "routes",
       "main.bpl",
       "README.md",

@@ -4,6 +4,7 @@ import [Services] from "../app/providers/app_provider.bpl";
 import configure from "../bootstrap/app.bpl";
 import [Config] from "../config/app.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
+import [Views] from "bpl-laravel/view";
 import printf from "std/c.bpl";
 
 export registerCommands;
@@ -13,8 +14,12 @@ frame runHttp(config: *Config, database: *SQLite) {
     # Fail at startup if the migrate command has yet to install the schema.
     local check: Statement = database.prepare("SELECT id, title FROM notes LIMIT 0");
     check.close();
+    local views: Views = Views.new(config.views);
+    local viewsOwner: *Views = &views;
+    defer viewsOwner.destroy();
     local services: Services;
     services.database = database;
+    services.views = &views;
     local app: Application = Application.new();
     local owner: *Application = &app;
     defer owner.destroy();
@@ -25,6 +30,7 @@ frame runHttp(config: *Config, database: *SQLite) {
 frame listRoutes() {
     local services: Services;
     services.database = nullptr;
+    services.views = nullptr;
     local app: Application = Application.new();
     local owner: *Application = &app;
     defer owner.destroy();

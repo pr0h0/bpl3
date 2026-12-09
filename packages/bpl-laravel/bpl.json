@@ -15,6 +15,7 @@
     "session.bpl",
     "auth.bpl",
     "authorization.bpl",
-    "database.bpl"
+    "database.bpl",
+    "view.bpl"
   ]
 }

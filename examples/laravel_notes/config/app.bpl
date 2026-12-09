@@ -8,6 +8,7 @@ struct Config {
     host: string,
     port: int,
     database: string,
+    views: string,
 
     frame load() ret Config {
         local validator: Validator = Validator.new();
@@ -17,6 +18,6 @@ struct Config {
         if (!port.isSome()) {
             throw "APP_PORT must be an integer from 1 to 65535";
         }
-        return Config { host: Env.getOr("APP_HOST", "127.0.0.1"), port: port.unwrap(), database: Env.getOr("DB_DATABASE", "notes.sqlite") };
+        return Config { host: Env.getOr("APP_HOST", "127.0.0.1"), port: port.unwrap(), database: Env.getOr("DB_DATABASE", "notes.sqlite"), views: Env.getOr("VIEW_PATH", "resources/views") };
     }
 }

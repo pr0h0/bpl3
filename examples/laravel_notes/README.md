@@ -53,6 +53,8 @@ from the `notes.show` route. A title is required and must fit in 120 bytes.
 - `bootstrap/app.bpl` registers application providers.
 - `config/app.bpl` reads environment settings.
 - `routes/web.bpl` and `routes/api.bpl` declare the HTTP route groups.
+- `resources/views/` holds the Blade templates. The home page lists the ten
+  newest notes. Set `VIEW_PATH` to load them from another directory.
 - `routes/console.bpl` declares the commands shown by `./notes --help`.
 - `app/http/controllers/notes.bpl` receives a loaded note or validated JSON and writes the response.
 - `app/http/requests/store_note.bpl` defines the typed input and validation rules for note creation.

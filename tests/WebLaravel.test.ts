@@ -897,6 +897,13 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(found.headers.get("Cache-Control")).toBe("no-store");
       expect(found.headers.get("X-Content-Type-Options")).toBe("nosniff");
       expect(await found.json()).toEqual(note);
+      const home = await request(`${origin}/`);
+      expect(home.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+      const homePage = await home.text();
+      expect(homePage).toContain("<title>Home · BPL Notes</title>");
+      expect(homePage).toContain(
+        '<li><a href="/api/notes/1">First note — with quotes &quot;and emoji 😀&quot;</a></li>',
+      );
       const wrongVerb = await request(`${origin}/api/notes/1`, {
         method: "POST",
       });

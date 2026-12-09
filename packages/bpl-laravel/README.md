@@ -416,6 +416,91 @@ application database for each command, and `define` registers the migrations
 on a new `Migrator`. Keep the commands value alive while the console runs.
 The Notes starter registers its migrations in `database/migrations.bpl`.
 
+## Views and Blade templates
+
+Import `Views` from `bpl-laravel/view`. `Views.new("resources/views")` loads
+Blade templates from that directory on first use and caches the parsed
+result; `flush()` clears the cache. The view `notes.index` is read from
+`resources/views/notes/index.blade.html`. View names use letters, digits,
+underscores, and hyphens, separated by dots. The view module uses the
+session helpers, so link SQLite when building.
+
+Pass the view's data as a struct. Its fields become the template variables,
+read through reflection and borrowed while rendering:
+
+```bpl
+struct NotesPage {
+    title: string,
+    notes: Array<Note>,
+}
+
+frame index(this: *NotesController, req: *Request, res: *Response) {
+    local page: NotesPage = NotesPage { title: "Notes", notes: this.load() };
+    this.views.respond<NotesPage>(req, res, "notes.index", &page);
+}
+```
+
+`respond<T>(req, res, name, &data)` sends `text/html`. `renderFor<T>(req,
+name, &data)` and `render<T>(name, &data)` return an owned `String`;
+`render` has no request, so `@csrf`, `@error`, `old()`, and `csrf_token()`
+fail there. `exists(name)` checks for a view file.
+
+Templates use Blade syntax:
+
+```blade
+@extends('layouts.app')
+
+@section('title', $title)
+
+@section('content')
+@forelse ($notes as $note)
+<li class="{{ $loop->even ? 'even' : 'odd' }}">
+    <a href="{{ route('notes.show', $note->id) }}">{{ $note->title }}</a>
+</li>
+@empty
+<p>No notes yet.</p>
+@endforelse
+@endsection
+```
+
+- `{{ $value }}` escapes HTML; `{!! $value !!}` writes it unescaped.
+  `{{-- comments --}}` are removed, and `@{{` and `@@` print literal
+  `{{` and `@`. `@verbatim ... @endverbatim` copies its contents.
+- Expressions support `$variables`, `->` and `?->` property access,
+  string, integer, float, boolean and null literals, `.` concatenation,
+  arithmetic, comparisons (`==`, `===`, `!=`, `!==`, `<`, `<=`, `>`,
+  `>=`), `!`, `&&`, `||`, `??`, and the ternary operator, with PHP's
+  truthiness and loose equality rules.
+- `@if`, `@elseif`, `@else`, `@unless`, `@isset`, `@empty`, and
+  `@hasSection` control output. `@foreach ($items as $item)`,
+  `@foreach ($items as $index => $item)`, and `@forelse ... @empty`
+  iterate an `Array<T>`, a fixed-size array, or a struct whose `items`
+  field is an `Array<T>`, such as `ModelPage` and `ModelCollection`.
+  `$loop` provides `index`, `iteration`, `remaining`, `count`, `first`,
+  `last`, `even`, `odd`, `depth`, and `parent`. `@break` and
+  `@continue` accept an optional condition.
+- `@extends`, `@section ... @endsection`, inline `@section('name',
+value)`, `@yield('name', default)`, and layout sections ending in
+  `@show` build layouts. A child view's sections take precedence.
+  `@include('partials.name')` renders a partial with the current
+  variables.
+- `@csrf` and `@method('PATCH')` emit the hidden form fields used by
+  `verifyCsrf` and method overrides. `old('field', default)` reads the
+  flashed old input, and `@error('field') ... @enderror` renders when a
+  validation redirect flashed an error for the field, with `$message`
+  bound to it. `@json($value)` encodes a value for a script block.
+- `route('name')` and `route('name', $parameter)` generate URLs after
+  `views.useRoutes(&app.routes)`. The one-parameter form fills the
+  route's only parameter. `count()`, `isset()`, `empty()`, and
+  `csrf_token()` are also available.
+
+`String` fields display as text, enums display their variant name, and
+null pointers are `null`. Displaying a struct or array is an error.
+Like Blade, a directive consumes the newline that follows it. Syntax and
+runtime errors throw, and `views.lastError` holds the view name, line, and
+message. Blade components, stacks, `@php`, `@for`, `@while`, `@switch`,
+`@auth`, and `@can` are not supported and are reported as errors.
+
 ## Providers and ownership
 
 Define a typed services struct for the dependencies your application uses.
@@ -458,6 +543,6 @@ bound frames, and uses the existing BPL packages for storage and validation.
 - [Goravel request lifecycle](https://docs.goravel.dev/architecture-concepts/request-lifecycle.html)
 
 BPL Laravel uses bpl-express's Linux HTTP implementation. Remaining work
-includes model relationships, implicit model binding, browser form handling,
-sessions and authentication integration, templates, queues, and broader
+includes Blade components, model relationships, implicit model binding, browser form handling,
+sessions and authentication integration, queues, and broader
 Artisan command support.

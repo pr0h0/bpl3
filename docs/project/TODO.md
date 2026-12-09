@@ -171,6 +171,10 @@ describes shipped APIs.
       to route groups, and route and global termination callbacks are supported.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
+      Runtime Blade views render struct data through reflection with
+      layouts, sections, includes, conditionals, loops with `$loop`,
+      escaping, `@csrf`, `@method`, `old()`, `@error`, `@json`, and
+      `route()`. Blade components, stacks, and `@auth`/`@can` remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input
