@@ -4,6 +4,60 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-863: `defer` could not use match bindings or a lambda's captures
+
+**Status**: Fixed
+
+A `defer` that used a variable bound by a `match` pattern, or one captured
+by the lambda around it, failed to compile with "Cannot resolve type for
+captured variable". Capturing for `defer` read the type from the table of
+declared locals, which those bindings never enter. It now uses the type the
+checker recorded on the identifier. Nested `defer` blocks relied on the same
+lookup. `tests/LanguageSpecControlFlow.test.ts` covers all three.
+
+### BUG-862: A shadowing local's initializer read the new, uninitialized variable
+
+**Status**: Fixed
+
+In `if (...) { local value: int = value + 1; }`, the type checker resolved
+the initializer's `value` to the outer local, but code generation bound the
+name to the new variable's storage before generating the initializer. The
+initializer read the uninitialized new variable, so the example printed 1
+instead of 100. The same happened when a local shadowed a global
+(`local count: int = count * 2;`). Copying `defer` captures hid the case
+inside deferred blocks; it surfaced when BUG-861 made them refer to the
+variables.
+
+Code generation now generates the initializer against the binding the name
+had before the declaration, then binds the new variable.
+`examples/shadowed_initializer` covers a nested block, a global and a
+deferred block.
+
+### BUG-861: `defer x.destroy()` cleaned up a stale copy of `x`
+
+**Status**: Fixed
+
+Deferred code ran against copies of the variables it used, taken when the
+`defer` statement ran. A cleanup deferred right after a declaration therefore
+saw the value as it was then. For a growing container this freed a buffer
+that had already been reallocated and leaked the new one: `local s: String
+= ...; defer s.destroy(); s.append(...)` freed the old buffer. Writes inside
+deferred code were rejected with `BPL_CAPTURED_VALUE_ASSIGNED`, since they
+would have gone to the copy (the BUG-356 fix). Code had to take a pointer
+first (`local owner: *T = &x; defer owner.destroy();`); bpl-laravel alone
+does this about 690 times.
+
+Deferred code now captures each local's address instead of its value, so
+it reads the variables when it runs and its writes reach them, as with Go's
+deferred closures. This is safe because deferred code always runs while the
+frame that registered it is live: at scope exit, or during a `throw`, which
+runs pending deferred code before jumping to the handler. The copy-only
+write check is gone. R-DEFER-5 in the specification, the control-flow and
+string guides, and the fuzzer's model of `defer` describe the new rule.
+`examples/defer_live_variables` and `tests/LanguageSpecControlFlow.test.ts`
+cover later changes, writes, loops, throws across frames, generics,
+parameters, arrays and lambdas.
+
 ### BUG-860: Interpolating a method result or field could fail with "Cannot access member 'toString'"
 
 **Status**: Fixed

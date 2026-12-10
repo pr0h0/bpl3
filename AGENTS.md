@@ -211,7 +211,7 @@ never count toward coverage, and an arm that can never run is an error.
   - `loop (init; cond; step) { ... }` (C-style for loop)
 - **Switch**: `switch (val) { case 1: ... break; default: ... break; }` on integer, string or enum values. Case labels must be literals (optionally negated) or enum variants. Every `case`/`default` body must end with `break`, `continue`, `return`, `throw` or `fallthrough`.
 - **Match**: `match (val) { Pattern => ... }`
-- **Defer**: `defer { ... }` (executes on scope exit or throw)
+- **Defer**: `defer { ... }` (executes on scope exit or throw). Deferred code uses the variables themselves, so `defer x.destroy();` cleans up `x` as it is at scope exit.
 
 ### Error Handling
 

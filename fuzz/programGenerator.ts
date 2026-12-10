@@ -2121,21 +2121,18 @@ class ProgramBuilder {
   }
 
   /**
-   * `defer printf(...)` inside a loop body. Deferred code runs against copies
-   * of the values it uses (R-DEFER-5), so it reads plain locals only: no
-   * globals, pointers or calls, which would observe later state.
+   * `defer printf(...)` or `defer { x = x + k; }` inside a loop body.
+   * Deferred code works on the variables themselves (R-DEFER-5): it reads
+   * their values at block exit, and its writes reach them. Calls stay out,
+   * since their side effects would move to block exit.
    */
   private deferStatement(): Stmt {
     const written = this.scope.filter(
-      (place) =>
-        !place.array &&
-        !place.readonly &&
-        place.type.kind === "int" &&
-        (place.code.startsWith("(*") || place.key.startsWith("g")),
+      (place) => !place.array && !place.readonly && place.type.kind === "int",
     );
     if (written.length > 0 && this.chance(0.4)) {
-      // `defer { *p += k; }`: pointers and globals are written at block exit,
-      // to whatever they hold then (R-DEFER-5 allows these writes).
+      // `defer { x += k; }`: locals, pointers and globals are written at
+      // block exit, from whatever they hold then (R-DEFER-5).
       const target = this.pick(written);
       const type = target.type as IntType;
       const delta = BigInt(this.int(1, 9));
@@ -2174,10 +2171,8 @@ class ProgramBuilder {
       exec: () => {
         throw new Error("defer statements run through execBlock");
       },
-      defer: (env) => {
-        const captured = convert(value.eval(env), type);
-        return () => this.out.push(`${label}=${captured}`);
-      },
+      defer: (env) => () =>
+        this.out.push(`${label}=${convert(value.eval(env), type)}`),
     };
   }
 

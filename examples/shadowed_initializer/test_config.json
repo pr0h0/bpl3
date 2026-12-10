@@ -1,0 +1,3 @@
+{
+  "expectedOutput": ["inner 100", "outer 99", "count 10", "deferred 3"]
+}

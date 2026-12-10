@@ -281,9 +281,16 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       const layout = new Map<string, number>();
       const fieldTypes: string[] = [];
 
+      const byReference = (
+        decl: AST.VariableDecl | AST.Parameter | AST.LambdaParameter,
+      ) => "captureByReference" in decl && decl.captureByReference === true;
       expr.capturedVariables.forEach((decl, i) => {
         layout.set(decl.name as string, i);
-        if ("typeAnnotation" in decl && decl.typeAnnotation) {
+        if (byReference(decl)) {
+          fieldTypes.push(
+            `${this.resolveType((decl as AST.VariableDecl).typeAnnotation!)}*`,
+          );
+        } else if ("typeAnnotation" in decl && decl.typeAnnotation) {
           fieldTypes.push(this.resolveType(decl.typeAnnotation));
         } else if ("type" in decl && decl.type) {
           // Handle captured parameters which have 'type' instead of 'typeAnnotation'
@@ -341,14 +348,19 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
             },
           );
         }
-        const ident: AST.IdentifierExpr = {
-          kind: "Identifier",
-          name: varName,
-          resolvedDeclaration: decl,
-          resolvedType: resType,
-          location: expr.location,
-        };
-        const val = this.generateExpression(ident);
+        let val: string;
+        if (byReference(decl)) {
+          val = this.localPointers.get(varName)!;
+        } else {
+          const ident: AST.IdentifierExpr = {
+            kind: "Identifier",
+            name: varName,
+            resolvedDeclaration: decl,
+            resolvedType: resType,
+            location: expr.location,
+          };
+          val = this.generateExpression(ident);
+        }
 
         const fieldPtr = this.newRegister();
         this.emit(

@@ -13,7 +13,6 @@ import {
 } from "./lowering/ImplicitConversions";
 import type { CheckerContext } from "./CheckerContext";
 import type { Symbol, SymbolTable } from "./SymbolTable";
-import { CaptureAnalyzer } from "./CaptureAnalyzer";
 import { evaluateConstantInitializer } from "../common/ConstantInitializer";
 import {
   ASSIGNMENT_TARGET_CONSTANT_CODE,
@@ -22,7 +21,6 @@ import {
   SWITCH_CASE_DUPLICATE_CODE,
   SWITCH_CASE_TERMINATOR_MISSING_CODE,
   ASM_FLAVOR_UNKNOWN_CODE,
-  CAPTURED_VALUE_ASSIGNED_CODE,
   BREAK_OUTSIDE_CONTEXT_CODE,
   CONDITION_TYPE_MISMATCH_CODE,
   CONTINUE_OUTSIDE_LOOP_CODE,
@@ -1922,20 +1920,6 @@ export function checkDefer(this: CheckerContext, stmt: AST.DeferStmt): void {
     this.inDefer = prevInDefer;
     this.loopDepth = prevLoopDepth;
     this.switchDepth = prevSwitchDepth;
-  }
-
-  // The block runs against copies of the values it uses, so a write that does
-  // not go through a pointer is discarded rather than reaching the variable it
-  // names.
-  for (const write of CaptureAnalyzer.findDiscardedWrites(stmt.statement)) {
-    this.addError(
-      new CompilerError(
-        `Cannot assign to '${write.name}' inside a defer block`,
-        "A defer block runs against copies of the values it uses, so this write would be discarded. Capture a pointer to the variable and write through it.",
-        write.node.location,
-        CAPTURED_VALUE_ASSIGNED_CODE,
-      ),
-    );
   }
 }
 

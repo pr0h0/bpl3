@@ -1849,7 +1849,7 @@ export class CodeGenerator extends StatementGenerator {
     let captureInfo:
       | {
           name: string;
-          fields: { name: string; type: string }[];
+          fields: { name: string; type: string; byReference?: boolean }[];
           releaseOnEntry?: boolean;
         }
       | undefined;
@@ -1868,6 +1868,8 @@ export class CodeGenerator extends StatementGenerator {
           return {
             name: decl.name as string,
             type: this.resolveType(type),
+            byReference:
+              "captureByReference" in decl && decl.captureByReference === true,
           };
         }),
       };

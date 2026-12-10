@@ -54,7 +54,7 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
     parentStruct?: AST.StructDecl | AST.EnumDecl,
     captureInfo?: {
       name: string;
-      fields: { name: string; type: string }[];
+      fields: { name: string; type: string; byReference?: boolean }[];
       releaseOnEntry?: boolean;
     },
   ): void;

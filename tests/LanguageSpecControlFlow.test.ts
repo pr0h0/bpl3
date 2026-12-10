@@ -310,45 +310,107 @@ frame main() ret int {
     ]);
   }, 120000);
 
-  // spec: R-DEFER-5
-  test("rejects assigning to an outer variable from deferred code", () => {
+  // spec: R-DEFER-5, R-LAMBDA-4
+  test("still rejects deferred writes to constants and lambda copies", () => {
     expectCheckDiagnostics([
       {
-        name: "defer-assign-outer-scalar",
-        source: `frame main() ret int {
-  local x: int = 1;
-  defer { x = 100; }
-  return x;
-}`,
-        code: "BPL_CAPTURED_VALUE_ASSIGNED",
+        name: "defer-assign-constant",
+        source:
+          "frame main() ret int { local const x: int = 1; defer { x = 5; } return x; }\n",
+        code: "BPL_ASSIGNMENT_TARGET_CONSTANT",
       },
       {
-        name: "defer-assign-outer-element",
-        source: `frame main() ret int {
-  local values: int[2];
-  defer { values[0] = 1; }
-  return values[0];
-}`,
+        name: "defer-lambda-assign-capture",
+        source:
+          "frame main() ret int { local x: int = 1; defer { local f: Lambda<void>() = || ret void { x = 5; }; f(); } return x; }\n",
         code: "BPL_CAPTURED_VALUE_ASSIGNED",
       },
+    ]);
+  }, 120000);
+
+  // spec: R-DEFER-5
+  test("deferred code reads and writes the variables themselves", () => {
+    expectCorrectnessSuite([
       {
-        name: "defer-update-outer-scalar",
-        source: `frame main() ret int {
-  local x: int = 1;
-  defer { x++; }
-  return x;
-}`,
-        code: "BPL_CAPTURED_VALUE_ASSIGNED",
-      },
-      {
-        name: "defer-tuple-assign-outer",
-        source: `frame main() ret int {
+        name: "defer-live-variables",
+        validateLlvm: true,
+        source: `extern printf(fmt: string, ...) ret int;
+struct Counter { n: int, }
+frame report() ret int {
   local x: int = 1;
   local y: int = 1;
-  defer { (x, y) = (2, 3); }
-  return x + y;
+  local values: int[2] = [0, 0];
+  local counter: Counter = Counter { n: 0 };
+  # Runs last: sees the writes of the deferred blocks below and the
+  # changes made after it was registered.
+  defer { printf("%d %d %d %d %d\\n", x, y, values[0], values[1], counter.n); }
+  defer { x = x + 100; }
+  defer { x++; }
+  defer { values[0] = 7; }
+  defer { (x, y) = (x * 2, 3); }
+  defer { counter.n = counter.n + 1; }
+  x = 5;
+  values[1] = 9;
+  counter.n = 40;
+  # The return value is evaluated before deferred code runs.
+  return x;
+}
+frame main() ret int {
+  printf("returned %d\\n", report());
+  return 0;
 }`,
-        code: "BPL_CAPTURED_VALUE_ASSIGNED",
+        expectedStdout: "111 3 7 9 41\nreturned 5\n",
+      },
+      {
+        // BUG-863: these bindings had no recorded type to capture.
+        name: "defer-match-lambda-and-nested-bindings",
+        validateLlvm: true,
+        source: `extern printf(fmt: string, ...) ret int;
+enum Opt { Some(int), None, }
+frame matched(o: Opt) {
+  match (o) {
+    Opt.Some(v) => { defer printf("match %d\\n", v); v = v + 1; },
+    Opt.None => printf("none\\n"),
+  }
+}
+frame adder() ret Lambda<int>(int) {
+  local k: int = 3;
+  return |a: int| ret int { defer printf("lambda %d %d\\n", k, a); a = a + k; return a; };
+}
+frame nested() {
+  local x: int = 1;
+  defer {
+    defer { x = x + 1; printf("inner %d\\n", x); }
+    x = x * 10;
+    printf("outer %d\\n", x);
+  }
+  x = 2;
+}
+frame main() ret int {
+  matched(Opt.Some(6));
+  local add: Lambda<int>(int) = adder();
+  printf("result %d\\n", add(4));
+  nested();
+  return 0;
+}`,
+        expectedStdout: "match 7\nlambda 3 7\nresult 7\nouter 20\ninner 21\n",
+      },
+      {
+        name: "defer-loop-control",
+        validateLlvm: true,
+        source: `extern printf(fmt: string, ...) ret int;
+frame main() ret int {
+  local i: int = 0;
+  loop (i < 4) {
+    defer { i = i + 1; }
+    if (i == 1) { continue; }
+    if (i == 3) { break; }
+    printf("%d ", i);
+  }
+  printf("end %d\\n", i);
+  return 0;
+}`,
+        expectedStdout: "0 2 end 4\n",
       },
     ]);
   }, 120000);

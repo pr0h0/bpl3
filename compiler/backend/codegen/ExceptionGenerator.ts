@@ -719,7 +719,9 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         const name = node.name;
         if (shadowedCaptureNames.has(name)) return;
         if (this.locals.has(name) && !captures.has(name)) {
-          captures.set(name, this.localTypes.get(name)!);
+          // Match bindings and a lambda's own captures are not in
+          // localTypes; the checked identifier always knows its type.
+          captures.set(name, node.resolvedType ?? this.localTypes.get(name)!);
         }
       }
 
@@ -909,7 +911,15 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
               const name = declaration.name as string;
               if (shadowedCaptureNames.has(name)) continue;
               if (this.locals.has(name) && !captures.has(name)) {
-                captures.set(name, this.localTypes.get(name)!);
+                captures.set(
+                  name,
+                  ("typeAnnotation" in declaration
+                    ? declaration.typeAnnotation
+                    : undefined) ??
+                    ("type" in declaration ? declaration.type : undefined) ??
+                    declaration.resolvedType ??
+                    this.localTypes.get(name)!,
+                );
               }
             }
           }
@@ -919,6 +929,10 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     };
     collectCaptures(stmt.statement);
 
+    // Deferred code runs while the enclosing frame is still live (at scope
+    // exit, or during a throw before the jump to the handler), so it captures
+    // each local's address and works on the variable itself rather than on a
+    // copy taken when the defer statement ran.
     const capturedVariables: AST.VariableDecl[] = [];
     for (const [name, type] of captures) {
       capturedVariables.push({
@@ -929,6 +943,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         typeAnnotation: type,
         location: uniqueLoc,
         initializer: undefined,
+        captureByReference: this.localPointers.has(name),
       } as AST.VariableDecl);
     }
 

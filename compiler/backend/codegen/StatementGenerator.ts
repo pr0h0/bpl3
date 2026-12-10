@@ -1194,7 +1194,7 @@ export abstract class StatementGenerator extends AsmGenerator {
     parentStruct?: AST.StructDecl | AST.EnumDecl,
     captureInfo?: {
       name: string;
-      fields: { name: string; type: string }[];
+      fields: { name: string; type: string; byReference?: boolean }[];
       releaseOnEntry?: boolean;
     },
   ): AST.IfStmt | undefined {
@@ -2507,6 +2507,15 @@ export abstract class StatementGenerator extends AsmGenerator {
       return;
     }
 
+    // A declaration may shadow a local of an enclosing block, whose value
+    // its own initializer can read (`local value: int = value + 1;`).
+    // Remember that binding so the initializer is generated against it.
+    const shadowed = {
+      isLocal: this.locals.has(decl.name),
+      pointer: this.localPointers.get(decl.name),
+      type: this.localTypes.get(decl.name),
+    };
+
     this.locals.add(decl.name);
 
     const typeNode =
@@ -2705,6 +2714,48 @@ export abstract class StatementGenerator extends AsmGenerator {
     }
 
     if (decl.initializer) {
+      // The new variable is not in scope in its own initializer: generate
+      // it against the binding the name had before, then bind the new one.
+      const name = decl.name as string;
+      const restoreName = (
+        isLocal: boolean,
+        pointer: string | undefined,
+        type: AST.TypeNode | undefined,
+      ) => {
+        if (isLocal) this.locals.add(name);
+        else this.locals.delete(name);
+        if (pointer !== undefined) this.localPointers.set(name, pointer);
+        else this.localPointers.delete(name);
+        if (type !== undefined) this.localTypes.set(name, type);
+        else this.localTypes.delete(name);
+      };
+      const declared = {
+        pointer: this.localPointers.get(name),
+        type: this.localTypes.get(name),
+      };
+      restoreName(shadowed.isLocal, shadowed.pointer, shadowed.type);
+      try {
+        this.generateVariableInitializer(decl, type, addr);
+      } finally {
+        restoreName(true, declared.pointer, declared.type);
+      }
+    }
+
+    this.registerAutoDestroy(
+      decl.name as string,
+      addr,
+      typeNode,
+      decl.location,
+    );
+  }
+
+  /** Generates `decl`'s initializer and stores it at `addr`. */
+  private generateVariableInitializer(
+    decl: AST.VariableDecl,
+    type: string,
+    addr: string,
+  ) {
+    if (decl.initializer) {
       const sourceTypeNode = decl.initializer.resolvedType!;
       const destTypeNode =
         decl.resolvedType || decl.typeAnnotation || sourceTypeNode;
@@ -2767,13 +2818,6 @@ export abstract class StatementGenerator extends AsmGenerator {
       }
       this.emit(`  store ${type} ${castVal}, ${type}* ${addr}`);
     }
-
-    this.registerAutoDestroy(
-      decl.name as string,
-      addr,
-      typeNode,
-      decl.location,
-    );
   }
 
   protected generateReturn(stmt: AST.ReturnStmt) {
@@ -3423,7 +3467,7 @@ export abstract class StatementGenerator extends AsmGenerator {
     parentStruct?: AST.StructDecl | AST.EnumDecl,
     captureInfo?: {
       name: string;
-      fields: { name: string; type: string }[];
+      fields: { name: string; type: string; byReference?: boolean }[];
       releaseOnEntry?: boolean;
     },
   ) {
@@ -3727,6 +3771,18 @@ export abstract class StatementGenerator extends AsmGenerator {
           this.emit(
             `  ${fieldPtr} = getelementptr inbounds ${structType}, ${structType}* ${ctxPtr}, i32 0, i32 ${index}`,
           );
+
+          if (field.byReference) {
+            // The capture holds the variable's address: use it as the
+            // local's storage so reads and writes reach the variable.
+            const address = this.newRegister();
+            this.emit(
+              `  ${address} = load ${field.type}*, ${field.type}** ${fieldPtr}`,
+            );
+            this.locals.add(field.name);
+            this.localPointers.set(field.name, address);
+            return;
+          }
 
           const val = this.newRegister();
           this.emit(

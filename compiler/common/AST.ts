@@ -450,6 +450,11 @@ export interface VariableDecl extends ASTNode {
   name: string | DestructuringPattern[]; // Simple name or (possibly nested) destructuring
   typeAnnotation?: TypeNode;
   initializer?: Expression;
+  /**
+   * A defer callback's capture of an enclosing local: the capture holds the
+   * local's address, so deferred code reads and writes the variable itself.
+   */
+  captureByReference?: boolean;
 }
 
 export interface FunctionAttribute extends ASTNode {

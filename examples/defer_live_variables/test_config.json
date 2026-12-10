@@ -1,0 +1,17 @@
+{
+  "expectedOutput": [
+    "destroy length=2",
+    "calls=11",
+    "returned=10",
+    "unwind depth=2 state=200",
+    "unwind depth=1 state=100",
+    "caught stop",
+    "loop item=10",
+    "loop item=11",
+    "generic current=8",
+    "generic=8",
+    "parameter=6",
+    "lambda inner=7",
+    "values[2]=30"
+  ]
+}

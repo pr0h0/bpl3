@@ -755,12 +755,12 @@ switch (val) {
 - **[R-DEFER-4]** A deferred block cannot return a value
   (`BPL_DEFER_RETURN_VALUE_INVALID`). An exception thrown by deferred code
   propagates like any other exception.
-- **[R-DEFER-5]** Assigning to a variable declared outside a deferred block is
-  rejected (`BPL_CAPTURED_VALUE_ASSIGNED`), because the block runs against
-  copies of the values it uses and the write would be discarded. Capture a
-  pointer and write through it to change the original. Writing through a
-  pointer or a slice element, to a global, or to the block's own locals is
-  allowed, because a slice borrows storage it does not own (R-ARR-3).
+- **[R-DEFER-5]** Deferred code works on the variables themselves, not on
+  copies taken when the `defer` statement ran. It reads each variable's value
+  at the moment it runs, so `defer buffer.destroy();` releases the buffer as
+  it is at scope exit, and its assignments reach the variables they name.
+  The variables are still live when deferred code runs, including during a
+  `throw`, which runs deferred code before transferring to the handler.
 
 ```bpl
 frame processFile(path: string) {
