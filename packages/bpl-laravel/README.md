@@ -3245,6 +3245,11 @@ return [
 ];
 ```
 
+`lang:publish`, registered by `MakeCommands`, writes Laravel 13's
+`auth.php`, `pagination.php`, `passwords.php`, and `validation.php` to
+`lang/en`. It keeps files that exist unless `--force` is given, and
+`--existing` overwrites only the files already published.
+
 The PHP reader supports the subset these files use:
 
 - the `<?php` tag, `declare(...)` and comments;
@@ -3330,6 +3335,7 @@ starter layout under `basePath`:
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
 | `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
 | `make:queue-batches-table`                           | a `create_job_batches_table` migration                                 |
+| `lang:publish [--existing] [--force]`                | `lang/en/{auth,pagination,passwords,validation}.php`                   |
 
 Class names are StudlyCase and file names are their snake_case form.
 Migration names are snake_case. As in Laravel, `create_<table>_table` gets a

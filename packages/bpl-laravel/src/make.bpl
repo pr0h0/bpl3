@@ -1,4 +1,5 @@
 import [Console] from "./console.bpl";
+import langStubCount, langStubName, langStubSource from "./lang_stubs.bpl";
 import [FS] from "std/fs.bpl";
 import [DateTime] from "std/date.bpl";
 import [Array] from "std/array.bpl";
@@ -200,6 +201,49 @@ struct MakeCommands {
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
         console.register("make:queue-batches-table", "Create a migration for the batches database table", this.makeQueueBatchesTable);
+        console.register("lang:publish", "Publish all language files that are available for customization [--existing] [--force]", this.langPublish);
+    }
+
+    # Laravel's lang:publish: copies the framework's auth, pagination,
+    # passwords and validation files to lang/en. Existing files are kept
+    # unless --force; --existing overwrites only the files already there.
+    frame langPublish(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local existing: bool = false;
+        local force: bool = false;
+        loop (local i: int = 0; i < argc; i = i + 1) {
+            if (strcmp(argv[i], "--existing") == 0) {
+                existing = true;
+            } else if (strcmp(argv[i], "--force") == 0) {
+                force = true;
+            } else {
+                return this.usage("lang:publish [--existing] [--force]");
+            }
+        }
+        local folder: StringBuilder = StringBuilder.new(64);
+        local folderOwner: *StringBuilder = &folder;
+        defer folderOwner.destroy();
+        this.path(&folder, "lang/en");
+        if (!FS.mkdirp(folder.toString())) {
+            printf("Cannot create %s\n", folder.toString());
+            return 1;
+        }
+        loop (local index: int = 0; index < langStubCount(); index = index + 1) {
+            local target: StringBuilder = StringBuilder.new(96);
+            local targetOwner: *StringBuilder = &target;
+            defer targetOwner.destroy();
+            target.append(folder.toString());
+            target.appendChar('/');
+            target.append(langStubName(index));
+            local present: bool = FS.exists(target.toString());
+            if ((!existing && (!present || force)) || (existing && present)) {
+                if (!FS.writeFile(target.toString(), langStubSource(index))) {
+                    printf("Cannot write %s\n", target.toString());
+                    return 1;
+                }
+            }
+        }
+        printf("Language files published successfully.\n");
+        return 0;
     }
 
     frame path(this: *MakeCommands, out: *StringBuilder, directory: string) {

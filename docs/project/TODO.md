@@ -417,8 +417,8 @@ describes shipped APIs.
       <group>.php, with group JSON as a fallback) with fallback locales,
       :placeholder replacements, `trans_choice` conditions and plural
       rules, and Blade's `__`, `trans`, `trans_choice`, `@lang` and
-      `@choice`; `lang:publish` and package namespaces
-      remain open.
+      `@choice`, and `lang:publish` writes Laravel's lang/en files;
+      package namespaces remain open.
 
 ### Near-term reliability
 

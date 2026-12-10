@@ -40,6 +40,7 @@ import [CategoryObserver] from "./app/observers/category_observer.bpl";
 import [ModelEvents] from "bpl-laravel/sqlite";
 import [Notifiable], [Notification], [Notifier] from "bpl-laravel/notifications";
 import [Mailer], [MailMessage] from "bpl-laravel/mail";
+import [Translator], [Replacements] from "bpl-laravel/translation";
 import [String] from "std/string.bpl";
 import printf from "std/c.bpl";
 
@@ -73,6 +74,19 @@ frame main() ret int {
     local welcome: MailMessage = MailMessage.new();
     welcomeMail.build(&welcome, &markdown);
     printf("markdown=%s|%s\n", welcome.getSubject(), welcome.getText());
+    local translator: Translator = Translator.new("lang", "en");
+    local replace: Replacements = Replacements.new();
+    replace.set("attribute", "email");
+    replace.set("max", "5");
+    local required: String = translator.get("validation.required", &replace);
+    local maxString: String = translator.get("validation.max.string", &replace);
+    local failed: String = translator.get("auth.failed", &replace);
+    printf("lang=%s|%s|%s\n", required.data, maxString.data, failed.data);
+    required.destroy();
+    maxString.destroy();
+    failed.destroy();
+    replace.destroy();
+    translator.destroy();
     welcome.destroy();
     markdown.destroy();
     views.destroy();
@@ -194,6 +208,31 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "View [resources/views/mail/welcome.blade.html] created successfully.\nMail [app/mail/welcome_mail.bpl] created successfully.\n",
       );
       expect(run("make:mail", "Other", "--markdown=../x").status).toBe(2);
+      // lang:publish copies Laravel's lang/en files, keeps edits unless
+      // --force, and --existing touches only files already published.
+      const published = "Language files published successfully.\n";
+      expect(ok("lang:publish")).toBe(published);
+      const langFile = (name: string) => join(app, "lang", "en", name);
+      const auth = readFileSync(langFile("auth.php"), "utf8");
+      expect(auth).toContain(
+        "'failed' => 'These credentials do not match our records.',",
+      );
+      expect(readFileSync(langFile("validation.php"), "utf8")).toContain(
+        "'required' => 'The :attribute field is required.',",
+      );
+      writeFileSync(
+        langFile("auth.php"),
+        "<?php\nreturn ['failed' => 'Edited'];\n",
+      );
+      ok("lang:publish");
+      expect(readFileSync(langFile("auth.php"), "utf8")).toContain("Edited");
+      rmSync(langFile("pagination.php"));
+      ok("lang:publish", "--existing", "--force");
+      expect(existsSync(langFile("pagination.php"))).toBe(false);
+      expect(readFileSync(langFile("auth.php"), "utf8")).toBe(auth);
+      ok("lang:publish", "--force");
+      expect(existsSync(langFile("pagination.php"))).toBe(true);
+      expect(run("lang:publish", "--bogus").status).toBe(2);
       expect(ok("make:seeder", "CategorySeeder")).toBe(
         "Seeder [database/seeders/category_seeder.bpl] created successfully.\n",
       );
@@ -311,6 +350,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "categories=1\nfactory=2 count=3\nmail=Order Shipped\n" +
           "markdown=Welcome Mail|:\n\n# Introduction\n\nThe body of your message.\n\nButton Text: \n\nThanks,\n\n" +
           `© ${new Date().getUTCFullYear()} . All rights reserved.\n\n` +
+          "lang=The email field is required.|The email field must not be greater than 5 characters.|These credentials do not match our records.\n" +
           "notification=Invoice Paid\nobserver=1\n",
       );
     } finally {
