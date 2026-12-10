@@ -7,14 +7,15 @@ foundation; it is not a complete public deployment or account-management system.
 From the repository root:
 
 ```bash
-bun index.ts build examples/college_web/main.bpl -l sqlite3 -l sodium -o examples/college_web/college-web
+bun index.ts build examples/college_web/main.bpl -l sqlite3 -o examples/college_web/college-web
 cd examples/college_web
 ./college-web
 ```
 
-If only Linux runtime libraries are available, replace the two `-l` options with
-`--clang-flag=-l:libsqlite3.so.0 --clang-flag=-l:libsodium.so.23`. No host packages
-are installed by the app. It requires native SQLite and libsodium libraries.
+If only Linux runtime libraries are available, replace `-l sqlite3` with
+`--clang-flag=-l:libsqlite3.so.0`. No host packages are installed by the app. It
+requires native SQLite and libsodium libraries; libsodium is loaded at startup
+rather than linked.
 
 Open **http://127.0.0.1:3000**, create an account, and sign in. Usernames use 3–32
 lowercase letters/digits/underscores; registration passwords require 12–256 UTF-8

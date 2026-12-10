@@ -1,37 +1,30 @@
 import [String] from "std/string.bpl";
+import [Entropy] from "std/entropy.bpl";
+import [Sha256] from "std/sha256.bpl";
+import [Hmac] from "std/hmac.bpl";
+import [Argon2], [Argon2Params], [Argon2Variant] from "bpl-argon2";
 export [AuthCrypto];
-extern sodium_init() ret int;
-extern crypto_pwhash_str_alg(out: string, password: string, bytes: ulong, ops: ulong, memory: ulong, algorithm: int) ret int;
-extern crypto_pwhash_str_verify(encoded: string, password: string, bytes: ulong) ret int;
-extern crypto_pwhash_opslimit_interactive() ret ulong;
-extern crypto_pwhash_memlimit_interactive() ret ulong;
-extern crypto_pwhash_alg_argon2id13() ret int;
-extern randombytes_buf(out: *void, bytes: ulong);
-extern crypto_hash_sha256(out: *void, input: string, bytes: ulong) ret int;
-extern sodium_memcmp(a: string, b: string, bytes: ulong) ret int;
-extern sodium_memzero(data: *void, bytes: ulong);
 extern strlen(text: string) ret ulong;
+# glibc 2.25+; unlike memset, the compiler never elides it.
+extern explicit_bzero(data: *void, size: ulong);
 struct AuthCrypto {
+    # Loads libsodium (through bpl-argon2) so a missing library fails at
+    # startup rather than on the first login.
     frame init() {
-        if (sodium_init() < 0) {
-            throw "Cannot initialize authentication crypto";
-        }
+        Argon2.load();
     }
+    # Argon2id with libsodium's interactive limits: 64 MiB, two passes.
     frame passwordHash(password: string) ret String {
         if ((password == nullptr) || (strlen(password) < 12) || (strlen(password) > 256)) {
             throw "Password must contain 12 to 256 bytes";
         }
-        local out: char[128];
-        if (crypto_pwhash_str_alg(cast<string>(&out[0]), password, strlen(password), crypto_pwhash_opslimit_interactive(), crypto_pwhash_memlimit_interactive(), crypto_pwhash_alg_argon2id13()) != 0) {
-            throw "Cannot hash password";
-        }
-        return String.new(cast<string>(&out[0]));
+        return Argon2.hash(Argon2Variant.Argon2id, password, Argon2Params.of(65536, 2, 1));
     }
     frame verify(encoded: string, password: string) ret bool {
         if ((encoded == nullptr) || (password == nullptr) || (strlen(password) > 256)) {
             return false;
         }
-        return crypto_pwhash_str_verify(encoded, password, strlen(password)) == 0;
+        return Argon2.verify(password, encoded);
     }
     frame hex(bytes: *u8) ret String {
         local out: char[65];
@@ -45,7 +38,7 @@ struct AuthCrypto {
     }
     frame token() ret String {
         local bytes: u8[32];
-        randombytes_buf(&bytes[0], 32);
+        Entropy.bytes(&bytes[0], 32);
         return AuthCrypto.hex(&bytes[0]);
     }
     frame tokenValid(value: string) ret bool {
@@ -64,20 +57,18 @@ struct AuthCrypto {
             throw "Cannot digest a null token";
         }
         local bytes: u8[32];
-        if (crypto_hash_sha256(&bytes[0], value, strlen(value)) != 0) {
-            throw "Cannot digest session token";
-        }
+        Sha256.digest(cast<*u8>(value), cast<long>(strlen(value)), &bytes[0]);
         return AuthCrypto.hex(&bytes[0]);
     }
     frame equalToken(a: string, b: string) ret bool {
         if (!AuthCrypto.tokenValid(a) || !AuthCrypto.tokenValid(b)) {
             return false;
         }
-        return sodium_memcmp(a, b, 64) == 0;
+        return Hmac.equal(cast<*u8>(a), cast<*u8>(b), 64);
     }
     frame wipe(data: string, size: ulong) {
         if (data != nullptr) {
-            sodium_memzero(data, size);
+            explicit_bzero(cast<*void>(data), size);
         }
     }
 }

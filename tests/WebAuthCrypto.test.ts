@@ -18,9 +18,11 @@ test.skipIf(process.platform !== "linux" || !sodium.includes("/"))(
       if(!AuthCrypto.verify(first.data,"correct-test-password")||AuthCrypto.verify(first.data,"incorrect-password")){return 2;}
       local a:String=AuthCrypto.token();local b:String=AuthCrypto.token();if(!AuthCrypto.tokenValid(a.data)||!AuthCrypto.tokenValid(b.data)||AuthCrypto.equalToken(a.data,b.data)||!AuthCrypto.equalToken(a.data,a.data)){return 3;}
       local digest:String=AuthCrypto.digest(a.data);if(!AuthCrypto.tokenValid(digest.data)||strcmp(digest.data,a.data)==0){return 4;}
+      local known:String=AuthCrypto.digest("abc");if(strcmp(known.data,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")!=0){return 5;}
+      local secret:char[4];secret[0]='a';secret[1]='b';secret[2]='c';secret[3]=0;AuthCrypto.wipe(cast<string>(&secret[0]),3);if(secret[0]!=0||secret[2]!=0){return 6;}known.destroy();
       first.destroy();second.destroy();a.destroy();b.destroy();digest.destroy();return 0;
     }`,
-      ["--clang-flag=-l:libsodium.so.23"],
+      [],
     );
   },
   90000,
@@ -45,7 +47,7 @@ test.skipIf(
       if(!auth.secure){return 1;}local res:Response=Response.new(-1);auth.cookie(&res,"test","0");
       if(strstr(res.headers.get("Set-Cookie").unwrap(),"; Secure")==nullptr){return 2;}res.destroy();auth.destroy();db.close();return 0;
     }`,
-      ["--clang-flag=-l:libsodium.so.23", "--clang-flag=-l:libsqlite3.so.0"],
+      ["--clang-flag=-l:libsqlite3.so.0"],
     );
   },
   90000,
@@ -78,7 +80,7 @@ frame main()ret int{
  if(cookies.len()!=3||strstr(cookies.get(2),"Max-Age=0")==nullptr){cookies.destroy();return 3;}
  cookies.destroy();return 0;
 }`,
-      ["--clang-flag=-l:libsodium.so.23", "--clang-flag=-l:libsqlite3.so.0"],
+      ["--clang-flag=-l:libsqlite3.so.0"],
     );
   },
   90000,

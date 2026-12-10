@@ -1,17 +1,19 @@
 # bpl-auth
 
-Optional authentication for the Linux BPL web stack. Passwords use libsodium
-Argon2id with its interactive settings (currently 64 MiB per hash); random
-256-bit session tokens use libsodium's random generator. No cryptographic
-algorithms are implemented in BPL. See the
-[libsodium password API](https://doc.libsodium.org/password_hashing/default_phf).
+Optional authentication for the Linux BPL web stack. Passwords are Argon2id
+hashes from [bpl-argon2](../bpl-argon2/README.md) with libsodium's interactive
+settings (64 MiB and two passes per hash); bpl-argon2 loads libsodium at run
+time, so it is not a link dependency. Random 256-bit session tokens come from
+`std/entropy.bpl`, are stored as SHA-256 digests (`std/sha256.bpl`) and are
+compared in constant time (`Hmac.equal`).
 
-Link SQLite and libsodium when building an app that uses this package:
+Link SQLite when building an app that uses this package, and install
+libsodium (`libsodium.so.23`) on the machine that runs it:
 
 ```bash
-bun index.ts build app.bpl -l sqlite3 -l sodium -o app
-# Linux versioned runtime libraries, when development symlinks are absent:
-bun index.ts build app.bpl --clang-flag=-l:libsqlite3.so.0 --clang-flag=-l:libsodium.so.23 -o app
+bun index.ts build app.bpl -l sqlite3 -o app
+# Linux versioned runtime library, when development symlinks are absent:
+bun index.ts build app.bpl --clang-flag=-l:libsqlite3.so.0 -o app
 ```
 
 `Auth.new(&database, "https://your-app.example", true)` initializes the schema

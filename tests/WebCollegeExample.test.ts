@@ -48,7 +48,6 @@ test.skipIf(
           "-O",
           "3",
           "--clang-flag=-l:libsqlite3.so.0",
-          "--clang-flag=-l:libsodium.so.23",
           "-o",
           exe,
         ],

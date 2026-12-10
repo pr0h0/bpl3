@@ -258,7 +258,7 @@ frame main()ret int{
  q=db.prepare("SELECT count(*) FROM auth_sessions");if(!q.step()||q.integer(0)!=1){return 3;}q.close();
  req.destroy();res.destroy();auth.destroy();db.close();return 0;
 }`,
-        ["--clang-flag=-l:libsqlite3.so.0", "--clang-flag=-l:libsodium.so.23"],
+        ["--clang-flag=-l:libsqlite3.so.0"],
       );
     } finally {
       rmSync(dir, { force: true, recursive: true });

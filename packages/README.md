@@ -21,7 +21,7 @@ packages/package-name -o packages/package-name` before distributing them.
 | [bpl-rate-limit](bpl-rate-limit/README.md)         | Shared request throttling middleware                                          | SQLite 3.35+                           |
 | [bpl-passport](bpl-passport/README.md)             | Named authentication strategies                                               | Uses bpl-express                       |
 | [bpl-passport-local](bpl-passport-local/README.md) | Bounded username/password JSON strategy                                       | Linux/glibc credential wiping          |
-| [bpl-auth](bpl-auth/README.md)                     | Passwords, revocable sessions, CSRF                                           | SQLite and libsodium                   |
+| [bpl-auth](bpl-auth/README.md)                     | Passwords, revocable sessions, CSRF                                           | SQLite; libsodium loaded on use        |
 | [bpl-csv](bpl-csv/README.md)                       | Optional CSV downloads and reports                                            | None                                   |
 | [bpl-sqlite](bpl-sqlite/README.md)                 | Prepared statements, migrations, WAL and online backups                       | Link native SQLite                     |
 | [bpl-json](bpl-json/README.md)                     | Dynamic JSON values: strict parsing, editing, serialization                   | None                                   |

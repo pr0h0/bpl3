@@ -120,7 +120,8 @@ all related enhancements or platform support are complete.
       plain-HTTP keep-alive with pipelining, wildcard captures, static caching
       headers), synchronous HTTP/HTTPS client, optional TLS, middleware
       (including buffered multipart/form-data), validation, rate limiting,
-      authentication, database/SQLite, templates, and CSV; see
+      authentication (Argon2id through `bpl-argon2`, with libsodium loaded
+      at run time rather than linked), database/SQLite, templates, and CSV; see
       [packages/README.md](../../packages/README.md).
       The socket stack targets Linux IPv4. HTTP/2, keep-alive over TLS,
       streaming uploads, broader networking and portability remain open; see

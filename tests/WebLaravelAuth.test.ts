@@ -340,7 +340,7 @@ frame main(argc: int, argv: *string) ret int {
           "3",
           "-o",
           exe,
-          ...libraries.map((library) => `--clang-flag=-l:${library}`),
+          "--clang-flag=-l:libsqlite3.so.0",
         ],
         { encoding: "utf8", timeout: 120_000 },
       );
