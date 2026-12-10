@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-859: Scheduled tasks with `*/1` in a day field ran on the wrong days
+
+**Status**: Fixed
+
+bpl-laravel's cron parser treated any `*` without a step greater than 1 as
+an unrestricted day field. dragonmantank/cron-expression, which Laravel
+uses, only treats an exact `*` or `?` that way. Any other day-of-month
+value, including `*/1`, makes both day fields restricted, and a day that
+matches either one runs. So `0 0 */1 * 1` ran every day in Laravel but
+only on Mondays here. The parser also accepted `5/10`, which dragonmantank
+rejects, and expanded oversized steps differently.
+
+The parser moved to the standalone `bpl-cron` package, which follows
+dragonmantank's rules. `tests/CronPackage.test.ts` covers these cases.
+
 ### BUG-858: The `ipv6` validation rule accepted nine-group addresses
 
 **Status**: Fixed

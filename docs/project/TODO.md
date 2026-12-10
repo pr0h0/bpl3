@@ -379,7 +379,8 @@ describes shipped APIs.
       RateLimited, ThrottlesExceptions), InteractsWithQueue (`attempts`,
       `release`, `delete`, `fail`) and job `failed()` handlers are
       implemented. The
-      task scheduler runs commands and callbacks on cron expressions with
+      task scheduler runs commands and callbacks on cron expressions (the
+      standalone `bpl-cron` package, dragonmantank syntax) with
       Laravel's frequency helpers, time windows, filters, environments,
       hooks and overlap locks through `schedule:run`, `schedule:list`,
       `schedule:test` and `schedule:work` (UTC only). The mailer builds

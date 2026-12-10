@@ -11,6 +11,7 @@ const README_PACKAGES = [
   "bpl-aes",
   "bpl-argon2",
   "bpl-bcrypt",
+  "bpl-cron",
   "bpl-ip",
   "bpl-cache",
   "bpl-csv",
@@ -76,6 +77,7 @@ test("new package archives install with their dependencies and run outside the c
       "bpl-argon2",
       "bpl-aes",
       "bpl-ip",
+      "bpl-cron",
     ]) {
       const install = spawnSync(
         "bun",
@@ -103,6 +105,7 @@ import [Bcrypt] from "bpl-bcrypt";
 import [Argon2], [Argon2Params], [Argon2Variant] from "bpl-argon2";
 import [Aes], [AesCipher] from "bpl-aes";
 import [Ip] from "bpl-ip";
+import [CronExpression] from "bpl-cron";
 import [App], [Request] from "bpl-express";
 import [String] from "std/string.bpl";
 extern strcmp(a: string, b: string) ret int;
@@ -157,6 +160,8 @@ frame main() ret int {
     local produced: int = Aes.encrypt(cipher, &key[0], &iv[0], cast<*u8>("hello"), 5, &sealed[0], nullptr);
     if (Aes.decrypt(cipher, &key[0], &iv[0], &sealed[0], produced, &opened[0], nullptr) != 5) { return 9; }
     if (!Ip.inRanges("10.1.2.3", "fe80::/10, 10.0.0.0/8") || Ip.isV6("1:2:3:4:5:6::1.2.3.4")) { return 10; }
+    local cron: CronExpression = CronExpression.parse("@daily");
+    if (cron.next(1704067230) != 1704153600) { return 11; }
     return 0;
 }`,
     );

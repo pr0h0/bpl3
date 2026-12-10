@@ -243,7 +243,7 @@ tick 2
           // Day of month and weekday both restricted: either matches.
           `0 0 13 * 5 -> ${Date.UTC(2026, 11, 11) / 1000}`,
           `0 0 29 2 * -> ${Date.UTC(2028, 1, 29) / 1000}`,
-          "Invalid CRON expression: expected five fields",
+          "* * * * is not a valid CRON expression",
           "Invalid CRON field value 60 at position 0",
           "Invalid CRON field value 8 at position 4",
           "Invalid CRON field value */0 at position 0",

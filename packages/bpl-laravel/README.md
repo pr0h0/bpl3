@@ -2381,11 +2381,13 @@ run while the previous one holds its lock; give the schedule a cache with
 `schedule.useCache(&cache)`. `name(label)` (or `description`) labels the
 task. Times are UTC, Laravel's default application timezone.
 
-`CronExpression.parse(expression)` accepts `*`, lists, ranges, steps, month
-and weekday names, `?`, 7 for Sunday, and `L` for the last day of the month;
-when both day fields are restricted, either matches. `matches(timestamp)`
-tests a minute and `next(timestamp)` finds the next due one. Invalid fields
-throw "Invalid CRON field value X at position N".
+`CronExpression` comes from the standalone `bpl-cron` package (see its
+README), which reads expressions as Laravel's dragonmantank/cron-expression
+does: `@daily`-style aliases, `L`, `LW` and `15W` in the day of the month,
+`5L` and `2#3` in the day of the week, and either day field matching when
+both are restricted. `matches(timestamp)` tests a minute, and
+`next(timestamp)` and `previous(timestamp)` find the neighbouring due
+ones.
 
 `ScheduleCommands.new(&schedule)` registers:
 
