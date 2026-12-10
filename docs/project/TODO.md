@@ -175,9 +175,14 @@ describes shipped APIs.
       application's definition, `config:cache`/`config:clear`/`config:show`,
       and a cached boot that skips `.env`. The bound repository feeds the
       encrypter, URL generator, cache, mailer, notifier, storage,
-      `Environment` and `key:generate`. Still open: per-file configuration
-      modules (one definition function stands in for config/*.php),
-      `config:publish`, and repository use by the remaining components
+      `Environment` and `key:generate`. `config/*.php` files are evaluated
+      by a PHP expression subset (env(), casts, `::class`, *_path(),
+      spreads, `fn` callbacks, Str::slug, parse_url and string/array
+      helpers) and merged as LoadConfiguration does, mergeable options
+      included; Laravel 13's skeleton files load unchanged. Still open:
+      config subdirectories, closures other than arrow functions, PHP
+      functions outside the subset, `config:publish`, and repository use
+      by the remaining components
       that take settings as arguments (database paths, session options).
       `bpl-laravel/log` has Laravel's LogManager and Log facade over
       config/logging.php: single, daily (with rotation), stack, errorlog and

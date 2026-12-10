@@ -85,6 +85,65 @@ before. `Config.current()` returns a borrowed view of the bound repository
 (destroying the view does nothing) and throws when none is bound.
 `loadedFromCache` says which path the boot took.
 
+### config/\*.php files
+
+Between the defaults and `define`, `Config.load` reads the application's
+`config/*.php` files the way LoadConfiguration does. Laravel's own skeleton
+files load unchanged. Each `<name>.php` is merged over the defaults under
+`<name>`, so its top-level options replace them. The mergeable options
+(`logging.channels`, `database.connections`, `cache.stores`,
+`filesystems.disks`, `mail.mailers`, `queue.connections`,
+`broadcasting.connections`, `auth.guards`, `auth.providers` and
+`auth.passwords`) add their entries instead, so a file with one extra
+logging channel keeps the framework's other channels. Lists become JSON
+arrays, and `config:cache` includes the files.
+
+The files are evaluated rather than run, by a PHP expression subset:
+
+```php
+<?php
+
+use App\Models\Product as Item;
+
+return [
+    'model' => Item::class,
+    'debug' => (bool) env('APP_DEBUG', false),
+    'prefix' => env('CACHE_PREFIX', Str::slug((string) env('APP_NAME', 'laravel')).'-cache-'),
+    'keys' => [...array_filter(explode(',', (string) env('APP_PREVIOUS_KEYS', '')))],
+    'path' => storage_path('logs/audit.log'),
+    'ttl' => 60 * 60 * 24,
+    'options' => extension_loaded('pdo_mysql') ? array_filter([...], fn ($value) => $value !== null) : [],
+];
+```
+
+- **Values:** literals, arrays (with `...` unpacking) and `use` imports
+  with `X::class`.
+- **Operators:** `.`, `+`, `-`, `*`, `/`, `%`, `===`, `!==`, `==`, `!=`,
+  `!`, `&&`, `||`, `??`, `?:`, ternaries and the `(int)`, `(bool)`,
+  `(string)`, `(float)` and `(array)` casts.
+- **Constants:** the syslog facilities (`LOG_USER`, `LOG_LOCAL0`–`7`),
+  `PHP_URL_*`, `PHP_EOL`, `DIRECTORY_SEPARATOR`, `PHP_INT_MAX` and
+  `ARRAY_FILTER_USE_*`. Class constants such as `Mysql::ATTR_SSL_CA`
+  evaluate to their own name.
+- **Functions:**
+  - `env()`, which also strips surrounding quotes from the value.
+  - The `*_path()` helpers. Their paths are project-relative when the base
+    is `.` and absolute under an absolute base.
+  - `trim`, `rtrim`, `ltrim`, `explode`, `implode`, `array_filter` (with an
+    `fn` callback and `ARRAY_FILTER_USE_KEY`/`BOTH`), `array_merge`,
+    `array_values` and `str_replace`.
+  - `strtolower`, `strtoupper`, `ucfirst`, `lcfirst`, `parse_url`, and
+    `intval`, `boolval`, `strval` and `floatval`.
+  - `extension_loaded`, which is always false.
+  - `Str::slug` (ASCII; other letters are dropped, not transliterated),
+    `Str::lower` and `Str::upper`.
+- **Evaluation:** both branches of a ternary are evaluated, since nothing
+  has side effects.
+- **Errors:** anything else stops the boot with
+  `config/<file>: Invalid PHP array file: unsupported function name() on
+line <n>`.
+- **Not read:** files in subdirectories of `config/`.
+
 The repository follows `Illuminate\Config\Repository` over JSON values:
 objects are associative arrays and arrays are lists.
 

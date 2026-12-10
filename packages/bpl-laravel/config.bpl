@@ -7,13 +7,15 @@ import [Console] from "./src/console.bpl";
 import [Environment] from "./src/environment.bpl";
 import phpAppendFloat, phpIsIntegerText from "./src/php_value.bpl";
 import phpJsonWrite from "./src/php_json.bpl";
+import phpConfigFile from "./src/php_array.bpl";
 import configBind, configUnbind, configBound, configEnvValue, configLookupRoot from "./src/config_store.bpl";
 import [Json], [JsonError], [JsonKind], [JsonValue] from "bpl-json";
 import [Env] from "std/env.bpl";
-import [FS] from "std/fs.bpl";
+import [Array] from "std/array.bpl";
+import [FS], [FileInfo] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import atoi, free, malloc, printf, strcmp, strlen from "std/c.bpl";
+import atoi, free, malloc, printf, snprintf, strcmp, strlen, strncmp from "std/c.bpl";
 
 export [Config];
 export [ConfigCommands];
@@ -175,6 +177,32 @@ frame configNextIndex(array: *JsonValue) ret long {
         }
     }
     return next;
+}
+
+global CONFIG_FILE_ERROR: char[320];
+
+# LoadConfiguration::mergeableOptions: the options of a framework file whose
+# entries an application file adds to rather than replaces.
+frame configMergeable(file: string, option: string) ret bool {
+    if (strcmp(file, "auth") == 0) {
+        return (strcmp(option, "guards") == 0) || (strcmp(option, "providers") == 0) || (strcmp(option, "passwords") == 0);
+    }
+    if ((strcmp(file, "broadcasting") == 0) || (strcmp(file, "database") == 0) || (strcmp(file, "queue") == 0)) {
+        return strcmp(option, "connections") == 0;
+    }
+    if (strcmp(file, "cache") == 0) {
+        return strcmp(option, "stores") == 0;
+    }
+    if (strcmp(file, "filesystems") == 0) {
+        return strcmp(option, "disks") == 0;
+    }
+    if (strcmp(file, "logging") == 0) {
+        return strcmp(option, "channels") == 0;
+    }
+    if (strcmp(file, "mail") == 0) {
+        return strcmp(option, "mailers") == 0;
+    }
+    return false;
 }
 
 # Laravel's configuration repository. It owns its tree; values passed to
@@ -376,8 +404,110 @@ struct Config {
             return cached;
         }
         Environment.load(base);
-        local config: Config = Config.fresh(define);
+        local config: Config = Config.freshIn(base, define);
         config.bind();
+        return config;
+    }
+
+    # LoadConfiguration for the application's config/*.php files: each file
+    # `<name>.php` is merged over the framework defaults under `<name>`
+    # (array_merge: its top-level options replace the defaults). The
+    # options in configMergeable add their entries, such as one more
+    # logging channel, to the framework's. Files load in name order;
+    # subdirectories are not read. Throws "config/<file>: <reason>" for a
+    # file outside the PHP subset phpConfigFile reads.
+    frame loadFiles(this: *Config, base: string) {
+        local directory: StringBuilder = StringBuilder.new(64);
+        local directoryOwner: *StringBuilder = &directory;
+        defer directoryOwner.destroy();
+        directory.append(base);
+        directory.append("/config");
+        local names: Array<String> = FS.listDir(directory.toString());
+        local namesOwner: *Array<String> = &names;
+        defer {
+            loop (local i: int = 0; i < namesOwner.len(); i = i + 1) {
+                namesOwner.getRef(i).destroy();
+            }
+            namesOwner.destroy();
+        }
+        loop (local i: int = 1; i < names.len(); i = i + 1) {
+            loop (local j: int = i; (j > 0) && (strcmp(names.getRef(j - 1).toString(), names.getRef(j).toString()) > 0); j = j - 1) {
+                local swap: String = names.get(j);
+                names.set(j, names.get(j - 1));
+                names.set(j - 1, swap);
+            }
+        }
+        loop (local i: int = 0; i < names.len(); i = i + 1) {
+            local file: string = names.getRef(i).toString();
+            local length: int = cast<int>(strlen(file));
+            if ((length <= 4) || (strncmp(&file[length - 4], ".php", 4) != 0) || (file[0] == '.')) {
+                continue;
+            }
+            local path: StringBuilder = StringBuilder.new(96);
+            local pathOwner: *StringBuilder = &path;
+            defer pathOwner.destroy();
+            path.append(directory.toString());
+            path.appendChar('/');
+            path.append(file);
+            local info: FileInfo = FS.stat(path.toString());
+            if (!info.isFile) {
+                continue;
+            }
+            local text: String = FS.readFile(path.toString());
+            local textOwner: *String = &text;
+            defer textOwner.destroy();
+            local items: *JsonValue = nullptr;
+            try {
+                items = phpConfigFile(text.toString(), base);
+            } catch (message: string) {
+                snprintf(cast<string>(&CONFIG_FILE_ERROR[0]), 320, "config/%s: %s", file, message);
+                throw cast<string>(&CONFIG_FILE_ERROR[0]);
+            }
+            local stem: StringBuilder = StringBuilder.new(32);
+            loop (local k: int = 0; k < (length - 4); k = k + 1) {
+                stem.appendChar(file[k]);
+            }
+            this.mergeFile(stem.toString(), items);
+            stem.destroy();
+            items.destroy();
+        }
+    }
+
+    # Merges one configuration file's items (borrowed) under `name`.
+    frame mergeFile(this: *Config, name: string, items: *JsonValue) {
+        local node: *JsonValue = this.items.get(name);
+        if ((items.kind != JsonKind.Object) || (node == nullptr) || (node.kind != JsonKind.Object)) {
+            if ((node == nullptr) || (items.len() > 0) || (items.kind == JsonKind.Object)) {
+                this.items.set(name, items.clone());
+            }
+            return;
+        }
+        loop (local i: int = 0; i < items.len(); i = i + 1) {
+            local option: string = items.keyAt(i);
+            local value: *JsonValue = items.at(i);
+            local current: *JsonValue = node.get(option);
+            if (configMergeable(name, option) && (value.kind == JsonKind.Object) && (current != nullptr) && (current.kind == JsonKind.Object)) {
+                loop (local k: int = 0; k < value.len(); k = k + 1) {
+                    current.set(value.keyAt(k), value.at(k).clone());
+                }
+            } else {
+                node.set(option, value.clone());
+            }
+        }
+    }
+
+    # The framework defaults, then the config/*.php files under `base`, then
+    # `define`, without binding.
+    frame freshIn(base: string, define: Func<void>(*Config)) ret Config {
+        local config: Config = Config.new();
+        try {
+            Config.defaults(&config);
+            config.loadFiles(base);
+            define(&config);
+        } catch (message: string) {
+            config.destroy();
+            throw message;
+        }
         return config;
     }
 
@@ -845,7 +975,7 @@ struct ConfigCommands {
         try {
             Environment.load(this.base);
             fresh.destroy();
-            fresh = Config.fresh(this.define);
+            fresh = Config.freshIn(this.base, this.define);
         } catch (message: string) {
             printf("\n   ERROR  %s\n\n", message);
             return 1;
