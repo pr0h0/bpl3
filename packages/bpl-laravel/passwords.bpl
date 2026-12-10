@@ -11,15 +11,15 @@ import [SQLite], [Statement] from "bpl-sqlite";
 import [JsonKind], [JsonValue] from "bpl-json";
 import [Base64] from "std/base64.bpl";
 import [DateTime] from "std/date.bpl";
-import [Entropy] from "std/entropy.bpl";
 import [Hmac] from "std/hmac.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import free, malloc, memset, printf, strcmp, strlen, strncmp from "std/c.bpl";
+import appendRandomAlnum from "./src/text.bpl";
+import [Time] from "std/time.bpl";
 
 extern time(out: *long) ret long;
-extern gettimeofday(tv: *long, tz: *void) ret int;
 extern usleep(microseconds: uint) ret int;
 
 export [PasswordBroker];
@@ -34,12 +34,6 @@ global PASSWORD_RESET_THROTTLED: string = "passwords.throttled";
 
 frame passwordsNow() ret long {
     return time(nullptr);
-}
-
-frame passwordsMicros() ret long {
-    local tv: long[2];
-    gettimeofday(&tv[0], nullptr);
-    return (tv[0] * 1000000) + tv[1];
 }
 
 # An integer setting from the bound configuration, or `fallback`.
@@ -164,13 +158,11 @@ struct PasswordBroker<TUser> {
 
     # hash_hmac('sha256', Str::random(40), key).
     frame createNewToken(this: *PasswordBroker<TUser>) ret String {
-        local alphabet: string = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-        local random: u8[40];
-        loop (local i: int = 0; i < 40; i = i + 1) {
-            random[i] = cast<u8>(alphabet[cast<int>(Entropy.below(62))]);
-        }
+        local random: StringBuilder = StringBuilder.new(41);
+        appendRandomAlnum(&random, 40);
         local mac: u8[32];
-        Hmac.digest(this.key, cast<long>(this.keyLength), &random[0], 40, &mac[0]);
+        Hmac.digest(this.key, cast<long>(this.keyLength), cast<*u8>(random.toString()), 40, &mac[0]);
+        random.destroy();
         local out: StringBuilder = StringBuilder.new(65);
         local digits: string = "0123456789abcdef";
         loop (local i: int = 0; i < 32; i = i + 1) {
@@ -285,7 +277,7 @@ struct PasswordBroker<TUser> {
 
     # Timebox::call: waits until `started` + the timebox has passed.
     frame finishTimebox(this: *PasswordBroker<TUser>, started: long) {
-        local remaining: long = (started + this.timebox) - passwordsMicros();
+        local remaining: long = (started + this.timebox) - Time.nowUs();
         if (remaining > 0) {
             usleep(cast<uint>(remaining));
         }
@@ -296,7 +288,7 @@ struct PasswordBroker<TUser> {
     # new token goes to `send` (the user's sendPasswordResetNotification)
     # and passwords.sent is returned. Always takes the timebox.
     frame sendResetLink(this: *PasswordBroker<TUser>, email: string, send: Lambda<void>(*TUser, string)) ret string {
-        local started: long = passwordsMicros();
+        local started: long = Time.nowUs();
         local found: Option<TUser> = this.retrieve(email);
         local status: string = PASSWORD_INVALID_USER;
         match (found) {
@@ -334,7 +326,7 @@ struct PasswordBroker<TUser> {
     # receives the user and new password, the token is deleted and
     # passwords.reset is returned without waiting for the timebox.
     frame reset(this: *PasswordBroker<TUser>, email: string, token: string, password: string, apply: Lambda<void>(*TUser, string)) ret string {
-        local started: long = passwordsMicros();
+        local started: long = Time.nowUs();
         local found: Option<TUser> = this.retrieve(email);
         local status: string = PASSWORD_INVALID_USER;
         match (found) {

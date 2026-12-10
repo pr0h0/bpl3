@@ -15,6 +15,7 @@ import [FS] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import free, malloc, strcmp, strlen, strncmp from "std/c.bpl";
+import [StringUtils] from "std/string_utils.bpl";
 
 extern time(t: *long) ret long;
 extern write(fd: int, data: string, length: long) ret long;
@@ -247,25 +248,6 @@ frame logSyslog(ident: string, facility: int, priority: int, message: string) {
     openlog(ident, 1, facility);
     syslog(priority, "%s", message);
     closelog();
-}
-
-frame logEqualsIgnoreCase(left: string, right: string) ret bool {
-    local i: int = 0;
-    loop ((left[i] != 0) && (right[i] != 0)) {
-        local a: char = left[i];
-        local b: char = right[i];
-        if ((a >= 'A') && (a <= 'Z')) {
-            a = cast<char>(a + 32);
-        }
-        if ((b >= 'A') && (b <= 'Z')) {
-            b = cast<char>(b + 32);
-        }
-        if (a != b) {
-            return false;
-        }
-        i = i + 1;
-    }
-    return left[i] == right[i];
 }
 
 # Str::snake($name, '-'): words joined and lowercased, with a hyphen
@@ -703,7 +685,7 @@ struct LogManager {
             if ((configured != nullptr) && (configured.kind == JsonKind.String) && !phpIsIntegerText(configured.text, &numeric)) {
                 facility = -1;
                 loop (local i: int = 0; (LOG_SYSLOG_NAMES[i][0] != 0) && (facility < 0); i = i + 1) {
-                    if (logEqualsIgnoreCase(configured.text, LOG_SYSLOG_NAMES[i])) {
+                    if (StringUtils.equalsIgnoreCase(configured.text, LOG_SYSLOG_NAMES[i])) {
                         facility = LOG_SYSLOG_VALUES[i];
                     }
                 }

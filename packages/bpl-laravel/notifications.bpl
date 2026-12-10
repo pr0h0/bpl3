@@ -4,17 +4,18 @@
 # (greeting, lines, action button and salutation) and the JSON `data` the
 # database channel stores in Laravel's `notifications` table.
 
+import appendHtmlEscaped from "./src/text.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
 import configTextOr from "./src/config_store.bpl";
 import [Mailer], [MailMessage] from "./mail.bpl";
 import [Queue], [JobOptions] from "./queue.bpl";
 import [Array] from "std/array.bpl";
 import [DateTime] from "std/date.bpl";
-import [Entropy] from "std/entropy.bpl";
 import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import free, malloc, strcmp from "std/c.bpl";
+import uuidString from "./src/text.bpl";
 
 extern time(out: *long) ret long;
 
@@ -91,45 +92,6 @@ frame borrowedStrings(list: *Array<String>) ret Array<string> {
         out.push(list.getRef(i).data);
     }
     return out;
-}
-
-frame notificationUuid() ret String {
-    local bytes: u8[16];
-    Entropy.bytes(&bytes[0], 16);
-    bytes[6] = (bytes[6] & cast<u8>(15)) | cast<u8>(64);
-    bytes[8] = (bytes[8] & cast<u8>(63)) | cast<u8>(128);
-    local digits: string = "0123456789abcdef";
-    local out: StringBuilder = StringBuilder.new(40);
-    loop (local i: int = 0; i < 16; i = i + 1) {
-        if ((i == 4) || (i == 6) || (i == 8) || (i == 10)) {
-            out.appendChar('-');
-        }
-        local byte: int = cast<int>(bytes[i]);
-        out.appendChar(digits[byte >> 4]);
-        out.appendChar(digits[byte & 15]);
-    }
-    local uuid: String = String.new(out.toString());
-    out.destroy();
-    return uuid;
-}
-
-frame appendEscaped(out: *StringBuilder, text: string) {
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        if (ch == '&') {
-            out.append("&amp;");
-        } else if (ch == '<') {
-            out.append("&lt;");
-        } else if (ch == '>') {
-            out.append("&gt;");
-        } else if (ch == '"') {
-            out.append("&quot;");
-        } else if (ch == '\'') {
-            out.append("&#039;");
-        } else {
-            out.appendChar(ch);
-        }
-    }
 }
 
 frame destroyStrings(list: *Array<String>) {
@@ -529,11 +491,11 @@ struct Notification {
         local owner: *StringBuilder = &out;
         defer owner.destroy();
         out.append("<!DOCTYPE html>\n<html>\n<body>\n<h1>");
-        appendEscaped(&out, this.greetingText());
+        appendHtmlEscaped(&out, this.greetingText());
         out.append("</h1>\n");
         loop (local i: int = 0; i < this.introLines.len(); i = i + 1) {
             out.append("<p>");
-            appendEscaped(&out, this.introLines.getRef(i).data);
+            appendHtmlEscaped(&out, this.introLines.getRef(i).data);
             out.append("</p>\n");
         }
         if (this.actionText.data != nullptr) {
@@ -542,33 +504,33 @@ struct Notification {
                 color = this.level.data;
             }
             out.append("<p><a href=\"");
-            appendEscaped(&out, this.actionUrl.data);
+            appendHtmlEscaped(&out, this.actionUrl.data);
             out.append("\" class=\"button button-");
             out.append(color);
             out.append("\" target=\"_blank\" rel=\"noopener\">");
-            appendEscaped(&out, this.actionText.data);
+            appendHtmlEscaped(&out, this.actionText.data);
             out.append("</a></p>\n");
         }
         loop (local i: int = 0; i < this.outroLines.len(); i = i + 1) {
             out.append("<p>");
-            appendEscaped(&out, this.outroLines.getRef(i).data);
+            appendHtmlEscaped(&out, this.outroLines.getRef(i).data);
             out.append("</p>\n");
         }
         out.append("<p>");
         if ((this.salute.data != nullptr) && (this.salute.data[0] != 0)) {
-            appendEscaped(&out, this.salute.data);
+            appendHtmlEscaped(&out, this.salute.data);
         } else {
             out.append("Regards,<br>\n");
-            appendEscaped(&out, appName);
+            appendHtmlEscaped(&out, appName);
         }
         out.append("</p>\n");
         if (this.actionText.data != nullptr) {
             out.append("<p class=\"subcopy\">If you're having trouble clicking the \"");
-            appendEscaped(&out, this.actionText.data);
+            appendHtmlEscaped(&out, this.actionText.data);
             out.append("\" button, copy and paste the URL below into your web browser: <a href=\"");
-            appendEscaped(&out, this.actionUrl.data);
+            appendHtmlEscaped(&out, this.actionUrl.data);
             out.append("\">");
-            appendEscaped(&out, this.actionUrl.data);
+            appendHtmlEscaped(&out, this.actionUrl.data);
             out.append("</a></p>\n");
         }
         out.append("</body>\n</html>\n");
@@ -714,7 +676,7 @@ struct Notifier {
         if (notification.viaDatabase() && notifiable.isAnonymous()) {
             throw "On-demand notifications cannot use the database channel";
         }
-        local id: String = notificationUuid();
+        local id: String = uuidString();
         if (this.faking) {
             this.records.push(SentNotification { notifiableType: String.new(notifiable.morphType.data), notifiableId: notifiable.id, kind: String.new(notification.kind.data), channels: notification.channels });
             return id;
@@ -747,7 +709,7 @@ struct Notifier {
         if (notification.viaDatabase() && notifiable.isAnonymous()) {
             throw "On-demand notifications cannot use the database channel";
         }
-        local id: String = notificationUuid();
+        local id: String = uuidString();
         try {
             if (notification.viaMail()) {
                 this.pushChannel(id.data, VIA_MAIL, notifiable, notification, queue, options);

@@ -6,6 +6,7 @@
 # running listeners, with Laravel's assertions. listenQueued registers a
 # ShouldQueue listener that runs on a queue worker.
 
+import [StringUtils] from "std/string_utils.bpl";
 import [Queue], [JobOptions] from "./queue.bpl";
 import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
@@ -98,34 +99,6 @@ frame sameEventType(left: *TypeInfo, right: *TypeInfo) ret bool {
         return left == right;
     }
     return (left == right) || (strcmp(left.name, right.name) == 0);
-}
-
-# Str::is: `*` matches any run of characters, everything else literally.
-frame wildcardMatches(pattern: string, value: string) ret bool {
-    local p: int = 0;
-    local v: int = 0;
-    local star: int = -1;
-    local resume: int = 0;
-    loop (value[v] != 0) {
-        if ((pattern[p] != 0) && (pattern[p] != '*') && (pattern[p] == value[v])) {
-            p = p + 1;
-            v = v + 1;
-        } else if (pattern[p] == '*') {
-            star = p;
-            resume = v;
-            p = p + 1;
-        } else if (star >= 0) {
-            p = star + 1;
-            resume = resume + 1;
-            v = resume;
-        } else {
-            return false;
-        }
-    }
-    loop (pattern[p] == '*') {
-        p = p + 1;
-    }
-    return pattern[p] == 0;
 }
 
 struct Events {
@@ -253,7 +226,7 @@ struct Events {
             return false;
         }
         loop (local k: int = 0; k < this.fakedNames.len(); k = k + 1) {
-            if (wildcardMatches(this.fakedNames.getRef(k).toString(), name)) {
+            if (StringUtils.matchesWildcard(this.fakedNames.getRef(k).toString(), name)) {
                 return true;
             }
         }
@@ -307,7 +280,7 @@ struct Events {
         try {
             loop (local i: int = 0; i < this.listeners.len(); i = i + 1) {
                 local listener: EventListener = this.listeners.get(i);
-                if ((listener.info == nullptr) && wildcardMatches(listener.pattern.toString(), name)) {
+                if ((listener.info == nullptr) && StringUtils.matchesWildcard(listener.pattern.toString(), name)) {
                     listener.named(name, payload);
                 }
             }
@@ -332,7 +305,7 @@ struct Events {
     frame hasNamedListeners(this: *Events, name: string) ret bool {
         loop (local i: int = 0; i < this.listeners.len(); i = i + 1) {
             local listener: EventListener = this.listeners.get(i);
-            if ((listener.info == nullptr) && wildcardMatches(listener.pattern.toString(), name)) {
+            if ((listener.info == nullptr) && StringUtils.matchesWildcard(listener.pattern.toString(), name)) {
                 return true;
             }
         }

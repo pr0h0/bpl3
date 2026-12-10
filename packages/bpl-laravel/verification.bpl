@@ -18,6 +18,7 @@ import [Sha1] from "std/sha1.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import free, strcmp from "std/c.bpl";
+import hashEquals from "./src/text.bpl";
 
 export [EmailVerification];
 export [Verified];
@@ -25,20 +26,6 @@ export [Verified];
 # Illuminate\Auth\Events\Verified.
 struct Verified<TUser> {
     user: *TUser,
-}
-
-# hash_equals: equal length and bytes, compared without an early exit.
-frame verificationEquals(known: string, given: string) ret bool {
-    if ((known == nullptr) || (given == nullptr)) {
-        return false;
-    }
-    local i: int = 0;
-    local difference: int = 0;
-    loop ((known[i] != 0) && (given[i] != 0)) {
-        difference = difference | (cast<int>(known[i]) ^ cast<int>(given[i]));
-        i = i + 1;
-    }
-    return (difference == 0) && (known[i] == 0) && (given[i] == 0);
 }
 
 # config('auth.verification.expire', 60).
@@ -185,11 +172,11 @@ struct EmailVerification<TUser> {
     frame authorize(this: *EmailVerification<TUser>, req: *Request, user: *TUser) ret bool {
         local id: string = req.getParam("id").unwrapOr("");
         local hash: string = req.getParam("hash").unwrapOr("");
-        if (!verificationEquals(this.key(user), id)) {
+        if (!hashEquals(this.key(user), id)) {
             return false;
         }
         local expected: string = Sha1.hex(this.email(user));
-        local matches: bool = verificationEquals(expected, hash);
+        local matches: bool = hashEquals(expected, hash);
         free(cast<*void>(expected));
         return matches;
     }

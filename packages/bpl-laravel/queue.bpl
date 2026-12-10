@@ -12,11 +12,11 @@ import [SQLite], [Statement] from "bpl-sqlite";
 import [Console] from "./src/console.bpl";
 import [Array] from "std/array.bpl";
 import [DateTime] from "std/date.bpl";
-import [Entropy] from "std/entropy.bpl";
 import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import atoi, free, malloc, printf, strcmp, strlen, strncmp from "std/c.bpl";
+import uuidString from "./src/text.bpl";
 
 extern time(out: *long) ret long;
 extern usleep(microseconds: uint) ret int;
@@ -330,27 +330,6 @@ frame ownedCopy(text: string) ret string {
         copy[i] = text[i];
     }
     return copy;
-}
-
-# A random (version 4) UUID, as Str::uuid() gives each job.
-frame newUuid() ret String {
-    local bytes: u8[16];
-    Entropy.bytes(&bytes[0], 16);
-    bytes[6] = (bytes[6] & cast<u8>(15)) | cast<u8>(64);
-    bytes[8] = (bytes[8] & cast<u8>(63)) | cast<u8>(128);
-    local digits: string = "0123456789abcdef";
-    local out: StringBuilder = StringBuilder.new(40);
-    loop (local i: int = 0; i < 16; i = i + 1) {
-        if ((i == 4) || (i == 6) || (i == 8) || (i == 10)) {
-            out.appendChar('-');
-        }
-        local byte: int = cast<int>(bytes[i]);
-        out.appendChar(digits[byte >> 4]);
-        out.appendChar(digits[byte & 15]);
-    }
-    local uuid: String = String.new(out.toString());
-    out.destroy();
-    return uuid;
 }
 
 frame validName(name: string) ret bool {
@@ -1216,7 +1195,7 @@ struct Queue {
                 return String.new("");
             }
         }
-        local uuid: String = newUuid();
+        local uuid: String = uuidString();
         if (this.faked) {
             this.record(name, data, options, chained);
             return uuid;
@@ -1731,7 +1710,7 @@ struct PendingBatch {
         if (this.chainQueue.length > 0) {
             queueName = this.chainQueue.toString();
         }
-        local id: String = newUuid();
+        local id: String = uuidString();
         local idOwner: *String = &id;
         defer idOwner.destroy();
         if (this.queue.faked) {
@@ -1928,7 +1907,7 @@ struct Worker {
             if (job != nullptr) {
                 JSON.free<JobPayload>(job);
             }
-            local uuid: String = newUuid();
+            local uuid: String = uuidString();
             this.failJob(id, queueName, payload.toString(), uuid.toString(), "The job payload is invalid.");
             uuid.destroy();
             this.log("(invalid payload)", "FAIL");

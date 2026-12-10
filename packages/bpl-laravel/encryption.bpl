@@ -5,6 +5,7 @@
 # the base64 GCM tag. The AES ciphers come from bpl-aes (OpenSSL 3, loaded at
 # run time), so programs need no extra link flags.
 
+import appendRawUrlEncoded from "./src/text.bpl";
 import [Array] from "std/array.bpl";
 import [Aes], [AesCipher] from "bpl-aes";
 import configText, configTextOr from "./src/config_store.bpl";
@@ -581,26 +582,6 @@ frame appendPercentDecoded(out: *StringBuilder, text: string, start: int, end: i
             out.appendChar(text[i]);
             i = i + 1;
         }
-    }
-}
-
-# PHP's rawurlencode, as Symfony writes cookie values: everything except
-# letters, digits and -_.~ becomes %XX.
-frame appendRawUrlEncoded(out: *StringBuilder, text: string) {
-    local digits: string = "0123456789ABCDEF";
-    local i: int = 0;
-    loop (text[i] != 0) {
-        local ch: char = text[i];
-        local plain: bool = ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '-') || (ch == '_') || (ch == '.') || (ch == '~');
-        if (plain) {
-            out.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<u8>(ch));
-            out.appendChar('%');
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        }
-        i = i + 1;
     }
 }
 

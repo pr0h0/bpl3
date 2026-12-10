@@ -1,6 +1,7 @@
 # Laravel's paginators as JSON: LengthAwarePaginator and Paginator
 # toArray() for a ModelPage, with URLs built as Laravel's url($page) and
 # links from its UrlWindow.
+import appendRawUrlEncoded from "./src/text.bpl";
 import [Request] from "bpl-express";
 import [Json], [JsonValue], [JsonKind] from "bpl-json";
 import [JSON] from "std/json.bpl";
@@ -12,26 +13,6 @@ import requestInput, requestQuery from "./src/request_input.bpl";
 import strcmp from "std/c.bpl";
 
 export [Paginator];
-
-frame paginationUnreserved(ch: char) ret bool {
-    return ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '-') || (ch == '_') || (ch == '.') || (ch == '~');
-}
-
-# rawurlencode().
-frame paginationEncode(out: *StringBuilder, text: string) {
-    local digits: string = "0123456789ABCDEF";
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        if (paginationUnreserved(ch)) {
-            out.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<uchar>(ch));
-            out.appendChar('%');
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        }
-    }
-}
 
 # http_build_query($data, '', '&', PHP_QUERY_RFC3986) for one member:
 # nested arrays become key[sub], null is skipped, booleans are 1 and 0.
@@ -60,7 +41,7 @@ frame paginationQueryMember(out: *StringBuilder, key: string, value: *JsonValue)
     if (out.len() > 0) {
         out.appendChar('&');
     }
-    paginationEncode(out, key);
+    appendRawUrlEncoded(out, key);
     out.appendChar('=');
     local text: StringBuilder = StringBuilder.new(16);
     local textOwner: *StringBuilder = &text;
@@ -74,7 +55,7 @@ frame paginationQueryMember(out: *StringBuilder, key: string, value: *JsonValue)
     } else {
         phpAppendString(&text, value);
     }
-    paginationEncode(out, text.toString());
+    appendRawUrlEncoded(out, text.toString());
 }
 
 # AbstractPaginator's URL state: the path, page name, query parameters

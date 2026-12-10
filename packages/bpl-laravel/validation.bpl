@@ -30,6 +30,7 @@ import [UploadedFile], guessExtension, imageSize, fileLower from "./src/uploaded
 import [Multipart], [MultipartPart] from "bpl-web-middleware";
 import timezoneGroup, timezoneListed from "./src/timezones.bpl";
 import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf], [FileRule], [DimensionsRule] from "./src/rule_builders.bpl";
+import [StringUtils] from "std/string_utils.bpl";
 
 export [Validator];
 export [MessageBag];
@@ -2895,7 +2896,7 @@ struct Validator {
             local isTrue: bool = convert && (strcmp(text, "true") == 0);
             local isFalse: bool = convert && (strcmp(text, "false") == 0);
             if (isNull) {
-                if (strcmpCaseless(text, "null")) {
+                if (StringUtils.equalsIgnoreCase(text, "null")) {
                     return true;
                 }
                 continue;
@@ -3212,7 +3213,7 @@ struct Validator {
                 }
                 other.clear();
                 phpAppendString(&other, leaf.value);
-                if (strcmpCaseless(mine.toString(), other.toString())) {
+                if (StringUtils.equalsIgnoreCase(mine.toString(), other.toString())) {
                     return false;
                 }
                 continue;
@@ -3423,7 +3424,7 @@ struct Validator {
                     idText.appendChar(raw[i]);
                 }
             }
-            if (!strcmpCaseless(idText.toString(), "null")) {
+            if (!StringUtils.equalsIgnoreCase(idText.toString(), "null")) {
                 excludeId = idText.toString();
             }
         }
@@ -4306,20 +4307,6 @@ frame noPresenceVerifier(_query: *PresenceQuery) ret long {
 
 frame isTrimByte(ch: char) ret bool {
     return (ch == ' ') || (ch == '\t') || (ch == '\n') || (ch == '\r') || (ch == '\x0B');
-}
-
-frame strcmpCaseless(left: string, right: string) ret bool {
-    local i: int = 0;
-    loop (true) {
-        if (lowerAscii(left[i]) != lowerAscii(right[i])) {
-            return false;
-        }
-        if (left[i] == 0) {
-            return true;
-        }
-        i = i + 1;
-    }
-    return false;
 }
 
 frame setPair(pairs: *Array<TextPair>, key: string, value: string) {

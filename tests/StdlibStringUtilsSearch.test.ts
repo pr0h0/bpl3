@@ -27,3 +27,29 @@ test("StringUtils search rejects invalid offsets and handles empty searches", ()
     },
   ]);
 }, 60000);
+
+test("StringUtils.matchesWildcard follows Str::is", () => {
+  expectCorrectnessSuite([
+    {
+      name: "string-utils-wildcard",
+      validateLlvm: true,
+      source: `
+      import [StringUtils] from "std/string_utils.bpl";
+      frame main() ret int {
+        if (!StringUtils.matchesWildcard("admin.*", "admin.users.index")) { return 1; }
+        if (StringUtils.matchesWildcard("admin.*", "api.users")) { return 2; }
+        if (!StringUtils.matchesWildcard("*", "")) { return 3; }
+        if (!StringUtils.matchesWildcard("", "")) { return 4; }
+        if (StringUtils.matchesWildcard("", "x")) { return 5; }
+        if (!StringUtils.matchesWildcard("a*b*c", "aXXbYYbc")) { return 6; }
+        if (StringUtils.matchesWildcard("a*b*c", "aXXbYYb")) { return 7; }
+        if (!StringUtils.matchesWildcard("**x**", "x")) { return 8; }
+        if (StringUtils.matchesWildcard("abc", "abcd")) { return 9; }
+        if (StringUtils.matchesWildcard(nullptr, "a") || StringUtils.matchesWildcard("a", nullptr)) { return 10; }
+        if (!StringUtils.matchesWildcard("https://*.example.com/*", "https://api.example.com/v1")) { return 11; }
+        return 0;
+      }`,
+      expectedStdout: "",
+    },
+  ]);
+}, 60000);

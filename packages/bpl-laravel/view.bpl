@@ -1,4 +1,5 @@
 import [Request], [Response], [Routes], [RouteInfo], [RouteGroup], [RouteDefinition] from "./index.bpl";
+import appendHtmlEscaped from "./src/text.bpl";
 import session, csrfToken, oldInput from "./session.bpl";
 import [Translator], [Replacements], makeReplacements from "./translation.bpl";
 import [ViewRecorder] from "./src/view_recorder.bpl";
@@ -3538,24 +3539,7 @@ struct RenderContext {
     }
 
     frame escaped(this: *RenderContext, text: string, out: *StringBuilder) {
-        local i: int = 0;
-        loop (text[i] != 0) {
-            local ch: char = text[i];
-            if (ch == '&') {
-                out.append("&amp;");
-            } else if (ch == '<') {
-                out.append("&lt;");
-            } else if (ch == '>') {
-                out.append("&gt;");
-            } else if (ch == '"') {
-                out.append("&quot;");
-            } else if (ch == '\'') {
-                out.append("&#039;");
-            } else {
-                out.appendChar(ch);
-            }
-            i = i + 1;
-        }
+        appendHtmlEscaped(out, text);
     }
 
     frame echo(this: *RenderContext, value: Value, out: *StringBuilder, escape: bool) {

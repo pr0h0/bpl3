@@ -1,4 +1,5 @@
 import [Request], [Response] from "bpl-express";
+import appendHtmlEscaped from "./text.bpl";
 import [RequestInfo] from "../request.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp from "std/c.bpl";
@@ -6,26 +7,6 @@ import strcmp from "std/c.bpl";
 export localRedirectPath;
 export prefersJson;
 export sendRedirect;
-
-# htmlspecialchars($text, ENT_QUOTES, 'UTF-8').
-frame appendHtmlEscaped(out: *StringBuilder, text: string) {
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local c: char = text[i];
-        if (c == '&') {
-            out.append("&amp;");
-        } else if (c == '<') {
-            out.append("&lt;");
-        } else if (c == '>') {
-            out.append("&gt;");
-        } else if (c == '"') {
-            out.append("&quot;");
-        } else if (c == '\'') {
-            out.append("&#039;");
-        } else {
-            out.appendChar(c);
-        }
-    }
-}
 
 # Symfony's RedirectResponse: `status`, the Location header and its
 # "Redirecting to" HTML page.

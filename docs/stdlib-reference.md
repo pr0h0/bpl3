@@ -4398,6 +4398,7 @@ frame lastIndexOf(haystack: string, needle: string) ret int
 frame countOccurrences(haystack: string, needle: string) ret int
 frame compareIgnoreCase(a: string, b: string) ret int
 frame equalsIgnoreCase(a: string, b: string) ret bool
+frame matchesWildcard(pattern: string, value: string) ret bool
 frame isBlank(s: string) ret bool
 frame trimWhitespace(s: string) ret String
 frame trimStart(s: string) ret String

@@ -3,6 +3,8 @@
 # host and port, URLs, path segments, content negotiation flags and the
 # bearer token, honoring X-Forwarded-* headers only from trusted proxies.
 
+import appendRawUrlEncodedBytes from "./src/text.bpl";
+import [StringUtils] from "std/string_utils.bpl";
 import [Request] from "bpl-express";
 import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
@@ -319,22 +321,6 @@ frame requestTrustedFirst(req: *Request, kind: int, out: *StringBuilder) ret boo
     return true;
 }
 
-# rawurlencode.
-frame requestRawEncode(text: string, length: int, out: *StringBuilder) {
-    local digits: string = "0123456789ABCDEF";
-    loop (local i: int = 0; i < length; i = i + 1) {
-        local ch: char = text[i];
-        if (((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || requestIsDigit(ch) || (ch == '-') || (ch == '_') || (ch == '.') || (ch == '~')) {
-            out.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<u8>(ch));
-            out.appendChar('%');
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        }
-    }
-}
-
 # urldecode (`plus` turns "+" into a space) or rawurldecode.
 frame requestDecode(text: string, length: int, plus: bool, out: *StringBuilder) {
     local i: int = 0;
@@ -492,41 +478,13 @@ frame requestNormalizeQuery(query: string, length: int, out: *StringBuilder) {
         if (i > 0) {
             out.appendChar('&');
         }
-        requestRawEncode(pair.key.toString(), pair.key.length, out);
+        appendRawUrlEncodedBytes(out, pair.key.toString(), pair.key.length);
         out.appendChar('=');
-        requestRawEncode(pair.value.toString(), pair.value.length, out);
+        appendRawUrlEncodedBytes(out, pair.value.toString(), pair.value.length);
         pair.key.destroy();
         pair.value.destroy();
     }
     pairs.destroy();
-}
-
-# Str::is with `*` as the only wildcard.
-frame requestWildcard(pattern: string, value: string) ret bool {
-    local p: int = 0;
-    local v: int = 0;
-    local star: int = -1;
-    local resume: int = 0;
-    loop (value[v] != 0) {
-        if ((pattern[p] != 0) && (pattern[p] != '*') && (pattern[p] == value[v])) {
-            p = p + 1;
-            v = v + 1;
-        } else if (pattern[p] == '*') {
-            star = p;
-            resume = v;
-            p = p + 1;
-        } else if (star >= 0) {
-            p = star + 1;
-            resume = resume + 1;
-            v = resume;
-        } else {
-            return false;
-        }
-    }
-    loop (pattern[p] == '*') {
-        p = p + 1;
-    }
-    return pattern[p] == 0;
 }
 
 frame requestContainsJson(text: string) ret bool {
@@ -1195,7 +1153,7 @@ struct RequestInfo {
         local matched: bool = false;
         loop (local i: int = 0; ; i = i + 1) {
             if ((patterns[i] == ',') || (patterns[i] == 0)) {
-                if ((one.len() > 0) && requestWildcard(one.toString(), value)) {
+                if ((one.len() > 0) && StringUtils.matchesWildcard(one.toString(), value)) {
                     matched = true;
                 }
                 one.clear();

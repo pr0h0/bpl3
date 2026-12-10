@@ -3,6 +3,7 @@
 # timeouts and retries; responses with status helpers and JSON access; and
 # Http::fake() stubs, sequences and assertions.
 
+import [StringUtils] from "std/string_utils.bpl";
 import [RequestBuilder], [HttpResponse], [HttpMethod] from "bpl-http-client";
 import [Json], [JsonValue] from "bpl-json";
 import [Array] from "std/array.bpl";
@@ -77,27 +78,6 @@ frame appendEncoded(out: *StringBuilder, text: string, plusSpaces: bool) {
             out.appendChar(HTTP_HEX[ch & 15]);
         }
     }
-}
-
-# Laravel's Str::is with `*` wildcards.
-frame wildcardMatch(pattern: string, text: string) ret bool {
-    if (pattern[0] == 0) {
-        return text[0] == 0;
-    }
-    if (pattern[0] == '*') {
-        loop (local i: int = 0; ; i = i + 1) {
-            if (wildcardMatch(&pattern[1], &text[i])) {
-                return true;
-            }
-            if (text[i] == 0) {
-                return false;
-            }
-        }
-    }
-    if ((text[0] == 0) || (pattern[0] != text[0])) {
-        return false;
-    }
-    return wildcardMatch(&pattern[1], &text[1]);
 }
 
 struct HttpField {
@@ -1473,7 +1453,7 @@ struct Http {
     frame fakeResponse(this: *Http, url: string) ret *HttpResponse {
         loop (local i: int = 0; i < this.stubs.len(); i = i + 1) {
             local stub: *HttpStub = this.stubs.get(i);
-            if (wildcardMatch(stub.pattern.data, url)) {
+            if (StringUtils.matchesWildcard(stub.pattern.data, url)) {
                 local chosen: *StubResponse = stub.next();
                 local response: *HttpResponse = HttpResponse.new(chosen.status, chosen.body.data);
                 loop (local k: int = 0; k < chosen.headers.len(); k = k + 1) {

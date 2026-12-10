@@ -3,6 +3,7 @@
 # URL::temporarySignedRoute) with their validation and the `signed`
 # middleware (ValidateSignature).
 
+import appendRawUrlEncoded, hashEquals, isUrlUnreserved from "./src/text.bpl";
 import [RequestInfo] from "./request.bpl";
 import [Request], [Response] from "bpl-express";
 import configText, configTextOr from "./src/config_store.bpl";
@@ -23,26 +24,6 @@ frame urlSystemClock() ret long {
     return time(nullptr);
 }
 
-frame urlUnreserved(ch: char) ret bool {
-    return ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '-') || (ch == '.') || (ch == '_') || (ch == '~');
-}
-
-# rawurlencode (RFC 3986), as http_build_query with PHP_QUERY_RFC3986.
-frame rawUrlEncode(out: *StringBuilder, value: string) {
-    local digits: string = "0123456789ABCDEF";
-    loop (local i: int = 0; value[i] != 0; i = i + 1) {
-        local ch: char = value[i];
-        if (urlUnreserved(ch)) {
-            out.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<u8>(ch));
-            out.appendChar('%');
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        }
-    }
-}
-
 # A route parameter: rawurlencode, then the characters Laravel's
 # RouteUrlGenerator leaves readable (except "/", "?", "#" and "%", which
 # would change the URL's structure). A catch-all parameter (`spans`) also
@@ -54,7 +35,7 @@ frame encodeSegment(out: *StringBuilder, value: string, spans: bool) {
     local digits: string = "0123456789ABCDEF";
     loop (local i: int = 0; value[i] != 0; i = i + 1) {
         local ch: char = value[i];
-        local keep: bool = urlUnreserved(ch) || (spans && (ch == '/')) || (ch == '@') || (ch == ':') || (ch == ';') || (ch == ',') || (ch == '=') || (ch == '+') || (ch == '!') || (ch == '*') || (ch == '|') || (ch == '&');
+        local keep: bool = isUrlUnreserved(ch) || (spans && (ch == '/')) || (ch == '@') || (ch == ':') || (ch == ';') || (ch == ',') || (ch == '=') || (ch == '+') || (ch == '!') || (ch == '*') || (ch == '|') || (ch == '&');
         if (keep) {
             out.appendChar(ch);
         } else {
@@ -85,15 +66,6 @@ frame sortedKeys(parameters: *Map<string, string>) ret Array<string> {
     }
     all.destroy();
     return keys;
-}
-
-# hash_equals: compares every byte of two equal-length strings.
-frame sameText(left: string, right: string) ret bool {
-    local length: ulong = strlen(left);
-    if (length != strlen(right)) {
-        return false;
-    }
-    return Hmac.equal(cast<*u8>(left), cast<*u8>(right), cast<long>(length));
 }
 
 frame decimalValue(text: string) ret long {
@@ -310,9 +282,9 @@ struct UrlGenerator {
                 out.appendChar('&');
             }
             first = false;
-            rawUrlEncode(&out, name);
+            appendRawUrlEncoded(&out, name);
             out.appendChar('=');
-            rawUrlEncode(&out, parameters.get(name).unwrapOr(""));
+            appendRawUrlEncoded(&out, parameters.get(name).unwrapOr(""));
         }
         keys.destroy();
         if (trailing != nullptr) {
@@ -494,7 +466,7 @@ struct UrlGenerator {
             if (expected == nullptr) {
                 throw "Out of memory";
             }
-            local matches: bool = sameText(expected, given);
+            local matches: bool = hashEquals(expected, given);
             free(cast<*void>(expected));
             if (matches) {
                 return true;

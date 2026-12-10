@@ -26,28 +26,6 @@ frame noUser(_req: *Request) ret Option<String> {
     return Option<String>.None;
 }
 
-frame appendNumber(out: *StringBuilder, value: long) {
-    local digits: char[24];
-    local length: int = 0;
-    local rest: long = value;
-    if (rest < 0) {
-        out.appendChar('-');
-        rest = -rest;
-    }
-    loop {
-        digits[length] = cast<char>(48 + cast<int>(rest % 10));
-        length = length + 1;
-        rest = rest / 10;
-        if (rest == 0) {
-            break;
-        }
-    }
-    loop (length > 0) {
-        length = length - 1;
-        out.appendChar(digits[length]);
-    }
-}
-
 frame numeric(text: string) ret bool {
     if ((text == nullptr) || (text[0] == 0)) {
         return false;
@@ -171,17 +149,17 @@ struct ThrottleRequests {
         local limitText: StringBuilder = StringBuilder.new(16);
         local limitOwner: *StringBuilder = &limitText;
         defer limitOwner.destroy();
-        appendNumber(&limitText, maxAttempts);
+        limitText.appendLong(maxAttempts);
         if (this.limiter.tooManyAttempts(key.toString(), maxAttempts)) {
             local retryAfter: long = this.limiter.availableIn(key.toString());
             local retry: StringBuilder = StringBuilder.new(16);
             local retryOwner: *StringBuilder = &retry;
             defer retryOwner.destroy();
-            appendNumber(&retry, retryAfter);
+            retry.appendLong(retryAfter);
             local reset: StringBuilder = StringBuilder.new(16);
             local resetOwner: *StringBuilder = &reset;
             defer resetOwner.destroy();
-            appendNumber(&reset, this.limiter.cache.now() + retryAfter);
+            reset.appendLong(this.limiter.cache.now() + retryAfter);
             res.setHeader("X-RateLimit-Limit", limitText.toString()).setHeader("X-RateLimit-Remaining", "0").setHeader("Retry-After", retry.toString()).setHeader("X-RateLimit-Reset", reset.toString());
             if (prefersJson(req)) {
                 res.status(429).json("{\"message\":\"Too Many Attempts.\"}");
@@ -194,7 +172,7 @@ struct ThrottleRequests {
         local remaining: StringBuilder = StringBuilder.new(16);
         local remainingOwner: *StringBuilder = &remaining;
         defer remainingOwner.destroy();
-        appendNumber(&remaining, this.limiter.remaining(key.toString(), maxAttempts));
+        remaining.appendLong(this.limiter.remaining(key.toString(), maxAttempts));
         res.setHeader("X-RateLimit-Limit", limitText.toString()).setHeader("X-RateLimit-Remaining", remaining.toString());
         next();
     }

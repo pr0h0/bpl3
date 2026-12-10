@@ -1057,7 +1057,7 @@ frame authAllows(reply: string, mechanism: string) ret bool {
 }
 
 frame base64Text(text: string) ret String {
-    local encoded: string = Base64.encode(cast<*u8>(text), cast<int>(strlen(text)));
+    local encoded: string = Base64.encodeString(text);
     local result: String = String.new(encoded);
     free(cast<*void>(encoded));
     return result;

@@ -1,6 +1,5 @@
 import [Request], [Response], [HttpMethod], [MiddlewareNext] from "./index.bpl";
 import [Cookies], [CookieOptions] from "bpl-express";
-import [Entropy] from "std/entropy.bpl";
 import [Session], session, previousUrl from "./session.bpl";
 import localRedirectPath, prefersJson from "./src/responses.bpl";
 import [Option] from "std/option.bpl";
@@ -8,6 +7,7 @@ import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Events] from "./events.bpl";
 import free, malloc, memcpy, strlen from "std/c.bpl";
+import appendRandomAlnum from "./src/text.bpl";
 
 export [UserProvider];
 export [SessionGuard];
@@ -101,11 +101,8 @@ struct UserProvider<TUser, TCredentials> {
 
 # Str::random(60): a new remember token. The caller frees it.
 frame randomToken(length: int) ret string {
-    local alphabet: string = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     local out: StringBuilder = StringBuilder.new(length + 1);
-    loop (local i: int = 0; i < length; i = i + 1) {
-        out.appendChar(alphabet[cast<int>(Entropy.below(62))]);
-    }
+    appendRandomAlnum(&out, length);
     local text: string = copyText(out.toString());
     out.destroy();
     return text;

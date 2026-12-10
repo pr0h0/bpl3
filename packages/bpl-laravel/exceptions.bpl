@@ -2,6 +2,8 @@
 # handler (Illuminate\Foundation\Exceptions\Handler) that reports
 # exceptions to the log and renders error responses.
 
+import appendHtmlEscaped from "./src/text.bpl";
+import [StringUtils] from "std/string_utils.bpl";
 import [Request], [Response], [HttpException], reasonPhrase from "bpl-express";
 import [Application] from "./src/application.bpl";
 import configFlag from "./src/config_store.bpl";
@@ -59,27 +61,6 @@ frame rescue(callback: Lambda<void>(), rescueWith: Lambda<void>(), reportIt: boo
     }
     rescueWith();
     return false;
-}
-
-# Str::is($pattern, $value) for message patterns: `*` matches any text.
-frame exceptionsMatches(pattern: string, value: string) ret bool {
-    if (pattern[0] == 0) {
-        return value[0] == 0;
-    }
-    if (pattern[0] == '*') {
-        loop (local i: int = 0; ; i = i + 1) {
-            if (exceptionsMatches(&pattern[1], &value[i])) {
-                return true;
-            }
-            if (value[i] == 0) {
-                return false;
-            }
-        }
-    }
-    if ((value[0] == 0) || (pattern[0] != value[0])) {
-        return false;
-    }
-    return exceptionsMatches(&pattern[1], &value[1]);
 }
 
 extern time(out: *long) ret long;
@@ -156,25 +137,6 @@ frame exceptionsNotFound(req: *Request, _res: *Response) {
     message.append(path);
     message.append(" could not be found.");
     HttpException.raise(404, message.toString());
-}
-
-frame exceptionsEscape(out: *StringBuilder, text: string) {
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        if (ch == '&') {
-            out.append("&amp;");
-        } else if (ch == '<') {
-            out.append("&lt;");
-        } else if (ch == '>') {
-            out.append("&gt;");
-        } else if (ch == '"') {
-            out.append("&quot;");
-        } else if (ch == '\'') {
-            out.append("&#039;");
-        } else {
-            out.appendChar(ch);
-        }
-    }
 }
 
 # A JSON string (bpl-json's escaping: slashes and Unicode unescaped).
@@ -357,7 +319,7 @@ struct Exceptions {
             return true;
         }
         loop (local i: int = 0; i < this.ignored.len(); i = i + 1) {
-            if (exceptionsMatches(this.ignored.getRef(i).data, text)) {
+            if (StringUtils.matchesWildcard(this.ignored.getRef(i).data, text)) {
                 return true;
             }
         }
@@ -466,7 +428,7 @@ struct Exceptions {
         local context: *JsonValue = JsonValue.newObject();
         local level: string = "error";
         loop (local i: int = 0; i < this.levels.len(); i = i + 1) {
-            if (exceptionsMatches(this.levels.getRef(i).pattern.data, text)) {
+            if (StringUtils.matchesWildcard(this.levels.getRef(i).pattern.data, text)) {
                 level = this.levels.getRef(i).level.data;
                 break;
             }
@@ -554,11 +516,11 @@ struct Exceptions {
         local pageOwner: *StringBuilder = &page;
         defer pageOwner.destroy();
         page.append("<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\n        <title>");
-        exceptionsEscape(&page, title);
+        appendHtmlEscaped(&page, title);
         page.append("</title>\n    </head>\n    <body>\n        <div>");
         page.appendInt(code);
         page.append(" | ");
-        exceptionsEscape(&page, title);
+        appendHtmlEscaped(&page, title);
         page.append("</div>\n    </body>\n</html>\n");
         res.status(code).html(page.toString());
     }

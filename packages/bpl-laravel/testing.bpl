@@ -4,6 +4,7 @@
 # Laravel's (or PHPUnit's) message; the response owns that string until its
 # next failure or destroy(), so callers never free it.
 
+import appendHtmlEscaped from "./src/text.bpl";
 import [Application] from "./src/application.bpl";
 import [Request], [Response], [HttpMethod], [RouteHandler], [HttpException] from "bpl-express";
 import [HttpResponse] from "bpl-http-client";
@@ -556,26 +557,6 @@ struct TestClient {
             raw.append(this.plainCookies.getRef(i).value.data);
         }
         raw.append("\r\n");
-    }
-}
-
-# e(): htmlspecialchars with ENT_QUOTES.
-frame appendEscaped(out: *StringBuilder, text: string) {
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        if (ch == '&') {
-            out.append("&amp;");
-        } else if (ch == '<') {
-            out.append("&lt;");
-        } else if (ch == '>') {
-            out.append("&gt;");
-        } else if (ch == '"') {
-            out.append("&quot;");
-        } else if (ch == '\'') {
-            out.append("&#039;");
-        } else {
-            out.appendChar(ch);
-        }
     }
 }
 
@@ -1675,7 +1656,7 @@ struct TestResponse {
         local needleOwner: *StringBuilder = &needle;
         defer needleOwner.destroy();
         if (escape) {
-            appendEscaped(&needle, value);
+            appendHtmlEscaped(&needle, value);
         } else {
             needle.append(value);
         }
@@ -1730,7 +1711,7 @@ struct TestResponse {
         local at: string = this.content();
         loop (local i: int = 0; i < values.len(); i = i + 1) {
             local needle: StringBuilder = StringBuilder.new(64);
-            appendEscaped(&needle, values.get(i));
+            appendHtmlEscaped(&needle, values.get(i));
             local found: string = strstr(at, needle.toString());
             if (found == nullptr) {
                 local message: StringBuilder = StringBuilder.new(128);

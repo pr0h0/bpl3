@@ -1,4 +1,6 @@
 import [Router], [RouteHandler], [Request], [Response], [HttpMethod], knownHttpMethods from "bpl-express";
+import appendRawUrlEncoded, isUrlUnreserved from "./text.bpl";
+import [StringUtils] from "std/string_utils.bpl";
 import [Regex] from "std/regex.bpl";
 import [Array] from "std/array.bpl";
 import [Option] from "std/option.bpl";
@@ -168,7 +170,7 @@ frame appendRouteValue(out: *StringBuilder, value: string) {
     local readable: string = "/@:;,=+!*|&";
     loop (local i: int = 0; value[i] != 0; i = i + 1) {
         local ch: char = value[i];
-        local keep: bool = unreserved(ch);
+        local keep: bool = isUrlUnreserved(ch);
         loop (local k: int = 0; !keep && (readable[k] != 0); k = k + 1) {
             keep = readable[k] == ch;
         }
@@ -296,10 +298,6 @@ struct ResourceForms {
     edit: RouteHandler,
 }
 
-frame unreserved(ch: char) ret bool {
-    return ((ch >= 'a') && (ch <= 'z')) || ((ch >= 'A') && (ch <= 'Z')) || ((ch >= '0') && (ch <= '9')) || (ch == '-') || (ch == '_') || (ch == '.') || (ch == '~');
-}
-
 frame dotSegment(value: string) ret bool {
     return (strcmp(value, ".") == 0) || (strcmp(value, "..") == 0);
 }
@@ -371,7 +369,7 @@ frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBu
         local optional: bool = false;
         if (parameter) {
             i = i + 1;
-            loop ((pattern[i] != '}') && unreserved(pattern[i])) {
+            loop ((pattern[i] != '}') && isUrlUnreserved(pattern[i])) {
                 segment.appendChar(pattern[i]);
                 i = i + 1;
             }
@@ -404,7 +402,7 @@ frame compilePattern(pattern: string, compiled: *StringBuilder, shape: *StringBu
             if (optionalSeen) {
                 throw "Optional route parameters must be the last segments";
             }
-            loop (unreserved(pattern[i])) {
+            loop (isUrlUnreserved(pattern[i])) {
                 segment.appendChar(pattern[i]);
                 i = i + 1;
             }
@@ -450,18 +448,7 @@ frame appendEncoded(builder: *StringBuilder, value: string, spans: bool) {
             }
         }
     }
-    local digits: string = "0123456789ABCDEF";
-    loop (local i: int = 0; value[i] != 0; i = i + 1) {
-        local ch: char = value[i];
-        if (unreserved(ch)) {
-            builder.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<u8>(ch));
-            builder.appendChar('%');
-            builder.appendChar(digits[byte >> 4]);
-            builder.appendChar(digits[byte & 15]);
-        }
-    }
+    appendRawUrlEncoded(builder, value);
 }
 
 frame noMiddleware(_req: *Request, _res: *Response) {
@@ -824,12 +811,12 @@ struct Routes {
             throw "Resource verbs cannot be empty";
         }
         loop (local i: int = 0; create[i] != 0; i = i + 1) {
-            if (!unreserved(create[i])) {
+            if (!isUrlUnreserved(create[i])) {
                 throw "Invalid resource verb";
             }
         }
         loop (local i: int = 0; edit[i] != 0; i = i + 1) {
-            if (!unreserved(edit[i])) {
+            if (!isUrlUnreserved(edit[i])) {
                 throw "Invalid resource verb";
             }
         }
@@ -1680,7 +1667,7 @@ struct PendingResource {
                 throw "A resource requires a collection path, name, and parameter";
             }
             loop (local i: int = 0; parameter[i] != 0; i = i + 1) {
-                if (!unreserved(parameter[i])) {
+                if (!isUrlUnreserved(parameter[i])) {
                     throw "Invalid resource parameter";
                 }
             }
@@ -2097,27 +2084,6 @@ struct RouteDefinition {
     }
 }
 
-# Str::is($pattern, $value): `*` matches any run of characters.
-frame routeNameMatches(pattern: string, value: string) ret bool {
-    if (pattern[0] == 0) {
-        return value[0] == 0;
-    }
-    if (pattern[0] == '*') {
-        loop (local i: int = 0; ; i = i + 1) {
-            if (routeNameMatches(&pattern[1], &value[i])) {
-                return true;
-            }
-            if (value[i] == 0) {
-                return false;
-            }
-        }
-    }
-    if ((value[0] == 0) || (pattern[0] != value[0])) {
-        return false;
-    }
-    return routeNameMatches(&pattern[1], &value[1]);
-}
-
 # Route::currentRouteName(): the matched route's name, or null outside a
 # named route.
 frame currentRouteName(req: *Request) ret string {
@@ -2141,7 +2107,7 @@ frame routeIs(req: *Request, patterns: string) ret bool {
     local i: int = 0;
     loop {
         if ((patterns[i] == ',') || (patterns[i] == 0)) {
-            if ((one.len() > 0) && routeNameMatches(one.toString(), name)) {
+            if ((one.len() > 0) && StringUtils.matchesWildcard(one.toString(), name)) {
                 return true;
             }
             one.clear();
