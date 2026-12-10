@@ -179,8 +179,9 @@ describes shipped APIs.
       by a PHP expression subset (env(), casts, `::class`, *_path(),
       spreads, `fn` callbacks, Str::slug, parse_url and string/array
       helpers) and merged as LoadConfiguration does, mergeable options
-      included; Laravel 13's skeleton files load unchanged. Still open:
-      config subdirectories, closures other than arrow functions, PHP
+      included, with subdirectories as dotted names; Laravel 13's skeleton
+      files load unchanged. Still open: closures other than arrow
+      functions, PHP
       functions outside the subset, `config:publish`, and repository use
       by the remaining components
       that take settings as arguments (database paths, session options).

@@ -143,7 +143,11 @@ return [
 - **Errors:** anything else stops the boot with
   `config/<file>: Invalid PHP array file: unsupported function name() on
 line <n>`.
-- **Not read:** files in subdirectories of `config/`.
+- **Subdirectories:** a file in a subdirectory loads under a dotted name,
+  as `getNestedDirectory` names it. `config/services/mail.php` becomes
+  `services.mail` and replaces that key after `config/services.php`
+  loads. Files load in natural name order, and dotfiles and hidden
+  directories are skipped, as Finder skips them.
 
 The repository follows `Illuminate\Config\Repository` over JSON values:
 objects are associative arrays and arrays are lists.

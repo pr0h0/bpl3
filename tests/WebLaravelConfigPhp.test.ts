@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildNative } from "./helpers/webPackages";
 
 const skip =
@@ -194,6 +194,26 @@ return [
     "quoted" => "tab\there \u{263A}",
 ];
 `,
+  "config/services.php": String.raw`<?php
+
+return ['mail' => ['host' => 'replaced', 'port' => 25], 'other' => 'kept'];
+`,
+  "config/services/mail.php": String.raw`<?php
+
+return ['host' => 'smtp.test'];
+`,
+  "config/deep/a/b.php": String.raw`<?php
+
+return ['leaf' => true];
+`,
+  "config/.hidden.php": String.raw`<?php
+
+return ['skipped' => true];
+`,
+  "config/.secret/x.php": String.raw`<?php
+
+return ['skipped' => true];
+`,
   ".env": String.raw`APP_NAME="My Shop"
 APP_ENV=local
 APP_DEBUG=true
@@ -231,10 +251,14 @@ const keys = [
   "database.connections.mysql",
   "database.redis",
   "shop",
+  "services",
+  "deep",
+  ".hidden",
+  ".secret",
 ];
 
 const expected =
-  'app.name = "My Shop"\napp.debug = true\napp.url = "https://shop.example.com/"\napp.timezone = "Europe/Sarajevo"\napp.previous_keys = ["base64:one","base64:two"]\nlogging.default = "stack"\nlogging.channels.stack = {"driver":"stack","channels":["single","audit"],"ignore_exceptions":false}\nlogging.channels.audit = {"driver":"single","path":"storage/logs/audit.log","level":"debug"}\nlogging.channels.daily = {"driver":"daily","path":"storage/logs/laravel.log","level":"debug","days":14,"replace_placeholders":true}\nlogging.channels.papertrail = {"driver":"monolog","level":"debug","handler":"Monolog\\\\Handler\\\\SyslogUdpHandler","handler_with":{"host":null,"port":null,"connectionString":"tls://:"},"processors":["Monolog\\\\Processor\\\\PsrLogMessageProcessor"]}\nlogging.channels.stderr = {"driver":"monolog","handler":"Monolog\\\\Handler\\\\StreamHandler","with":{"stream":"php://stderr"}}\nlogging.channels.syslog = {"driver":"syslog","facility":8}\ndatabase.default = "sqlite"\ndatabase.connections.sqlite = {"driver":"sqlite","database":"database/database.sqlite"}\ndatabase.connections.mysql = {"driver":"mysql","options":[]}\ndatabase.redis = {"options":{"prefix":"my-shop-database-"}}\nshop = {"model":"App\\\\Models\\\\Product","title":"my-shop-at-home-page","ttl":86400,"ratio":0.75,"half":5,"rest":2,"tax":0.25,"pages":12,"label":"none","mode":"verbose","fallback":"default","enabled":true,"same":true,"loose":true,"url":{"scheme":"https","host":"shop.test","port":8443,"user":"user","pass":"secret","path":"/path/x","query":"q=1","fragment":"top"},"host":"shop.example.com","tags":{"0":"a","1":"b","k":"v","2":"c"},"keys":{"x":1,"y":0},"path":"storage/app/shop","upper":"HI\\n","joined":"a|b","replaced":"a_b_c","list":{"0":"first","5":"five","6":"six","8":"eight","9":"nine"},"facility":152,"quoted":"tab\\there \u263a"}\n';
+  'app.name = "My Shop"\napp.debug = true\napp.url = "https://shop.example.com/"\napp.timezone = "Europe/Sarajevo"\napp.previous_keys = ["base64:one","base64:two"]\nlogging.default = "stack"\nlogging.channels.stack = {"driver":"stack","channels":["single","audit"],"ignore_exceptions":false}\nlogging.channels.audit = {"driver":"single","path":"storage/logs/audit.log","level":"debug"}\nlogging.channels.daily = {"driver":"daily","path":"storage/logs/laravel.log","level":"debug","days":14,"replace_placeholders":true}\nlogging.channels.papertrail = {"driver":"monolog","level":"debug","handler":"Monolog\\\\Handler\\\\SyslogUdpHandler","handler_with":{"host":null,"port":null,"connectionString":"tls://:"},"processors":["Monolog\\\\Processor\\\\PsrLogMessageProcessor"]}\nlogging.channels.stderr = {"driver":"monolog","handler":"Monolog\\\\Handler\\\\StreamHandler","with":{"stream":"php://stderr"}}\nlogging.channels.syslog = {"driver":"syslog","facility":8}\ndatabase.default = "sqlite"\ndatabase.connections.sqlite = {"driver":"sqlite","database":"database/database.sqlite"}\ndatabase.connections.mysql = {"driver":"mysql","options":[]}\ndatabase.redis = {"options":{"prefix":"my-shop-database-"}}\nshop = {"model":"App\\\\Models\\\\Product","title":"my-shop-at-home-page","ttl":86400,"ratio":0.75,"half":5,"rest":2,"tax":0.25,"pages":12,"label":"none","mode":"verbose","fallback":"default","enabled":true,"same":true,"loose":true,"url":{"scheme":"https","host":"shop.test","port":8443,"user":"user","pass":"secret","path":"/path/x","query":"q=1","fragment":"top"},"host":"shop.example.com","tags":{"0":"a","1":"b","k":"v","2":"c"},"keys":{"x":1,"y":0},"path":"storage/app/shop","upper":"HI\\n","joined":"a|b","replaced":"a_b_c","list":{"0":"first","5":"five","6":"six","8":"eight","9":"nine"},"facility":152,"quoted":"tab\\there \u263a"}\nservices = {"mail":{"host":"smtp.test"},"other":"kept"}\ndeep = {"a":{"b":{"leaf":true}}}\n.hidden = (missing)\n.secret = (missing)\n';
 
 test.skipIf(skip)(
   "bpl-laravel config: config/*.php files over the framework defaults",
@@ -248,6 +272,7 @@ test.skipIf(skip)(
       const project = join(dir, "project");
       mkdirSync(join(project, "config"), { recursive: true });
       for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(project, name)), { recursive: true });
         writeFileSync(join(project, name), text);
       }
       const env = {
@@ -276,6 +301,14 @@ test.skipIf(skip)(
         "error: config/broken.php: Invalid PHP array file: unsupported function base64_decode() on line 5\n",
       );
       expect(error.status).toBe(1);
+      // A nested file's error names its path under config/.
+      const nested = join(dir, "nested");
+      mkdirSync(join(nested, "config", "sub"), { recursive: true });
+      writeFileSync(join(nested, "config", "sub", "broken.php"), broken);
+      const nestedError = run(nested, ["."]);
+      expect(nestedError.stdout).toBe(
+        "error: config/sub/broken.php: Invalid PHP array file: unsupported function base64_decode() on line 5\n",
+      );
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }

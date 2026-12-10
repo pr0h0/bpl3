@@ -181,6 +181,93 @@ frame configNextIndex(array: *JsonValue) ret long {
 
 global CONFIG_FILE_ERROR: char[320];
 
+# Finder::create()->files()->name('*.php')->in($configPath): the .php files
+# under `directory`, named with their subdirectories joined by dots.
+# Dotfiles and hidden directories are skipped, as Finder ignores them.
+frame configCollectFiles(directory: string, prefix: string, names: *Array<String>, paths: *Array<String>, depth: int) {
+    if (depth > 16) {
+        return;
+    }
+    local entries: Array<String> = FS.listDir(directory);
+    loop (local i: int = 0; i < entries.len(); i = i + 1) {
+        local entry: string = entries.getRef(i).toString();
+        if (entry[0] == '.') {
+            continue;
+        }
+        local path: StringBuilder = StringBuilder.new(96);
+        path.append(directory);
+        path.appendChar('/');
+        path.append(entry);
+        local info: FileInfo = FS.stat(path.toString());
+        local length: int = cast<int>(strlen(entry));
+        if (info.isDir) {
+            local nextPrefix: StringBuilder = StringBuilder.new(32);
+            nextPrefix.append(prefix);
+            nextPrefix.append(entry);
+            nextPrefix.appendChar('.');
+            configCollectFiles(path.toString(), nextPrefix.toString(), names, paths, depth + 1);
+            nextPrefix.destroy();
+        } else if (info.isFile && (length > 4) && (strncmp(&entry[length - 4], ".php", 4) == 0)) {
+            local name: StringBuilder = StringBuilder.new(32);
+            name.append(prefix);
+            loop (local k: int = 0; k < (length - 4); k = k + 1) {
+                name.appendChar(entry[k]);
+            }
+            names.push(String.new(name.toString()));
+            paths.push(String.new(path.toString()));
+            name.destroy();
+        }
+        path.destroy();
+    }
+    loop (local i: int = 0; i < entries.len(); i = i + 1) {
+        entries.getRef(i).destroy();
+    }
+    entries.destroy();
+}
+
+# strnatcmp: digit runs compare by value, everything else by byte.
+frame configNaturalCompare(left: string, right: string) ret int {
+    local i: int = 0;
+    local j: int = 0;
+    loop ((left[i] != 0) && (right[j] != 0)) {
+        local leftDigit: bool = (left[i] >= '0') && (left[i] <= '9');
+        local rightDigit: bool = (right[j] >= '0') && (right[j] <= '9');
+        if (leftDigit && rightDigit) {
+            loop (left[i] == '0') {
+                i = i + 1;
+            }
+            loop (right[j] == '0') {
+                j = j + 1;
+            }
+            local leftEnd: int = i;
+            loop ((left[leftEnd] >= '0') && (left[leftEnd] <= '9')) {
+                leftEnd = leftEnd + 1;
+            }
+            local rightEnd: int = j;
+            loop ((right[rightEnd] >= '0') && (right[rightEnd] <= '9')) {
+                rightEnd = rightEnd + 1;
+            }
+            if ((leftEnd - i) != (rightEnd - j)) {
+                return (leftEnd - i) - (rightEnd - j);
+            }
+            loop (i < leftEnd) {
+                if (left[i] != right[j]) {
+                    return cast<int>(left[i]) - cast<int>(right[j]);
+                }
+                i = i + 1;
+                j = j + 1;
+            }
+        } else {
+            if (left[i] != right[j]) {
+                return cast<int>(cast<u8>(left[i])) - cast<int>(cast<u8>(right[j]));
+            }
+            i = i + 1;
+            j = j + 1;
+        }
+    }
+    return cast<int>(cast<u8>(left[i])) - cast<int>(cast<u8>(right[j]));
+}
+
 # LoadConfiguration::mergeableOptions: the options of a framework file whose
 # entries an application file adds to rather than replaces.
 frame configMergeable(file: string, option: string) ret bool {
@@ -435,63 +522,69 @@ struct Config {
     # `<name>.php` is merged over the framework defaults under `<name>`
     # (array_merge: its top-level options replace the defaults). The
     # options in configMergeable add their entries, such as one more
-    # logging channel, to the framework's. Files load in name order;
-    # subdirectories are not read. Throws "config/<file>: <reason>" for a
-    # file outside the PHP subset phpConfigFile reads.
+    # logging channel, to the framework's. Files in subdirectories load
+    # under dotted names (config/services/mail.php is `services.mail`), as
+    # getNestedDirectory names them; dotfiles and hidden directories are
+    # skipped, and files load in natural name order. Throws
+    # "config/<file>: <reason>" for a file outside the PHP subset
+    # phpConfigFile reads.
     frame loadFiles(this: *Config, base: string) {
         local directory: StringBuilder = StringBuilder.new(64);
         local directoryOwner: *StringBuilder = &directory;
         defer directoryOwner.destroy();
         directory.append(base);
         directory.append("/config");
-        local names: Array<String> = FS.listDir(directory.toString());
+        local names: Array<String> = Array<String>.new(8);
+        local paths: Array<String> = Array<String>.new(8);
         local namesOwner: *Array<String> = &names;
+        local pathsOwner: *Array<String> = &paths;
         defer {
             loop (local i: int = 0; i < namesOwner.len(); i = i + 1) {
                 namesOwner.getRef(i).destroy();
+                pathsOwner.getRef(i).destroy();
             }
             namesOwner.destroy();
+            pathsOwner.destroy();
         }
+        configCollectFiles(directory.toString(), "", &names, &paths, 0);
+        # ksort($files, SORT_NATURAL).
         loop (local i: int = 1; i < names.len(); i = i + 1) {
-            loop (local j: int = i; (j > 0) && (strcmp(names.getRef(j - 1).toString(), names.getRef(j).toString()) > 0); j = j - 1) {
-                local swap: String = names.get(j);
+            loop (local j: int = i; (j > 0) && (configNaturalCompare(names.getRef(j - 1).toString(), names.getRef(j).toString()) > 0); j = j - 1) {
+                local swapName: String = names.get(j);
                 names.set(j, names.get(j - 1));
-                names.set(j - 1, swap);
+                names.set(j - 1, swapName);
+                local swapPath: String = paths.get(j);
+                paths.set(j, paths.get(j - 1));
+                paths.set(j - 1, swapPath);
             }
         }
         loop (local i: int = 0; i < names.len(); i = i + 1) {
-            local file: string = names.getRef(i).toString();
-            local length: int = cast<int>(strlen(file));
-            if ((length <= 4) || (strncmp(&file[length - 4], ".php", 4) != 0) || (file[0] == '.')) {
-                continue;
-            }
-            local path: StringBuilder = StringBuilder.new(96);
-            local pathOwner: *StringBuilder = &path;
-            defer pathOwner.destroy();
-            path.append(directory.toString());
-            path.appendChar('/');
-            path.append(file);
-            local info: FileInfo = FS.stat(path.toString());
-            if (!info.isFile) {
-                continue;
-            }
-            local text: String = FS.readFile(path.toString());
+            local name: string = names.getRef(i).toString();
+            local text: String = FS.readFile(paths.getRef(i).toString());
             local textOwner: *String = &text;
             defer textOwner.destroy();
             local items: *JsonValue = nullptr;
             try {
                 items = phpConfigFile(text.toString(), base);
             } catch (message: string) {
-                snprintf(cast<string>(&CONFIG_FILE_ERROR[0]), 320, "config/%s: %s", file, message);
+                local relative: string = paths.getRef(i).toString();
+                relative = cast<string>(cast<*u8>(relative) + directory.len() + 1);
+                snprintf(cast<string>(&CONFIG_FILE_ERROR[0]), 320, "config/%s: %s", relative, message);
                 throw cast<string>(&CONFIG_FILE_ERROR[0]);
             }
-            local stem: StringBuilder = StringBuilder.new(32);
-            loop (local k: int = 0; k < (length - 4); k = k + 1) {
-                stem.appendChar(file[k]);
+            local nested: bool = false;
+            loop (local k: int = 0; name[k] != 0; k = k + 1) {
+                if (name[k] == '.') {
+                    nested = true;
+                }
             }
-            this.mergeFile(stem.toString(), items);
-            stem.destroy();
-            items.destroy();
+            if (nested) {
+                # $repository->set('services.mail', $config).
+                this.set(name, items);
+            } else {
+                this.mergeFile(name, items);
+                items.destroy();
+            }
         }
     }
 
