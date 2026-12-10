@@ -357,7 +357,7 @@ describes shipped APIs.
       `make:test` (bpl test files) generate starter-layout files that build unchanged;
       `make:migration` regenerates the ordered migration registry, and
       `key:generate` sets the application key. The database and array
-      cache stores support Laravel's repository API, PHP-serialized values,
+      cache stores support Laravel's repository API, JSON values (as in the Go and Rust ports),
       atomic locks, `make:cache-table`, `cache:clear` and `cache:forget`;
       the file store keeps FileStore's on-disk layout and FileLock locks,
       selected by `CACHE_STORE`; the array store supports cache tags

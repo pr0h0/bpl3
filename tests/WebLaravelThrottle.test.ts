@@ -149,8 +149,8 @@ const keys = [
 
 const expected = `hit=1 hit=2 attempts=2 remaining=1 too many=1
 available in=60
-  app_send:1 = i:2; (+60)
-  app_send:1:timer = i:1700000060; (+60)
+  app_send:1 = 2 (+60)
+  app_send:1:timer = 1700000060 (+60)
 after window too many=0 attempts=0
 hit=1
 attempt=1 attempt=1 attempt=0 ran=2

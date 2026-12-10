@@ -204,7 +204,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       // database store starts its own count from one.
       expect(memory!.trimEnd()).toBe(scenario(1));
       expect(database!.trimEnd()).toBe(
-        "prefix=\n" + scenario(2) + '\nrow x s:10:"h\u00e9llo \"q\""; 1077',
+        "prefix=\n" + scenario(2) + '\nrow x "h\u00e9llo \\"q\\"" 1077',
       );
       // Without CACHE_PREFIX the prefix is the snake slug of APP_NAME.
       const named = spawnSync(exe, [], {
@@ -273,7 +273,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
           key: string;
           value: string;
         }[];
-      expect(keys()).toEqual([{ key: "demo_cache_kept", value: 's:1:"1";' }]);
+      expect(keys()).toEqual([{ key: "demo_cache_kept", value: '"1"' }]);
       const cleared = cmd("cache:clear");
       expect(cleared.status).toBe(0);
       expect(cleared.stdout).toBe("Application cache cleared successfully.\n");

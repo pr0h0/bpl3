@@ -9,6 +9,8 @@ import [Array] from "std/array.bpl";
 import [Aes], [AesCipher] from "bpl-aes";
 import configText, configTextOr from "./src/config_store.bpl";
 import [Base64] from "std/base64.bpl";
+import [Hex] from "std/hex.bpl";
+import [Json], [JsonError], [JsonValue] from "bpl-json";
 import [Entropy] from "std/entropy.bpl";
 import [Hmac], [HmacSha1] from "std/hmac.bpl";
 import [String] from "std/string.bpl";
@@ -49,53 +51,22 @@ struct Payload {
     }
 }
 
-frame skipJsonSpace(text: string, at: int) ret int {
-    local i: int = at;
-    loop ((text[i] == ' ') || (text[i] == '\n') || (text[i] == '\r') || (text[i] == '\t')) {
-        i = i + 1;
-    }
-    return i;
-}
-
-# Reads the JSON string starting at the quote at `*at`. Only the escapes a
-# base64 or hex field can need (\" \\ \/) are accepted. Returns an owned
-# string, or nullptr when the text is not such a string.
-frame readJsonString(text: string, at: *int) ret string {
-    local i: int = *at;
-    if (text[i] != '"') {
+frame payloadMember(object: *JsonValue, name: string) ret string {
+    local member: *JsonValue = object.get(name);
+    if ((member == nullptr) || !member.isString()) {
         return cast<string>(nullptr);
     }
-    i = i + 1;
-    local out: StringBuilder = StringBuilder.new(32);
-    loop (text[i] != '"') {
-        local ch: char = text[i];
-        if ((ch == 0) || (cast<int>(ch) < 32)) {
-            out.destroy();
-            return cast<string>(nullptr);
-        }
-        if (ch == '\\') {
-            local escaped: char = text[i + 1];
-            if ((escaped != '"') && (escaped != '\\') && (escaped != '/')) {
-                out.destroy();
-                return cast<string>(nullptr);
-            }
-            out.appendChar(escaped);
-            i = i + 2;
-        } else {
-            out.appendChar(ch);
-            i = i + 1;
-        }
+    local length: long = strlen(member.text);
+    local copy: string = cast<string>(malloc(length + cast<long>(1)));
+    if (copy == nullptr) {
+        throw "Out of memory";
     }
-    *at = i + 1;
-    local result: string = out.toString();
-    local copy: string = cast<string>(malloc(strlen(result) + cast<long>(1)));
-    memcpy(cast<*void>(copy), cast<*void>(result), strlen(result) + cast<long>(1));
-    out.destroy();
+    memcpy(cast<*void>(copy), cast<*void>(member.text), length + cast<long>(1));
     return copy;
 }
 
-# Laravel's getJsonPayload: base64 JSON whose iv, value and mac members are
-# strings (tag optional). Members other than these must also be strings.
+# Laravel's getJsonPayload and validPayload: base64 JSON whose iv, value and
+# mac members are strings and whose optional tag is a string.
 frame parsePayload(encoded: string, payload: *Payload) ret bool {
     payload.iv = nullptr;
     payload.value = nullptr;
@@ -116,70 +87,30 @@ frame parsePayload(encoded: string, payload: *Payload) ret bool {
     if (strlen(text) != cast<long>(needed)) {
         return false;
     }
-    local i: int = skipJsonSpace(text, 0);
-    if (text[i] != '{') {
+    local error: JsonError = JsonError.none();
+    local parsed: *JsonValue = Json.parseChecked(text, &error);
+    if (parsed == nullptr) {
         return false;
     }
-    i = skipJsonSpace(text, i + 1);
-    if (text[i] == '}') {
+    defer parsed.destroy();
+    if (!parsed.isObject()) {
         return false;
     }
-    loop {
-        local key: string = readJsonString(text, &i);
-        if (key == nullptr) {
-            return false;
-        }
-        i = skipJsonSpace(text, i);
-        if (text[i] != ':') {
-            free(cast<*void>(key));
-            return false;
-        }
-        i = skipJsonSpace(text, i + 1);
-        local value: string = readJsonString(text, &i);
-        if (value == nullptr) {
-            free(cast<*void>(key));
-            return false;
-        }
-        local slot: *string = nullptr;
-        if (strncmp(key, "iv", 3) == 0) {
-            slot = &payload.iv;
-        } else if (strncmp(key, "value", 6) == 0) {
-            slot = &payload.value;
-        } else if (strncmp(key, "mac", 4) == 0) {
-            slot = &payload.mac;
-        } else if (strncmp(key, "tag", 4) == 0) {
-            slot = &payload.tag;
-        }
-        free(cast<*void>(key));
-        if (slot == nullptr) {
-            free(cast<*void>(value));
-        } else {
-            # PHP keeps the last duplicate member.
-            if (*slot != nullptr) {
-                free(cast<*void>(*slot));
-            }
-            *slot = value;
-        }
-        i = skipJsonSpace(text, i);
-        if (text[i] == '}') {
-            i = skipJsonSpace(text, i + 1);
-            break;
-        }
-        if (text[i] != ',') {
-            return false;
-        }
-        i = skipJsonSpace(text, i + 1);
+    local tag: *JsonValue = parsed.get("tag");
+    if ((tag != nullptr) && !tag.isString() && !tag.isNull()) {
+        return false;
     }
-    return (text[i] == 0) && (payload.iv != nullptr) && (payload.value != nullptr) && (payload.mac != nullptr);
+    payload.iv = payloadMember(parsed, "iv");
+    payload.value = payloadMember(parsed, "value");
+    payload.mac = payloadMember(parsed, "mac");
+    payload.tag = payloadMember(parsed, "tag");
+    return (payload.iv != nullptr) && (payload.value != nullptr) && (payload.mac != nullptr);
 }
 
 frame appendHex(out: *StringBuilder, bytes: *u8, length: int) {
-    local digits: string = "0123456789abcdef";
-    loop (local i: int = 0; i < length; i = i + 1) {
-        local byte: int = cast<int>(*(bytes + i));
-        out.appendChar(digits[byte >> 4]);
-        out.appendChar(digits[byte & 15]);
-    }
+    local digits: string = Hex.encode(bytes, length);
+    out.append(digits);
+    free(cast<*void>(digits));
 }
 
 # Lowercase hex HMAC-SHA256 of iv.value under `key`, as Laravel's hash().
@@ -231,15 +162,6 @@ frame wipe(key: *u8, length: int) {
         memset(cast<*void>(key), 0, cast<long>(length));
         free(cast<*void>(key));
     }
-}
-
-# PHP serialize() of a string: s:<bytes>:"<value>";
-frame serializeString(value: string, out: *StringBuilder) {
-    out.append("s:");
-    out.appendLong(strlen(value));
-    out.append(":\"");
-    out.append(value);
-    out.append("\";");
 }
 
 struct Encrypter {
@@ -360,14 +282,15 @@ struct Encrypter {
         return this.encryptBytes(cast<*u8>(value), cast<int>(strlen(value)));
     }
 
-    # Laravel's encrypt($value): the string is PHP-serialized first, so PHP
-    # applications decrypt() it back to the same string.
+    # Laravel's encrypt($value): the value is serialized first. As in
+    # Laravel's Go and Rust ports the serialization is JSON, so the string
+    # is encrypted as a JSON string.
     frame encrypt(this: *Encrypter, value: string) ret String {
         if (value == nullptr) {
             throw "Could not encrypt the data.";
         }
         local serialized: StringBuilder = StringBuilder.new(cast<int>(strlen(value)) + 16);
-        serializeString(value, &serialized);
+        JsonValue.quote(&serialized, value);
         local result: String = this.encryptBytes(cast<*u8>(serialized.toString()), serialized.len());
         serialized.destroy();
         return result;
@@ -428,28 +351,21 @@ struct Encrypter {
         return this.decryptPayload(payload);
     }
 
-    # Laravel's decrypt($payload) for a value PHP serialized as a string.
+    # Laravel's decrypt($payload) for a value encrypt() serialized: the
+    # decrypted text must be a JSON string.
     frame decrypt(this: *Encrypter, payload: string) ret String {
         local serialized: String = this.decryptPayload(payload);
         defer serialized.destroy();
-        local text: string = serialized.toString();
-        if (strncmp(text, "s:", 2) != 0) {
+        local error: JsonError = JsonError.none();
+        local parsed: *JsonValue = Json.parseChecked(serialized.toString(), &error);
+        if (parsed == nullptr) {
             throw "Only serialized strings can be decrypted.";
         }
-        local i: int = 2;
-        local length: long = 0;
-        loop ((text[i] >= '0') && (text[i] <= '9') && (i < 12)) {
-            length = (length * cast<long>(10)) + cast<long>(cast<int>(text[i]) - 48);
-            i = i + 1;
-        }
-        if ((i == 2) || (text[i] != ':') || (text[i + 1] != '"')) {
+        defer parsed.destroy();
+        if (!parsed.isString()) {
             throw "Only serialized strings can be decrypted.";
         }
-        local start: int = i + 2;
-        if ((serialized.length != (cast<int>(length) + start + 2)) || (text[start + cast<int>(length)] != '"') || (text[start + cast<int>(length) + 1] != ';')) {
-            throw "Only serialized strings can be decrypted.";
-        }
-        return serialized.substring(start, cast<int>(length));
+        return String.new(parsed.text);
     }
 
     frame decryptPayload(this: *Encrypter, encoded: string) ret String {

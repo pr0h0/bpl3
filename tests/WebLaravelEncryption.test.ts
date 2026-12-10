@@ -201,14 +201,22 @@ test.skipIf(process.platform !== "linux")(
         expect(
           ok(["dec", appKey, cipher, laravelEncrypt(appKey, cipher, text)]),
         ).toBe(text);
-        // encrypt() PHP-serializes strings (byte length, not characters).
+        // encrypt() serializes strings as JSON, as Laravel's Go and Rust
+        // ports do.
         const serialized = ok(["encs", appKey, cipher, text]);
-        const bytes = Buffer.byteLength(text);
-        expect(laravelDecrypt(appKey, cipher, serialized)).toBe(
-          `s:${bytes}:"${text}";`,
+        expect(JSON.parse(laravelDecrypt(appKey, cipher, serialized))).toBe(
+          text,
         );
-        const php = laravelEncrypt(appKey, cipher, `s:${bytes}:"${text}";`);
-        expect(ok(["decs", appKey, cipher, php])).toBe(text);
+        const json = laravelEncrypt(appKey, cipher, JSON.stringify(text));
+        expect(ok(["decs", appKey, cipher, json])).toBe(text);
+        expect(
+          fails([
+            "decs",
+            appKey,
+            cipher,
+            laravelEncrypt(appKey, cipher, "[1]"),
+          ]),
+        ).toBe("error: Only serialized strings can be decrypted.");
         expect(fails(["decs", appKey, cipher, sealed])).toBe(
           "error: Only serialized strings can be decrypted.",
         );

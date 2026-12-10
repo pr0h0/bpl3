@@ -152,15 +152,16 @@ test.skipIf(skip)(
         ].join("\n"),
       );
       const root = join(app, "storage", "framework", "cache", "data");
-      // The layout and payload PHP's FileStore reads.
+      // FileStore's layout, with JSON values as in Laravel's Go and Rust
+      // ports.
       expect(readFileSync(itemPath(root, "kept"), "utf8")).toBe(
-        `${1700000000 + 61 + 31 + 3600}s:3:"yes";`,
+        `${1700000000 + 61 + 31 + 3600}"yes"`,
       );
       expect(readFileSync(itemPath(root, "visits"), "utf8")).toBe(
-        "9999999999i:4;",
+        "99999999994",
       );
       expect(readFileSync(itemPath(root, "timed"), "utf8")).toBe(
-        `${1700000000 + 100}i:5;`,
+        `${1700000000 + 100}5`,
       );
       expect(existsSync(itemPath(root, "greeting"))).toBe(false);
       expect(existsSync(itemPath(root, "reports"))).toBe(false);

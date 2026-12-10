@@ -344,10 +344,10 @@ exceptions.register(&app);
 
 ## Encryption
 
-`bpl-laravel/encryption` provides Laravel's encrypter. Its payloads use
-Laravel's exact format, so a PHP application with the same `APP_KEY` can
-decrypt them and BPL can decrypt PHP's. A payload is base64 of
-`{"iv":...,"value":...,"mac":...,"tag":...}`.
+`bpl-laravel/encryption` provides Laravel's encrypter. A payload is
+base64 of `{"iv":...,"value":...,"mac":...,"tag":...}`, Laravel's
+envelope, so `encryptString` payloads and encrypted cookies are readable
+by a PHP application with the same `APP_KEY`, and the reverse.
 
 ```bpl
 import [Crypt], [Encrypter] from "bpl-laravel/encryption";
@@ -356,7 +356,7 @@ local secret: String = Crypt.encryptString("token");
 local plain: String = Crypt.decryptString(secret.toString());
 
 local encrypter: Encrypter = Encrypter.fromKey("base64:...", "AES-256-GCM");
-local sealed: String = encrypter.encrypt("value"); # PHP-serialized, like encrypt()
+local sealed: String = encrypter.encrypt("value"); # JSON-serialized, like encrypt()
 ```
 
 - `Crypt` builds the encrypter from `APP_KEY` on each call. It also reads
@@ -366,8 +366,9 @@ local sealed: String = encrypter.encrypt("value"); # PHP-serialized, like encryp
   `AES-256-GCM`. CBC payloads carry a hex HMAC-SHA256 MAC. GCM payloads carry
   the authentication tag.
 - `encryptString` and `decryptString` work on the raw string. `encrypt` and
-  `decrypt` use PHP's `serialize` format for strings (`s:5:"value";`). Only
-  strings can be decrypted.
+  `decrypt` serialize the value as JSON (`"value"`), as Laravel's Go and
+  Rust ports do, not with PHP's `serialize`. `decrypt` throws `Only
+serialized strings can be decrypted.` for anything but a JSON string.
 - Previous keys can decrypt but are never used to encrypt, so keys can be
   rotated without breaking existing payloads.
 - Failures throw Laravel's messages:
@@ -1918,7 +1919,7 @@ code constrained by the spec (`<T, C: CastsAttributes<T>>`) accepts either.
 - **File store:** `Cache.file(directory)` keeps FileStore's layout. Each
   item lives at `<directory>/<sha1[0:2]>/<sha1[2:4]>/<sha1(key)>` and holds
   a 10-digit expiration timestamp (`9999999999` for forever) followed by
-  the serialized value, so PHP reads the same files. Keys are not
+  the JSON value. Keys are not
   prefixed, `forget` reports whether a file was deleted, `flush` deletes
   the directories under the cache path, and counters keep their remaining
   time. Its locks follow FileLock: a held lock is not re-entered, and a
@@ -1957,9 +1958,9 @@ if (lock.get()) {
 - **Counters:** `increment` and `decrement` start a missing counter from
   zero, as the array, file and Redis stores do. An existing counter keeps
   its expiration.
-- **Value format:** values are stored PHP-serialized (`s:5:"hello";`, and
-  `i:3;` for counters) with the configured key prefix. A PHP application
-  sharing the table reads them.
+- **Value format:** values are stored as JSON (`"hello"`, and `3` for
+  counters) with the configured key prefix, as in Laravel's Go and Rust
+  ports. PHP's `serialize` format is not used.
 - **Atomic locks:** `lock(name, seconds)` returns a `CacheLock`.
   - `get()` tries once and lets the current owner take the lock again.
     Expired locks can be taken by anyone.

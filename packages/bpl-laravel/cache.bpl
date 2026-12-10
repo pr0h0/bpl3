@@ -5,11 +5,11 @@
 # Laravel's `cache` and `cache_locks` tables: the database store in the
 # application's SQLite database, the array store in a private in-memory one,
 # which gives the same per-process lifetime as Laravel's ArrayStore. Values
-# are stored PHP-serialized (s:N:"..."; and i:N; for counters) like
-# Illuminate\Cache\DatabaseStore, so a PHP application sharing the table
-# reads them.
+# are stored as JSON (strings as JSON strings, counters as integers), as in
+# Laravel's Go and Rust ports; PHP's serialize() format is not used.
 
 import [SQLite], [Statement] from "bpl-sqlite";
+import [Json], [JsonValue] from "bpl-json";
 import configText, configTextOr from "./src/config_store.bpl";
 import [Console] from "./src/console.bpl";
 import [Array] from "std/array.bpl";
@@ -43,59 +43,50 @@ frame systemClock() ret long {
     return time(nullptr);
 }
 
+# Values are stored as JSON, as in Laravel's Go and Rust ports: strings as
+# JSON strings and counters as JSON integers.
 frame serializeString(value: string, out: *StringBuilder) {
     out.clear();
-    out.append("s:");
-    out.appendLong(strlen(value));
-    out.append(":\"");
-    out.append(value);
-    out.append("\";");
+    JsonValue.quote(out, value);
 }
 
 frame serializeInteger(value: long, out: *StringBuilder) {
     out.clear();
-    out.append("i:");
     out.appendLong(value);
-    out.appendChar(';');
+}
+
+# The string a stored JSON value represents: a string's text, a number's
+# digits, "1" for true and "" for false or null. Anything else (an array or
+# object) is returned as stored.
+frame unserialize(stored: string) ret String {
+    local parsed: *JsonValue = nullptr;
+    try {
+        parsed = Json.parse(stored);
+    } catch {
+        parsed = nullptr;
+    }
+    if (parsed == nullptr) {
+        return String.new(stored);
+    }
+    local owner: **JsonValue = &parsed;
+    defer owner[0].destroy();
+    if (parsed.isString()) {
+        return String.new(parsed.text);
+    }
+    if (parsed.isBool()) {
+        if (parsed.asBool(false)) {
+            return String.new("1");
+        }
+        return String.new("");
+    }
+    if (parsed.isNull()) {
+        return String.new("");
+    }
+    return String.new(stored);
 }
 
 frame isDigit(ch: char) ret bool {
     return (ch >= '0') && (ch <= '9');
-}
-
-# The string a stored value represents: s:N:"..."; gives its text, i:N; and
-# d:N; their digits, b:1;/b:0; "1" and "". Anything else (another PHP type)
-# is returned as stored.
-frame unserialize(stored: string) ret String {
-    local length: long = strlen(stored);
-    if ((length >= 4) && ((stored[0] == 'i') || (stored[0] == 'd') || (stored[0] == 'b')) && (stored[1] == ':') && (stored[length - cast<long>(1)] == ';')) {
-        if (stored[0] == 'b') {
-            if (stored[2] == '1') {
-                return String.new("1");
-            }
-            return String.new("");
-        }
-        local whole: String = String.new(stored);
-        local digits: String = whole.substring(2, cast<int>(length) - 3);
-        whole.destroy();
-        return digits;
-    }
-    if ((length >= 7) && (strncmp(stored, "s:", 2) == 0)) {
-        local i: int = 2;
-        local size: long = 0;
-        loop (isDigit(stored[i]) && (i < 12)) {
-            size = (size * cast<long>(10)) + cast<long>(cast<int>(stored[i]) - 48);
-            i = i + 1;
-        }
-        local start: int = i + 2;
-        if ((i > 2) && (stored[i] == ':') && (stored[i + 1] == '"') && (length == (cast<long>(start) + size + cast<long>(2))) && (stored[start + cast<int>(size)] == '"')) {
-            local text: String = String.new(stored);
-            local value: String = text.substring(start, cast<int>(size));
-            text.destroy();
-            return value;
-        }
-    }
-    return String.new(stored);
 }
 
 # An integer from a stored value, as PHP's (int) cast reads its leading
@@ -528,7 +519,7 @@ struct Cache {
         return this.addSerialized(key, serialized.toString(), seconds);
     }
 
-    # add() for an integer, stored as PHP's i:N; so increment() reads it.
+    # add() for an integer, stored as a JSON integer so increment() reads it.
     frame addInteger(this: *Cache, key: string, value: long, seconds: long) ret bool {
         local serialized: StringBuilder = StringBuilder.new(32);
         local owner: *StringBuilder = &serialized;
