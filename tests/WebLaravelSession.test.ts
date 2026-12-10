@@ -200,9 +200,13 @@ frame migrateDestroying(req: *Request, res: *Response) {
     res.status(204).end();
 }
 
+global FIXTURE_DB: *SQLite = nullptr;
+
 frame rejectedRotation(req: *Request, res: *Response) {
     local data: *Session = session(req);
     data.put("keep_original", "yes");
+    FIXTURE_DB.exec("CREATE TEMP TRIGGER block_test_rotation BEFORE DELETE ON main.sessions BEGIN SELECT RAISE(ABORT,'test refused rotation'); END");
+    defer FIXTURE_DB.exec("DROP TRIGGER temp.block_test_rotation");
     try {
         data.regenerate();
     } catch (_err: string) {
@@ -222,12 +226,16 @@ frame main(argc: int, argv: *string) ret int {
     local dbOwner: *SQLite = &db;
     defer dbOwner.close();
     SessionStore.install(&db);
-    db.exec("CREATE TRIGGER IF NOT EXISTS block_test_rotation BEFORE DELETE ON laravel_sessions WHEN EXISTS(SELECT 1 FROM laravel_session_values WHERE session_id=OLD.id AND key='keep_original') BEGIN SELECT RAISE(ABORT,'test refused rotation'); END");
+    FIXTURE_DB = &db;
     local store: SessionStore = SessionStore.new(&db, "laravel_session", 3600, false);
     if (strcmp(argv[3], "expire") == 0) {
-        db.exec("UPDATE laravel_sessions SET expires_at=0");
+        local columns: Statement = db.prepare("SELECT count(*) FROM sessions WHERE user_agent IS NOT NULL AND ip_address='127.0.0.1' AND payload LIKE '{%'");
+        local columnsOwner: *Statement = &columns;
+        defer columnsOwner.close();
+        if (!columns.step() || columns.integer(0) == 0) { return 3; }
+        db.exec("UPDATE sessions SET last_activity=0");
         store.prune();
-        local row: Statement = db.prepare("SELECT count(*) FROM laravel_session_values");
+        local row: Statement = db.prepare("SELECT count(*) FROM sessions");
         local owner: *Statement = &row;
         defer owner.close();
         if (!row.step() || row.integer(0) != 0) { return 2; }

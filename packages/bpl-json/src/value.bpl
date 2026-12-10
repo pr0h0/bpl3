@@ -295,6 +295,65 @@ struct JsonValue {
         return current;
     }
 
+    # Dotted assignment (Laravel's Arr::set) on an object, taking ownership
+    # of `item`: missing or non-object intermediate members become objects.
+    frame setPath(this: *JsonValue, dotted: string, item: *JsonValue) ret *JsonValue {
+        if ((dotted == nullptr) || (item == nullptr)) {
+            throw "JSON setPath requires a key and value";
+        }
+        local current: *JsonValue = this;
+        local start: long = 0;
+        local length: long = strlen(dotted);
+        loop {
+            local end: long = start;
+            loop ((end < length) && (dotted[end] != '.')) {
+                end = end + 1;
+            }
+            local segment: string = jsonCopyBytes(dotted + start, end - start);
+            if (end >= length) {
+                current.set(segment, item);
+                free(segment);
+                return this;
+            }
+            local next: *JsonValue = current.get(segment);
+            if ((next == nullptr) || (next.kind != JsonKind.Object)) {
+                next = JsonValue.newObject();
+                current.set(segment, next);
+            }
+            free(segment);
+            current = next;
+            start = end + 1;
+        }
+        return this;
+    }
+
+    # Dotted removal (Laravel's Arr::forget) from nested objects. Returns
+    # whether a member was removed.
+    frame removePath(this: *JsonValue, dotted: string) ret bool {
+        if (dotted == nullptr) {
+            return false;
+        }
+        local current: *JsonValue = this;
+        local start: long = 0;
+        local length: long = strlen(dotted);
+        loop ((current != nullptr) && (current.kind == JsonKind.Object)) {
+            local end: long = start;
+            loop ((end < length) && (dotted[end] != '.')) {
+                end = end + 1;
+            }
+            local segment: string = jsonCopyBytes(dotted + start, end - start);
+            if (end >= length) {
+                local removed: bool = current.remove(segment);
+                free(segment);
+                return removed;
+            }
+            current = current.get(segment);
+            free(segment);
+            start = end + 1;
+        }
+        return false;
+    }
+
     # Path lookups with fallbacks, for optional members: the fallback is
     # returned when any step is missing or the value has another kind.
     frame getString(this: *JsonValue, dotted: string, fallback: string) ret string {

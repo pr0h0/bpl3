@@ -72,3 +72,29 @@ test("bpl-json parses, queries, edits and serializes dynamic values", () => {
     }
   `);
 }, 90000);
+
+test("bpl-json sets and forgets dotted paths like Arr::set and Arr::forget", () => {
+  native(String.raw`
+    import [Json], [JsonValue] from "bpl-json";
+    import [String] from "std/string.bpl";
+    extern strcmp(a: string, b: string) ret int;
+    frame same(value: *JsonValue, expected: string) ret bool {
+        local text: String = value.stringify();
+        local ok: bool = strcmp(text.data, expected) == 0;
+        text.destroy();
+        return ok;
+    }
+    frame main() ret int {
+        local doc: *JsonValue = Json.parse("{\"a\":1,\"b\":{\"c\":2}}");
+        doc.setPath("b.d.e", JsonValue.newString("x"));
+        doc.setPath("a.f", JsonValue.newBool(true));
+        doc.setPath("g", JsonValue.newInt(3));
+        if (!same(doc, "{\"a\":{\"f\":true},\"b\":{\"c\":2,\"d\":{\"e\":\"x\"}},\"g\":3}")) { return 1; }
+        if (!doc.removePath("b.d.e") || doc.removePath("b.d.e") || doc.removePath("a.f.z") || doc.removePath("missing.key")) { return 2; }
+        if (!doc.removePath("g")) { return 3; }
+        if (!same(doc, "{\"a\":{\"f\":true},\"b\":{\"c\":2,\"d\":{}}}")) { return 4; }
+        doc.destroy();
+        return 0;
+    }
+  `);
+}, 90000);

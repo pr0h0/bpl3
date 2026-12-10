@@ -273,15 +273,16 @@ describes shipped APIs.
       `date`, string and Markdown helpers are implemented; component
       methods callable from views and PHP control structures inside
       `@php` remain open.
-      POST method overrides, typed URL-encoded requests, SQLite sessions with
-      flash data and idle expiry, CSRF form and header tokens, and validation
+      POST method overrides, typed URL-encoded requests, sessions in
+      Laravel's single `sessions` table (JSON payload as in the Go and Rust
+      ports, user_id/ip_address/user_agent/last_activity columns, `_flash`
+      aging) with idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input
       are implemented. Sessions can regenerate their ID and CSRF token while
       preserving data, invalidate their ID and clear data, or refresh their
       CSRF token alone. Previous-page redirects use a local Referer, the
       last session page, or a configured fallback. `migrate(destroy)`
-      keeps or deletes the previous session ID; origin verification
-      remains open.
+      keeps or deletes the previous session ID.
       `bpl-laravel/request` has Laravel's request helpers (ip/ips,
       isSecure, host/port, root/url/fullUrl, path/segments/is, ajax/pjax/
       wantsJson/expectsJson, bearerToken) and TrustProxies (CIDR ranges,

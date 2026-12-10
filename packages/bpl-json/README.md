@@ -76,6 +76,10 @@ value)` (replaces in place, keeping the member's position), `setString`,
   (detach without freeing).
 - `path("a.b.0")` walks objects by key and arrays by decimal index and returns
   `nullptr` when any step is missing.
+- `setPath("a.b", value)` assigns through nested objects like Laravel's
+  `Arr::set`. It takes ownership of `value` and replaces missing or
+  non-object steps with objects. `removePath("a.b")` deletes the member
+  like `Arr::forget` and returns whether it existed.
 - `clone()` deep-copies; `equals(other)` compares structurally, treats `1` and
   `1.0` as equal and ignores member order.
 

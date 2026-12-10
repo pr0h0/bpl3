@@ -1359,19 +1359,32 @@ application services and register its bound `handle` with
 `group.appendMiddleware(store.handle)`. Use `secure = true` for HTTPS.
 The cookie defaults to HttpOnly, SameSite=Lax, and a path of `/`.
 
+Sessions live in Laravel's `sessions` table: `id`, `user_id`,
+`ip_address`, `user_agent`, `payload` and `last_activity`.
+`SessionStore.install(&db)` creates it with Laravel's indexes. The ID
+column holds a digest of the cookie's random token. As in Laravel's Go
+and Rust ports, the payload is JSON, not PHP `serialize()` output, so
+PHP Laravel cannot read these sessions. `user_id` comes from the session
+guard's `_auth.<guard>` value. The user agent is cut to 500 characters,
+as in Laravel.
+
 A controller calls `session(req)` to borrow the current session.
-`put(key, value)` persists a string, `get(key)` returns an owned
-`Option<String>`, and `forget(key)` and `flush()` remove data.
-Mutations write to SQLite as the controller calls them. The database stores
-a digest of the random session token. An idle session expires after the
-configured lifetime. Call `store.prune()` from an application command or
-scheduler to remove expired records and their values.
+`put(key, value)` stores a string at a dotted key (`cart.items`) and
+`get(key)` returns an owned `Option<String>`. A non-string value comes
+back as its JSON text. `has(key)`, `exists(key)` and `all()` work as in
+Laravel. `forget(key)`, `pull(key)` and `flush()` remove data. The
+middleware loads the payload when it opens the session. It saves the
+payload just before the response headers go out, or when the request
+ends. An idle session expires after the configured lifetime. Call
+`store.prune()` from an application command or scheduler to delete
+expired rows, as Laravel's session garbage collection does.
 
 `flash(key, value)` makes the value available immediately and to the next
 request using that session. `now(key, value)` keeps it for the current
 request. `keep(key)` extends a selected flash value by one request, and
-`reflash()` extends all current flash values. The middleware consumes
-incoming flash values atomically as it opens the session. Use these APIs
+`reflash()` extends all current flash values. Flash keys are tracked
+under `_flash.new` and `_flash.old` and age when the session is saved,
+as in Laravel. Use these APIs
 before returning a redirect to carry status messages to the destination.
 
 Call `session(req).regenerate()` after verifying credentials and before
@@ -1385,8 +1398,9 @@ which is `migrate(false)` followed by `regenerateToken()`.
 Call `session(req).invalidate()` to replace the cookie and clear all data
 from the session, including the CSRF token. Use `regenerateToken()` to
 issue a fresh form token after invalidating a session or to refresh the
-token independently of the cookie. ID changes use a single SQLite
-transaction and preserve any other cookies queued on the response.
+token independently of the cookie. ID changes keep any other cookies
+queued on the response. If deleting the old session fails, the session
+keeps its ID and data.
 
 ## Browser form protection and validation redirects
 

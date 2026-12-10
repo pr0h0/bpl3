@@ -1,6 +1,15 @@
+# Laravel's session store (Illuminate\Session\Store) on the database driver.
+# Sessions live in Laravel's `sessions` table (id, user_id, ip_address,
+# user_agent, payload, last_activity). As in Laravel's Go and Rust ports the
+# payload is JSON: the attributes object, with flash bookkeeping under
+# `_flash.new` and `_flash.old`. A request loads the payload when the
+# session middleware opens it, works on it in memory and saves it just
+# before the response headers are written.
+
 import [Request], [Response], [HttpMethod], [HttpException], [Cookies], [CookieJar], [CookieOptions] from "bpl-express";
 import [MiddlewareNext] from "./index.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
+import [Json], [JsonValue] from "bpl-json";
 import [Form], hasMediaType from "bpl-web-middleware";
 import localRedirectPath, prefersJson from "./src/responses.bpl";
 import [Entropy] from "std/entropy.bpl";
@@ -15,7 +24,7 @@ import [Encrypter] from "./encryption.bpl";
 import [TestSessions], [TestRequests] from "./src/test_sessions.bpl";
 import [RequestInfo] from "./request.bpl";
 import configTextOr from "./src/config_store.bpl";
-import strcmp, strlen, free, malloc from "std/c.bpl";
+import printf, strcmp, strlen, free, malloc from "std/c.bpl";
 
 extern time(out: *long) ret long;
 
@@ -31,178 +40,255 @@ export oldInput;
 export previousUrl;
 export redirectBack;
 
-struct SessionValue {
-    key: String,
-    value: String,
+# Laravel truncates the stored user agent to 500 characters.
+global SESSION_USER_AGENT_LIMIT: long = 500;
 
-    frame destroy(this: *SessionValue) {
-        this.key.destroy();
-        this.value.destroy();
+# The `_flash.<which>` key list, created when missing or malformed.
+frame sessionFlashList(attributes: *JsonValue, which: string) ret *JsonValue {
+    local flash: *JsonValue = attributes.get("_flash");
+    if ((flash == nullptr) || !flash.isObject()) {
+        flash = JsonValue.newObject();
+        attributes.set("_flash", flash);
     }
+    local list: *JsonValue = flash.get(which);
+    if ((list == nullptr) || !list.isArray()) {
+        list = JsonValue.newArray();
+        flash.set(which, list);
+    }
+    return list;
+}
+
+frame sessionListIndex(list: *JsonValue, key: string) ret int {
+    loop (local i: int = 0; i < list.len(); i = i + 1) {
+        local item: *JsonValue = list.at(i);
+        if (item.isString() && (strcmp(item.text, key) == 0)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+frame sessionListAdd(list: *JsonValue, key: string) {
+    if (sessionListIndex(list, key) < 0) {
+        list.push(JsonValue.newString(key));
+    }
+}
+
+frame sessionListRemove(list: *JsonValue, key: string) {
+    local index: int = sessionListIndex(list, key);
+    loop (index >= 0) {
+        local item: *JsonValue = list.items.get(index);
+        item.destroy();
+        list.items.removeAt(index);
+        index = sessionListIndex(list, key);
+    }
+}
+
+# The user ID a session guard stored under `_auth.<guard>`, for the
+# `user_id` column; -1 when nobody is signed in.
+frame sessionUserId(attributes: *JsonValue) ret long {
+    local auth: *JsonValue = attributes.get("_auth");
+    if ((auth == nullptr) || !auth.isObject()) {
+        return -1;
+    }
+    loop (local i: int = 0; i < auth.len(); i = i + 1) {
+        local value: *JsonValue = auth.at(i);
+        if (value.isInteger()) {
+            return value.asLong(-1);
+        }
+        if (value.isString() && (value.text[0] != 0)) {
+            local id: long = 0;
+            local digits: bool = true;
+            loop (local j: int = 0; value.text[j] != 0; j = j + 1) {
+                local c: char = value.text[j];
+                if ((c < '0') || (c > '9') || (j >= 18)) {
+                    digits = false;
+                    break;
+                }
+                id = (id * 10) + cast<long>(c - '0');
+            }
+            if (digits) {
+                return id;
+            }
+        }
+    }
+    return -1;
+}
+
+frame sessionDecode(payload: string) ret *JsonValue {
+    local parsed: *JsonValue = nullptr;
+    try {
+        parsed = Json.parse(payload);
+    } catch {
+        parsed = nullptr;
+    }
+    if ((parsed != nullptr) && !parsed.isObject()) {
+        parsed.destroy();
+        parsed = nullptr;
+    }
+    if (parsed == nullptr) {
+        return JsonValue.newObject();
+    }
+    return parsed;
 }
 
 struct Session {
     db: *SQLite,
-    token_hash: string,
-    current: Array<SessionValue>,
+    # The stored ID: a digest of the cookie name and the cookie's token.
+    id: string,
+    # The attributes object; the session owns it.
+    attributes: *JsonValue,
     store: *SessionStore,
     response: *Response,
     cookie_header: String,
-
-    frame clearCurrent(this: *Session) {
-        loop (this.current.len() > 0) {
-            local value: SessionValue = this.current.pop();
-            value.destroy();
-        }
-    }
+    # Flash data aged and the current URL remembered (once per request).
+    aged: bool,
+    # Changed since the last save.
+    dirty: bool,
 
     frame destroy(this: *Session) {
-        this.clearCurrent();
-        this.current.destroy();
+        if (this.attributes != nullptr) {
+            this.attributes.destroy();
+            this.attributes = nullptr;
+        }
         this.cookie_header.destroy();
-        free(this.token_hash);
-        this.token_hash = nullptr;
+        free(this.id);
+        this.id = nullptr;
     }
 
-    frame currentIndex(this: *Session, key: string) ret int {
-        loop (local i: int = 0; i < this.current.len(); i = i + 1) {
-            if (strcmp(this.current.getRef(i).key.data, key) == 0) {
-                return i;
-            }
-        }
-        return -1;
+    # The attributes object, borrowed (Laravel's all()).
+    frame all(this: *Session) ret *JsonValue {
+        return this.attributes;
     }
 
-    frame dropCurrent(this: *Session, key: string) {
-        local index: int = this.currentIndex(key);
-        if (index >= 0) {
-            local value: SessionValue = this.current.swapRemove(index);
-            value.destroy();
-        }
-    }
-
-    frame appendCurrent(this: *Session, key: string, text: string) {
-        local value: SessionValue = SessionValue { key: String.new(nullptr), value: String.new(nullptr) };
-        local owner: *SessionValue = &value;
-        local added: bool = false;
-        local transferred: *bool = &added;
-        defer {
-            if (!transferred[0]) {
-                owner.destroy();
-            }
-        }
-        value.key.assign(key);
-        value.value.assign(text);
-        this.current.push(value);
-        added = true;
-    }
-
-    # The caller owns the returned copy, including for current-request data.
+    # The value at a dotted key; non-string values come back as JSON text.
+    # The caller owns the returned copy.
     frame get(this: *Session, key: string) ret Option<String> {
         if (key == nullptr) {
             return Option<String>.None;
         }
-        local index: int = this.currentIndex(key);
-        if (index >= 0) {
-            return Option<String>.Some(String.new(this.current.getRef(index).value.data));
+        local value: *JsonValue = this.attributes.path(key);
+        if ((value == nullptr) || value.isNull()) {
+            return Option<String>.None;
         }
-        local row: Statement = this.db.prepare("SELECT value FROM laravel_session_values WHERE session_id=? AND key=? AND flashed=0");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, this.token_hash).bindText(2, key);
-        if (row.step()) {
-            return Option<String>.Some(String.new(row.text(0)));
+        if (value.isString()) {
+            return Option<String>.Some(String.new(value.text));
         }
-        return Option<String>.None;
+        return Option<String>.Some(value.stringify());
     }
 
-    frame write(this: *Session, key: string, value: string, flashed: bool) {
+    # Laravel's has(): the key exists and is not null.
+    frame has(this: *Session, key: string) ret bool {
+        if (key == nullptr) {
+            return false;
+        }
+        local value: *JsonValue = this.attributes.path(key);
+        return (value != nullptr) && !value.isNull();
+    }
+
+    # Laravel's exists(): the key exists, even with a null value.
+    frame exists(this: *Session, key: string) ret bool {
+        return (key != nullptr) && (this.attributes.path(key) != nullptr);
+    }
+
+    # Stores a JSON value at a dotted key, taking ownership of it.
+    frame putValue(this: *Session, key: string, value: *JsonValue) {
         if ((key == nullptr) || (value == nullptr)) {
+            if (value != nullptr) {
+                value.destroy();
+            }
             throw "Session keys and values must be strings";
         }
-        local row: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) VALUES(?,?,?,?) ON CONFLICT(session_id,key) DO UPDATE SET value=excluded.value,flashed=excluded.flashed");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, this.token_hash).bindText(2, key).bindText(3, value).bindInt(4, cast<long>(flashed));
-        row.step();
+        this.attributes.setPath(key, value);
+        this.dirty = true;
     }
 
     frame put(this: *Session, key: string, value: string) {
-        this.write(key, value, false);
-        this.dropCurrent(key);
-    }
-
-    frame flash(this: *Session, key: string, value: string) {
-        this.write(key, value, true);
-        this.dropCurrent(key);
-        this.appendCurrent(key, value);
-    }
-
-    frame now(this: *Session, key: string, value: string) {
         if ((key == nullptr) || (value == nullptr)) {
             throw "Session keys and values must be strings";
         }
-        this.forget(key);
-        this.appendCurrent(key, value);
+        this.putValue(key, JsonValue.newString(value));
     }
 
+    # Available for this request and the next one.
+    frame flash(this: *Session, key: string, value: string) {
+        this.put(key, value);
+        sessionListAdd(sessionFlashList(this.attributes, "new"), key);
+        sessionListRemove(sessionFlashList(this.attributes, "old"), key);
+    }
+
+    # Available for this request only.
+    frame now(this: *Session, key: string, value: string) {
+        this.put(key, value);
+        sessionListAdd(sessionFlashList(this.attributes, "old"), key);
+    }
+
+    # Keeps a flashed key for one more request.
     frame keep(this: *Session, key: string) {
-        if (key != nullptr) {
-            local index: int = this.currentIndex(key);
-            if (index >= 0) {
-                this.write(key, this.current.getRef(index).value.data, true);
+        if (key == nullptr) {
+            return;
+        }
+        sessionListAdd(sessionFlashList(this.attributes, "new"), key);
+        sessionListRemove(sessionFlashList(this.attributes, "old"), key);
+        this.dirty = true;
+    }
+
+    # Keeps every flashed key for one more request.
+    frame reflash(this: *Session) {
+        local old: *JsonValue = sessionFlashList(this.attributes, "old");
+        local fresh: *JsonValue = sessionFlashList(this.attributes, "new");
+        loop (local i: int = 0; i < old.len(); i = i + 1) {
+            local item: *JsonValue = old.at(i);
+            if (item.isString()) {
+                sessionListAdd(fresh, item.text);
             }
         }
+        this.attributes.get("_flash").set("old", JsonValue.newArray());
+        this.dirty = true;
     }
 
-    frame reflash(this: *Session) {
-        loop (local i: int = 0; i < this.current.len(); i = i + 1) {
-            local value: *SessionValue = this.current.getRef(i);
-            this.write(value.key.data, value.value.data, true);
+    # Laravel's ageFlashData: forget the old flash keys and mark the new
+    # ones old.
+    frame ageFlashData(this: *Session) {
+        local old: *JsonValue = sessionFlashList(this.attributes, "old");
+        loop (local i: int = 0; i < old.len(); i = i + 1) {
+            local item: *JsonValue = old.at(i);
+            if (item.isString()) {
+                this.attributes.removePath(item.text);
+            }
         }
+        local flash: *JsonValue = this.attributes.get("_flash");
+        local fresh: *JsonValue = flash.take("new");
+        if ((fresh == nullptr) || !fresh.isArray()) {
+            if (fresh != nullptr) {
+                fresh.destroy();
+            }
+            fresh = JsonValue.newArray();
+        }
+        flash.set("old", fresh);
+        flash.set("new", JsonValue.newArray());
+        this.dirty = true;
     }
 
     frame forget(this: *Session, key: string) {
         if (key == nullptr) {
             return;
         }
-        local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=? AND key=?");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, this.token_hash).bindText(2, key);
-        row.step();
-        this.dropCurrent(key);
+        this.attributes.removePath(key);
+        this.dirty = true;
     }
 
     # Returns an owned value while removing it from the session.
     frame pull(this: *Session, key: string) ret Option<String> {
-        if (key == nullptr) {
-            return Option<String>.None;
-        }
-        local index: int = this.currentIndex(key);
-        local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=? AND key=? AND (flashed=0 OR ?) RETURNING value");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, this.token_hash).bindText(2, key).bindInt(3, cast<long>(index >= 0));
-        local removed: bool = row.step();
-        if (index >= 0) {
-            local entry: SessionValue = this.current.swapRemove(index);
-            entry.key.destroy();
-            return Option<String>.Some(entry.value);
-        }
-        if (removed) {
-            return Option<String>.Some(String.new(row.text(0)));
-        }
-        return Option<String>.None;
+        local value: Option<String> = this.get(key);
+        this.forget(key);
+        return value;
     }
 
     frame flush(this: *Session) {
-        local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=?");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, this.token_hash);
-        row.step();
-        this.clearCurrent();
+        this.attributes.destroy();
+        this.attributes = JsonValue.newObject();
+        this.dirty = true;
     }
 
     # Laravel's regenerate(true): the values move to a new session ID with a
@@ -219,7 +305,8 @@ struct Session {
         this.store.rotateWith(this, true, false, destroy);
     }
 
-    # Retire the identity and clear persistent and current-request values.
+    # Laravel's invalidate(): flush the data and move to a new ID, deleting
+    # the old session.
     frame invalidate(this: *Session) {
         this.store.rotate(this, false);
     }
@@ -255,13 +342,7 @@ frame csrfToken(req: *Request) ret String {
     if (existing.isSome()) {
         return existing.unwrap();
     }
-    local token: string = Entropy.hexToken(32);
-    defer free(token);
-    local row: Statement = current.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) VALUES(?,'_token',?,0) ON CONFLICT(session_id,key) DO NOTHING");
-    local owner: *Statement = &row;
-    defer owner.close();
-    row.bindText(1, current.token_hash).bindText(2, token);
-    row.step();
+    current.regenerateToken();
     return current.get("_token").unwrap();
 }
 
@@ -696,10 +777,11 @@ struct SessionStore {
     lifetime: int,
     options: CookieOptions,
 
+    # Laravel's sessions migration (make:session-table).
     frame install(db: *SQLite) {
-        db.exec("CREATE TABLE IF NOT EXISTS laravel_sessions(id TEXT PRIMARY KEY NOT NULL, expires_at INTEGER NOT NULL)");
-        db.exec("CREATE INDEX IF NOT EXISTS laravel_sessions_expiration ON laravel_sessions(expires_at)");
-        db.exec("CREATE TABLE IF NOT EXISTS laravel_session_values(session_id TEXT NOT NULL REFERENCES laravel_sessions(id) ON DELETE CASCADE, key TEXT NOT NULL, value TEXT NOT NULL, flashed INTEGER NOT NULL, PRIMARY KEY(session_id,key))");
+        db.exec("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY NOT NULL, user_id INTEGER, ip_address TEXT, user_agent TEXT, payload TEXT NOT NULL, last_activity INTEGER NOT NULL)");
+        db.exec("CREATE INDEX IF NOT EXISTS sessions_user_id_index ON sessions(user_id)");
+        db.exec("CREATE INDEX IF NOT EXISTS sessions_last_activity_index ON sessions(last_activity)");
     }
 
     frame new(db: *SQLite, cookie: string, lifetimeSeconds: int, secure: bool) ret SessionStore {
@@ -713,48 +795,104 @@ struct SessionStore {
         return SessionStore { db: db, cookie: cookie, lifetime: lifetimeSeconds, options: options };
     }
 
-    frame prune(this: *SessionStore) {
-        local row: Statement = this.db.prepare("DELETE FROM laravel_sessions WHERE expires_at<=?");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindInt(1, time(nullptr));
-        row.step();
-    }
-
-    frame touch(this: *SessionStore, hash: string, now: long, expires: long) ret bool {
-        local row: Statement = this.db.prepare("UPDATE laravel_sessions SET expires_at=? WHERE id=? AND expires_at>?");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindInt(1, expires).bindText(2, hash).bindInt(3, now);
-        row.step();
-        return this.db.changes() == 1;
-    }
-
-    frame create(this: *SessionStore, hash: string, expires: long) {
-        local row: Statement = this.db.prepare("INSERT INTO laravel_sessions(id,expires_at) VALUES(?,?)");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, hash).bindInt(2, expires);
-        row.step();
-    }
-
-    frame createReplacement(this: *SessionStore, oldHash: string, newHash: string, now: long) {
-        local row: Statement = this.db.prepare("INSERT INTO laravel_sessions(id,expires_at) SELECT ?,? FROM laravel_sessions WHERE id=? AND expires_at>?");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, newHash).bindInt(2, now + cast<long>(this.lifetime)).bindText(3, oldHash).bindInt(4, now);
-        row.step();
-        if (this.db.changes() != 1) {
-            throw "Session is no longer active";
+    frame clock(this: *SessionStore) ret long {
+        local now: long = time(nullptr);
+        if (now < 0) {
+            throw "Cannot read session clock";
         }
+        return now;
     }
 
-    frame copyValues(this: *SessionStore, oldHash: string, newHash: string, token: string) {
-        local copied: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) SELECT ?,key,value,flashed FROM laravel_session_values WHERE session_id=? AND key<>'_token' UNION ALL SELECT ?,'_token',?,0");
-        local owner: *Statement = &copied;
+    # DatabaseSessionHandler::gc: delete sessions idle for the lifetime.
+    frame prune(this: *SessionStore) {
+        local row: Statement = this.db.prepare("DELETE FROM sessions WHERE last_activity<=?");
+        local owner: *Statement = &row;
         defer owner.close();
-        copied.bindText(1, newHash).bindText(2, oldHash).bindText(3, newHash).bindText(4, token);
-        copied.step();
+        row.bindInt(1, this.clock() - cast<long>(this.lifetime));
+        row.step();
+    }
+
+    # The stored attributes of an unexpired session, or nullptr.
+    frame read(this: *SessionStore, id: string) ret *JsonValue {
+        local row: Statement = this.db.prepare("SELECT payload FROM sessions WHERE id=? AND last_activity>?");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, id).bindInt(2, this.clock() - cast<long>(this.lifetime));
+        if (!row.step()) {
+            return nullptr;
+        }
+        return sessionDecode(row.text(0));
+    }
+
+    # Writes a session row. `req` supplies the IP address and user agent
+    # columns and may be nullptr (test seeding).
+    frame write(this: *SessionStore, id: string, attributes: *JsonValue, req: *Request) {
+        local payload: String = attributes.stringify();
+        local payloadOwner: *String = &payload;
+        defer payloadOwner.destroy();
+        local row: Statement = this.db.prepare("INSERT INTO sessions(id,user_id,ip_address,user_agent,payload,last_activity) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,ip_address=excluded.ip_address,user_agent=excluded.user_agent,payload=excluded.payload,last_activity=excluded.last_activity");
+        local owner: *Statement = &row;
+        defer owner.close();
+        row.bindText(1, id);
+        local user: long = sessionUserId(attributes);
+        if (user >= 0) {
+            row.bindInt(2, user);
+        } else {
+            row.bindNull(2);
+        }
+        local ip: String = String.new(nullptr);
+        local ipOwner: *String = &ip;
+        defer ipOwner.destroy();
+        local agent: String = String.new(nullptr);
+        local agentOwner: *String = &agent;
+        defer agentOwner.destroy();
+        if (req != nullptr) {
+            try {
+                ip = RequestInfo.ip(req);
+            } catch {
+                ip = String.new(nullptr);
+            }
+            local header: string = req.header("user-agent").unwrapOr(nullptr);
+            if (header != nullptr) {
+                agent.assign(header);
+                if (agent.length > SESSION_USER_AGENT_LIMIT) {
+                    agent.data[SESSION_USER_AGENT_LIMIT] = 0;
+                    agent.length = SESSION_USER_AGENT_LIMIT;
+                }
+            }
+        }
+        if ((ip.data != nullptr) && (ip.length > 0)) {
+            row.bindText(3, ip.data);
+        } else {
+            row.bindNull(3);
+        }
+        if (agent.data != nullptr) {
+            row.bindText(4, agent.data);
+        } else {
+            row.bindNull(4);
+        }
+        row.bindText(5, payload.data).bindInt(6, this.clock());
+        row.step();
+    }
+
+    # Laravel's StartSession::saveSession: remember the current URL and age
+    # the flash data once per request, then write the payload.
+    frame save(this: *SessionStore, current: *Session, req: *Request) {
+        if (!current.aged) {
+            rememberPrevious(req, current);
+            current.ageFlashData();
+            current.aged = true;
+        }
+        this.write(current.id, current.attributes, req);
+        current.dirty = false;
+    }
+
+    # Saves the request's session just before the response headers go out.
+    frame saveBeforeHeaders(this: *SessionStore, req: *Request, _res: *Response) {
+        local current: *Session = cast<*Session>(req.session_context);
+        if ((current != nullptr) && (current.store == this) && (!current.aged || current.dirty)) {
+            this.save(current, req);
+        }
     }
 
     # The operations bpl-laravel/testing's TestClient.withSessionStore
@@ -771,16 +909,14 @@ struct SessionStore {
         }
         local hash: string = sessionHash(this.cookie, token);
         defer free(hash);
-        local parent: Statement = this.db.prepare("INSERT INTO laravel_sessions(id,expires_at) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at");
-        local parentOwner: *Statement = &parent;
-        defer parentOwner.close();
-        parent.bindText(1, hash).bindInt(2, time(nullptr) + cast<long>(this.lifetime));
-        parent.step();
-        local row: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) VALUES(?,?,?,0) ON CONFLICT(session_id,key) DO UPDATE SET value=excluded.value,flashed=0");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, hash).bindText(2, key).bindText(3, value);
-        row.step();
+        local attributes: *JsonValue = this.read(hash);
+        if (attributes == nullptr) {
+            attributes = JsonValue.newObject();
+        }
+        local owner: **JsonValue = &attributes;
+        defer owner[0].destroy();
+        attributes.setPath(key, JsonValue.newString(value));
+        this.write(hash, attributes, nullptr);
     }
 
     # The stored value of `key`, flashed or not, in the session that cookie
@@ -791,21 +927,27 @@ struct SessionStore {
         }
         local hash: string = sessionHash(this.cookie, token);
         defer free(hash);
-        local row: Statement = this.db.prepare("SELECT v.value FROM laravel_session_values v JOIN laravel_sessions s ON s.id=v.session_id WHERE v.session_id=? AND v.key=? AND s.expires_at>?");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, hash).bindText(2, key).bindInt(3, time(nullptr));
-        if (row.step()) {
-            return Option<String>.Some(String.new(row.text(0)));
+        local attributes: *JsonValue = this.read(hash);
+        if (attributes == nullptr) {
+            return Option<String>.None;
         }
-        return Option<String>.None;
+        local owner: **JsonValue = &attributes;
+        defer owner[0].destroy();
+        local value: *JsonValue = attributes.path(key);
+        if ((value == nullptr) || value.isNull()) {
+            return Option<String>.None;
+        }
+        if (value.isString()) {
+            return Option<String>.Some(String.new(value.text));
+        }
+        return Option<String>.Some(value.stringify());
     }
 
-    frame retire(this: *SessionStore, hash: string) {
-        local row: Statement = this.db.prepare("DELETE FROM laravel_sessions WHERE id=?");
+    frame retire(this: *SessionStore, id: string) {
+        local row: Statement = this.db.prepare("DELETE FROM sessions WHERE id=?");
         local owner: *Statement = &row;
         defer owner.close();
-        row.bindText(1, hash);
+        row.bindText(1, id);
         row.step();
     }
 
@@ -813,16 +955,12 @@ struct SessionStore {
         this.rotateWith(current, preserve, true, true);
     }
 
-    # Moves `current` to a new identity. `preserve` copies its values
-    # (with a new CSRF token when `newToken`); `destroy` deletes the old
-    # session, which otherwise stays valid under its old cookie.
+    # Moves `current` to a new ID. `preserve` keeps its values (with a new
+    # CSRF token when `newToken`); `destroy` deletes the old session, which
+    # otherwise stays valid under its old cookie with its saved data.
     frame rotateWith(this: *SessionStore, current: *Session, preserve: bool, newToken: bool, destroy: bool) {
-        if (current.response.headers_sent) {
+        if (current.response.headers_sent || current.response.headers_finalized) {
             throw "Session rotation requires unsent response headers";
-        }
-        local now: long = time(nullptr);
-        if (now < 0) {
-            throw "Cannot read session clock";
         }
         local token: string = Entropy.hexToken(32);
         defer free(token);
@@ -832,95 +970,56 @@ struct SessionStore {
         local hash: string = sessionHash(this.cookie, token);
         local hashOwner: *string = &hash;
         defer free(hashOwner[0]);
-        local db: *SQLite = this.db;
-        db.begin();
-        local committed: bool = false;
-        local done: *bool = &committed;
-        defer {
-            if (!done[0]) {
-                db.rollback();
-            }
-        }
-        this.createReplacement(current.token_hash, hash, now);
-        if (preserve && newToken) {
-            local csrf: string = Entropy.hexToken(32);
-            defer free(csrf);
-            this.copyValues(current.token_hash, hash, csrf);
-        } else if (preserve) {
-            local copied: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) SELECT ?,key,value,flashed FROM laravel_session_values WHERE session_id=?");
-            local copiedOwner: *Statement = &copied;
-            defer copiedOwner.close();
-            copied.bindText(1, hash).bindText(2, current.token_hash);
-            copied.step();
-        }
         if (destroy) {
-            this.retire(current.token_hash);
+            this.retire(current.id);
         }
-        db.commit();
-        committed = true;
-        free(current.token_hash);
-        current.token_hash = hash;
+        free(current.id);
+        current.id = hash;
         hash = nullptr;
-        if (preserve) {
-            if (newToken) {
-                current.dropCurrent("_token");
-            }
-        } else {
-            current.clearCurrent();
+        if (!preserve) {
+            current.flush();
+        } else if (newToken) {
+            current.regenerateToken();
         }
+        current.dirty = true;
         current.issueCookie(&header);
     }
 
-    frame consumeFlash(this: *SessionStore, current: *Session) {
-        local row: Statement = this.db.prepare("DELETE FROM laravel_session_values WHERE session_id=? AND flashed=1 RETURNING key,value");
-        local owner: *Statement = &row;
-        defer owner.close();
-        row.bindText(1, current.token_hash);
-        loop (row.step()) {
-            current.appendCurrent(row.text(0), row.text(1));
-        }
-    }
-
-    frame open(this: *SessionStore, current: *Session, cookie: string, res: *Response) {
-        local now: long = time(nullptr);
-        if (now < 0) {
-            throw "Cannot read session clock";
-        }
-        local expires: long = now + cast<long>(this.lifetime);
-        local db: *SQLite = this.db;
-        db.begin();
-        local committed: bool = false;
-        local done: *bool = &committed;
-        defer {
-            if (!done[0]) {
-                db.rollback();
-            }
-        }
-
-        local found: bool = false;
-        if (validSessionToken(cookie)) {
-            current.token_hash = sessionHash(this.cookie, cookie);
-            found = this.touch(current.token_hash, now, expires);
-        }
-        local header: String = String.new(nullptr);
-        local headerOwner: *String = &header;
-        defer headerOwner.destroy();
-        if (!found) {
-            free(current.token_hash);
-            current.token_hash = nullptr;
-            local token: string = Entropy.hexToken(32);
-            defer free(token);
-            header = Cookies.serialize(this.cookie, token, &this.options);
-            current.token_hash = sessionHash(this.cookie, token);
-            this.create(current.token_hash, expires);
-        }
-        this.consumeFlash(current);
-        db.commit();
-        committed = true;
+    frame open(this: *SessionStore, current: *Session, cookie: string, req: *Request, res: *Response) {
         current.store = this;
         current.response = res;
-        if (header.data != nullptr) {
-            current.issueCookie(&header);
+        if (validSessionToken(cookie)) {
+            current.id = sessionHash(this.cookie, cookie);
+            current.attributes = this.read(current.id);
+            if (current.attributes != nullptr) {
+                res.beforeHeaders(req, this.saveBeforeHeaders);
+                return;
+            }
+            free(current.id);
+            current.id = nullptr;
+        }
+        local token: string = Entropy.hexToken(32);
+        defer free(token);
+        local header: String = Cookies.serialize(this.cookie, token, &this.options);
+        local headerOwner: *String = &header;
+        defer headerOwner.destroy();
+        current.id = sessionHash(this.cookie, token);
+        current.attributes = JsonValue.newObject();
+        current.dirty = true;
+        current.issueCookie(&header);
+        res.beforeHeaders(req, this.saveBeforeHeaders);
+    }
+
+    # Saves a session whose request ended without writing headers or after
+    # changing it later; failures are reported, not thrown.
+    frame saveAfter(this: *SessionStore, current: *Session, req: *Request) {
+        if (current.aged && !current.dirty) {
+            return;
+        }
+        try {
+            this.save(current, req);
+        } catch {
+            printf("Session could not be saved\n");
         }
     }
 
@@ -929,18 +1028,18 @@ struct SessionStore {
             next();
             return;
         }
-        local current: Session = Session { db: this.db, token_hash: nullptr, current: Array<SessionValue>.new(0), store: nullptr, response: nullptr, cookie_header: String.new(nullptr) };
+        local current: Session = Session { db: this.db, id: nullptr, attributes: nullptr, store: nullptr, response: nullptr, cookie_header: String.new(nullptr), aged: false, dirty: false };
         local owner: *Session = &current;
         defer owner.destroy();
         local jar: CookieJar = Cookies.of(req);
         local jarOwner: *CookieJar = &jar;
         defer jarOwner.destroy();
-        this.open(&current, jar.get(this.cookie).unwrapOr(nullptr), res);
+        this.open(&current, jar.get(this.cookie).unwrapOr(nullptr), req, res);
         req.session_context = &current;
         defer {
+            this.saveAfter(owner, req);
             req.session_context = nullptr;
         }
         next();
-        rememberPrevious(req, &current);
     }
 }
