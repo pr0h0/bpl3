@@ -728,6 +728,11 @@ export abstract class TypeCheckerBase {
   /** Parameters the frame being checked assigns to; see CheckerContext. */
   public reboundParameters: Set<string> = new Set();
   private failedImportSymbolsByFile: Map<string, Set<string>> = new Map();
+  /**
+   * Errors that only repeat a failed import, such as an undefined type
+   * named by it. They still stop the statement but are not reported.
+   */
+  private importCascadeErrors: Set<CompilerError> = new Set();
   private structFieldLookupCache: Map<
     AST.StructDecl,
     Map<string, AST.StructField>
@@ -847,12 +852,16 @@ export abstract class TypeCheckerBase {
       );
     }
 
-    throw new CompilerError(
+    const error = new CompilerError(
       `Undefined type '${typeName}'`,
       "The type is not defined. Make sure it's declared as a struct, enum, type alias, or imported from another module.",
       type.location,
       TYPE_NOT_FOUND_CODE,
     );
+    if (this.shouldSuppressUndefinedIdentifier(typeName, type.location)) {
+      this.importCascadeErrors.add(error);
+    }
+    throw error;
   }
 
   private resolveTypeSymbol(typeName: string): Symbol | undefined {
@@ -1328,7 +1337,8 @@ export abstract class TypeCheckerBase {
   }
 
   getErrors(): CompilerError[] {
-    return this.errors;
+    if (this.importCascadeErrors.size === 0) return this.errors;
+    return this.errors.filter((error) => !this.importCascadeErrors.has(error));
   }
 
   getWarnings(): CompilerError[] {
@@ -3276,6 +3286,11 @@ export abstract class TypeCheckerBase {
     for (const file of files) {
       this.failedImportSymbolsByFile.delete(file);
     }
+  }
+
+  /** Keeps an error that only repeats an earlier failure out of reports. */
+  public markImportCascade(error: CompilerError): void {
+    this.importCascadeErrors.add(error);
   }
 
   public shouldSuppressUndefinedIdentifier(

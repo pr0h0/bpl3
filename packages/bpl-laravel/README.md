@@ -593,6 +593,47 @@ not trimmed. `Validator.make(&json)` copies a `JsonValue`, and
   missing country throws PHP's `timezone_identifiers_list()` argument
   error.
 
+**Rule builders.** `Rule` builds the texts Laravel's rule objects
+produce:
+
+```bpl
+local roles: String = Rule.in(&allowed);
+local email: DatabaseRule = Rule.unique("users", nullptr);
+email.ignore(id).where("account_id", account).withoutTrashed();
+local at: DateRule = Rule.date();
+at.format("Y-m-d").afterToday();
+v.ruleObject("role", roles.data).ruleObject("email", email.toString()).rule("starts_at", at.toString());
+```
+
+- **Adding rule texts:** `ruleObject(attribute, text)` adds one rule
+  whole, so quoted values may contain `|`.
+- **List rules:** `Rule.in(&values)` and `Rule.notIn(&values)` quote
+  each value, and return a `String` the caller destroys.
+- **Conditional rules:** `Rule.requiredIf(condition)`,
+  `Rule.prohibitedIf` and `Rule.excludeIf` return the rule or an empty
+  text that adds nothing.
+- **Database rules:** `Rule.unique(table, column)` and
+  `Rule.exists(table, column)` return a `DatabaseRule`. A null column
+  uses the attribute's name.
+- **DatabaseRule methods:** `ignore(id)`, `ignoreUsing(id, idColumn)`,
+  `where`, `whereNot`, `whereNull`, `whereNotNull`, `withoutTrashed` and
+  `onlyTrashed`. `toString()` gives `unique:...` or `exists:...` as
+  Laravel writes them, with `addslashes` on the ignored id.
+- **Date rules:** `Rule.date()` returns a `DateRule`, with `format`,
+  `before`, `after`, `beforeOrEqual`, `afterOrEqual`, `beforeToday`,
+  `afterToday`, `todayOrBefore`, `todayOrAfter`, `between` and
+  `betweenOrEqual`.
+- **Numeric rules:** `Rule.numeric()` returns a `NumericRule`, with
+  `integer`, `min`, `max`, `between`, `exactly`, `multipleOf`, `decimal`,
+  digit counts and field comparisons. Numbers are `double`, so pass
+  `3.0`.
+- **Combined rules:** a `DateRule` or `NumericRule` text holds several
+  `|` rules, so pass it to `rule`. Destroy builders when done; a
+  `toString()` result is borrowed until the builder changes.
+- **Parameter quoting:** parameters are split as
+  `str_getcsv($text, escape: '\\')` splits them, so inside quotes `\"`
+  does not end a value.
+
 **Password rules.** `rulePassword(attribute, Password.min(8).letters().mixedCase().numbers().symbols())`
 adds Laravel's `Password` rule object. `max(size)` and
 `rules("not_in:...")` add more rules.

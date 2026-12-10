@@ -515,8 +515,12 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
-    validateModuleExports(program, moduleScope, (error) =>
-      this.addError(error),
+    validateModuleExports(
+      program,
+      moduleScope,
+      (error) => this.addError(error),
+      (name, location) =>
+        this.shouldSuppressUndefinedIdentifier(name, location),
     );
 
     const instantiationCycle = findInstantiationCycle(program.statements);

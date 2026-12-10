@@ -4,6 +4,39 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-852: Failed imports and failed locals produced cascading errors
+
+**Status**: Fixed
+
+Several paths reported follow-on errors after a first error had already
+been reported:
+
+- When an imported module failed to parse, its importer also reported
+  `Undefined type 'Thing'` for every use of an imported type. Only
+  undefined identifiers were checked against the failed import.
+- A module that re-exported a name from a failed import reported
+  `Cannot export undefined symbol`. Through a chain of modules, the next
+  importer then reported `Module './lib.bpl' does not export 'Thing'`.
+- A local whose declared type was undefined was never declared, so each
+  later use reported `Undefined symbol 't'`.
+
+The fixes:
+
+- `Undefined type` errors for names of a failed import are now kept out
+  of reports, though they still stop the statement.
+- Export validation skips names whose import failed, both in the entry
+  module and in modules loaded by `ImportHandler`, which now records
+  failed imports too.
+- An import of a name the module lists but could not define is treated
+  the same way. The module has already reported why.
+- A local declaration that fails inside a block still declares its name,
+  with its declared type when that resolved, and counts as used.
+
+`ImportedModuleRecovery.test.ts` covers each case, and checks that an
+export the module never lists is still reported. Found while adding
+`Rule` builders to `bpl-laravel`, where a reserved parameter name in one
+module produced four errors in its importer.
+
 ### BUG-851: A failed call reported the variables in its arguments as unused
 
 **Status**: Fixed

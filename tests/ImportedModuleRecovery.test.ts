@@ -90,4 +90,115 @@ export useThing;
       "Method 'name' conflicts with field in struct 'Thing'",
     ]);
   });
+
+  const brokenModule = `
+struct Thing {
+    x: int,
+}
+
+frame broken(from: int) ret int {
+    return from;
+}
+
+export [Thing];
+export broken;
+`;
+
+  const reservedWordError =
+    "'from' is a reserved word and cannot be used as a name";
+
+  it("does not repeat a module's parse error in its importer", () => {
+    const errors = checkWithModules(
+      `
+import [Thing] from "./m.bpl";
+
+frame main() ret int {
+    local t: Thing = Thing { x: 1 };
+    return t.x;
+}
+`,
+      { "m.bpl": brokenModule },
+    );
+    expect(errors).toEqual([reservedWordError]);
+  });
+
+  it("does not report re-exports of a failed import", () => {
+    const errors = checkWithModules(
+      `
+import [Thing] from "./lib.bpl";
+
+frame main() ret int {
+    local t: Thing = Thing { x: 1 };
+    return t.x;
+}
+`,
+      {
+        "m.bpl": brokenModule,
+        "lib.bpl": `
+import [Thing], broken from "./m.bpl";
+
+export [Thing];
+export broken;
+`,
+      },
+    );
+    expect(errors).toEqual([reservedWordError]);
+  });
+
+  it("still reports an export the module never declares", () => {
+    const errors = checkWithModules(
+      `
+import [Missing] from "./m.bpl";
+
+frame main() ret int {
+    return 0;
+}
+`,
+      { "m.bpl": "struct Thing {\n    x: int,\n}\n\nexport [Thing];\n" },
+    );
+    expect(errors).toEqual(["Module './m.bpl' does not export 'Missing'"]);
+  });
+
+  it("reports an exported but undefined symbol once, in its module", () => {
+    const errors = checkWithModules(
+      `
+import [Ghost] from "./m.bpl";
+
+frame main() ret int {
+    local g: Ghost = Ghost { x: 1 };
+    return g.x;
+}
+`,
+      { "m.bpl": "export [Ghost];\n" },
+    );
+    expect(errors).toEqual(["Cannot export undefined symbol 'Ghost'"]);
+  });
+});
+
+describe("failed local declarations", () => {
+  it("keep their name declared after an undefined type", () => {
+    const errors = checkWithModules(
+      `
+frame main() ret int {
+    local t: Nope = Nope { x: 1 };
+    return t.x;
+}
+`,
+      {},
+    );
+    expect(errors).toEqual(["Undefined type 'Nope'"]);
+  });
+
+  it("are not also reported as unused", () => {
+    const errors = checkWithModules(
+      `
+frame main() ret int {
+    local t: Nope = Nope { x: 1 };
+    return 0;
+}
+`,
+      {},
+    );
+    expect(errors).toEqual(["Undefined type 'Nope'"]);
+  });
 });

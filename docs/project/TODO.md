@@ -203,8 +203,9 @@ describes shipped APIs.
       TrimStrings, ConvertEmptyStringsToNull). The `timezone` rule and the
       `Password` rule object are supported. File, `current_password`,
       enum, `can`, `any_of` and `email:dns` rules,
-      `Password::uncompromised()`, `Rule::` builders, full PCRE, and full
-      strtotime remain open.
+      `Password::uncompromised()`, `Rule::` builders beyond in/notIn,
+      unique/exists, requiredIf/prohibitedIf/excludeIf, date and numeric,
+      full PCRE, and full strtotime remain open.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
       Runtime Blade views render struct data through reflection with

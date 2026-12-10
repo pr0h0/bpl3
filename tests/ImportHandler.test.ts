@@ -61,6 +61,9 @@ function makeHandlerWithFallbackResolver(): ImportHandlerInternals {
     addError: (error: unknown) => {
       throw error;
     },
+    recordFailedImportSymbols: () => {},
+    shouldSuppressUndefinedIdentifier: () => false,
+    markImportCascade: () => {},
     defineSymbol: () => {},
   };
   const handler = new ImportHandler(
@@ -99,6 +102,9 @@ function makeHandlerWithPreloadedModule(
     addError: (error: unknown) => {
       throw error;
     },
+    recordFailedImportSymbols: () => {},
+    shouldSuppressUndefinedIdentifier: () => false,
+    markImportCascade: () => {},
     defineSymbol: () => {},
   };
   return new ImportHandler(context) as unknown as ImportHandlerInternals;

@@ -47,6 +47,14 @@ export interface ImportHandlerContext {
   checkStatement: (stmt: AST.Statement) => void;
   /** Records a diagnostic, or throws it when errors are not collected. */
   addError: (error: CompilerError) => void;
+  /** Remembers the names of an import that failed, to avoid cascades. */
+  recordFailedImportSymbols: (stmt: AST.ImportStmt) => void;
+  shouldSuppressUndefinedIdentifier: (
+    name: string,
+    location: SourceLocation,
+  ) => boolean;
+  /** Keeps an error that only repeats an earlier failure out of reports. */
+  markImportCascade: (error: CompilerError) => void;
   defineSymbol: (
     name: string,
     kind: SymbolKind,
@@ -74,12 +82,15 @@ export class ImportHandler {
   }
 
   /** Runs one module statement, recording its compiler error. */
-  private recover(step: () => void): void {
+  private recover(statement: AST.Statement, step: () => void): void {
     try {
       step();
     } catch (error) {
       if (!(error instanceof CompilerError)) throw error;
       this.ctx.addError(error);
+      if (statement.kind === "Import") {
+        this.ctx.recordFailedImportSymbols(statement as AST.ImportStmt);
+      }
     }
   }
 
@@ -372,12 +383,18 @@ export class ImportHandler {
       // Recover per statement, as the entry module does, so one bad
       // declaration does not hide the module's other exports.
       for (const statement of moduleAst.statements) {
-        this.recover(() => this.ctx.hoistDeclaration(statement));
+        this.recover(statement, () => this.ctx.hoistDeclaration(statement));
       }
       for (const statement of moduleAst.statements) {
-        this.recover(() => this.ctx.checkStatement(statement));
+        this.recover(statement, () => this.ctx.checkStatement(statement));
       }
-      validateModuleExports(moduleAst, moduleScope);
+      validateModuleExports(
+        moduleAst,
+        moduleScope,
+        (error) => this.ctx.addError(error),
+        (name, location) =>
+          this.ctx.shouldSuppressUndefinedIdentifier(name, location),
+      );
       return moduleScope;
     } catch (error) {
       // A failed load must not leave a cached, partially checked module.
@@ -585,12 +602,16 @@ export class ImportHandler {
       : undefined;
 
     if (!isExported || !exportedSymbol) {
-      throw new CompilerError(
+      const error = new CompilerError(
         `Module '${stmt.source}' does not export '${item.name}'`,
         this.createMissingExportHint(ast),
         stmt.location,
         IMPORT_EXPORT_NOT_FOUND_CODE,
       );
+      // The module lists the export but could not define it, and has
+      // already reported why.
+      if (isExported) this.ctx.markImportCascade(error);
+      throw error;
     }
 
     // Define in current scope

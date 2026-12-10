@@ -649,6 +649,7 @@ export function checkBlock(
       } catch (e) {
         if (this.collectAllErrors && e instanceof CompilerError) {
           this.errors.push(e);
+          declareFailedLocal.call(this, s);
           continue;
         }
         throw e;
@@ -1333,6 +1334,25 @@ export function checkContinue(
 /**
  * Check a variable declaration
  */
+/**
+ * A local whose declaration failed, for example because its type is
+ * undefined, still declares its name, so later uses do not report it as
+ * undefined or unused. Its type is the declared one when that resolved.
+ */
+function declareFailedLocal(this: CheckerContext, stmt: AST.Statement): void {
+  if (stmt.kind !== "VariableDecl" || stmt.isGlobal) return;
+  if (Array.isArray(stmt.name)) return;
+  if (this.currentScope.getInCurrentScope(stmt.name)) return;
+  this.currentScope.define({
+    name: stmt.name,
+    kind: "Variable",
+    type: stmt.resolvedType,
+    declaration: stmt,
+    isConst: stmt.isConst,
+    used: true,
+  });
+}
+
 export function checkVariableDecl(
   this: CheckerContext,
   decl: AST.VariableDecl,

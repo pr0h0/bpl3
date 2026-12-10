@@ -28,11 +28,16 @@ import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
 import defaultValidationMessage, appendStudly, appendSnake, appendUpper, appendUcfirst from "./src/validation_messages.bpl";
 import requestInput, parseQueryString from "./src/request_input.bpl";
 import timezoneGroup, timezoneListed from "./src/timezones.bpl";
+import [Rule], [DatabaseRule], [DateRule], [NumericRule] from "./src/rule_builders.bpl";
 
 export [Validator];
 export [MessageBag];
 export [PresenceQuery];
 export [Password];
+export [Rule];
+export [DatabaseRule];
+export [DateRule];
+export [NumericRule];
 export requestInput;
 export parseQueryString;
 
@@ -340,8 +345,10 @@ frame releaseStrings(items: *Array<String>) {
     items.destroy();
 }
 
-# Splits a rule's parameter text as str_getcsv() does: commas separate
-# fields, and double-quoted fields may contain commas and "" for a quote.
+# Splits a rule's parameter text as str_getcsv($text, escape: '\\') does:
+# commas separate fields, and double-quoted fields may contain commas and
+# "" for a quote. Inside quotes a backslash keeps itself and the next
+# character, so \" does not end the field.
 frame splitParameters(text: string, out: *Array<String>) {
     local field: StringBuilder = StringBuilder.new(32);
     local owner: *StringBuilder = &field;
@@ -352,6 +359,12 @@ frame splitParameters(text: string, out: *Array<String>) {
         if (text[at] == '"') {
             at = at + 1;
             loop (text[at] != 0) {
+                if ((text[at] == '\\') && (text[at + 1] != 0)) {
+                    field.appendChar(text[at]);
+                    field.appendChar(text[at + 1]);
+                    at = at + 2;
+                    continue;
+                }
                 if (text[at] == '"') {
                     if (text[at + 1] == '"') {
                         field.appendChar('"');
@@ -916,6 +929,21 @@ struct Validator {
             } else {
                 parsed.destroy();
             }
+        }
+        this.changed();
+        return this;
+    }
+
+    # One rule object's text, such as Rule.in or DatabaseRule.toString:
+    # added whole, so its quoted parameters may contain "|". An empty
+    # text (Rule.requiredIf(false)) adds nothing.
+    frame ruleObject(this: *Validator, attribute: string, text: string) ret *Validator {
+        local target: *AttributeRules = this.rulesFor(attribute);
+        local parsed: ValidationRule = parseRule(text, cast<int>(strlen(text)));
+        if (parsed.name.length > 0) {
+            target.rules.push(parsed);
+        } else {
+            parsed.destroy();
         }
         this.changed();
         return this;
