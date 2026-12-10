@@ -191,10 +191,13 @@ describes shipped APIs.
       (HTTP exceptions are not reported), `report`/`render` callbacks, JSON
       for requests that expect it, `errors.<status>` and `errors.4xx`/`5xx`
       views, Laravel's default error pages and the APP_DEBUG message and
-      class. Still open: exception classes beyond HTTP status (BPL throws
-      values, not class hierarchies), `dontReport`/`throttle`/`level`
-      maps, `stopIgnoring`, report deduplication, context() on
-      exceptions, and the debug page with a stack trace.
+      class. Message-pattern `dontReport`/`dontReportWhen`, `level`,
+      shared `context`, `stopIgnoring`, per-minute `throttle`, and the
+      `report()`/`rescue()` helpers are in. Still open: exception classes
+      beyond HTTP status (BPL throws values, not class hierarchies), so
+      class-keyed maps, `dontReportDuplicates` and per-exception context()
+      have no instance to key on; Lottery/keyed throttles and the debug
+      page with a stack trace.
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,

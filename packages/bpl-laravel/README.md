@@ -236,6 +236,24 @@ exceptions.register(&app);
   The log goes to the Log facade or, with `useLogger(&logs)`, to that
   manager. HTTP exceptions are not reported. `reportable(callback)` runs
   first, and a callback returning false stops the default logging.
+- **Reporting controls:** BPL throws strings rather than exception
+  classes, so the class-keyed controls take message patterns, with `*` as
+  a wildcard as in `Str::is`:
+  - `dontReport("Validation failed:*")` skips matching messages, and
+    `dontReportWhen(callback)` skips a message when the callback returns
+    true.
+  - `level("*declined*", "warning")` logs matching messages at that level.
+    The first matching pattern wins, and the default is error.
+  - `context(callback)` adds entries to every report's log context, before
+    `exception`.
+  - `stopIgnoring()` reports HTTP exceptions too, with their Symfony class
+    in the context.
+  - `throttle(perMinute)` reports at most that many messages each minute
+    and drops the rest (`Limit::perMinute`).
+  - `report(message)` reports through the registered handler without
+    rendering a response. `rescue(callback, fallback, reportIt)` runs
+    `callback`; if it throws, it reports the failure when `reportIt` is
+    true, then runs `fallback`. It returns whether the callback finished.
 - **Rendering:** `renderable(callback)` callbacks run first, and the first
   that returns true has sent the response. Otherwise:
   - Requests that expect JSON (an `Accept` of `*/json` or `*+json`, or AJAX

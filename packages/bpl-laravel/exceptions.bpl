@@ -19,6 +19,8 @@ export abortIf;
 export abortUnless;
 export [Exceptions];
 export [ErrorPage];
+export report;
+export rescue;
 
 # The handler that register() installed. The server forks its workers, so
 # each process has its own.
@@ -26,6 +28,79 @@ global EXCEPTIONS: *Exceptions = nullptr;
 
 # abort($status, $message): ends the request with an HTTP error, rendered
 # by the exception handler. HTTP exceptions are not reported.
+# report($e): reports through the registered handler without rendering
+# anything; without a handler it logs as the handler would.
+frame report(message: string) {
+    if (EXCEPTIONS != nullptr) {
+        EXCEPTIONS.reportWith(message, 0);
+        return;
+    }
+    local fallback: Exceptions = Exceptions.new();
+    local owner: *Exceptions = &fallback;
+    defer owner.destroy();
+    fallback.reportWith(message, 0);
+}
+
+# rescue($callback, $rescue, $report): runs `callback`; a thrown string is
+# reported (when `reportIt`) and `rescueWith` runs instead. Returns whether
+# the callback finished.
+frame rescue(callback: Lambda<void>(), rescueWith: Lambda<void>(), reportIt: bool) ret bool {
+    try {
+        callback();
+        return true;
+    } catch (message: string) {
+        if (reportIt) {
+            report(message);
+        }
+    } catch {
+        if (reportIt) {
+            report(nullptr);
+        }
+    }
+    rescueWith();
+    return false;
+}
+
+# Str::is($pattern, $value) for message patterns: `*` matches any text.
+frame exceptionsMatches(pattern: string, value: string) ret bool {
+    if (pattern[0] == 0) {
+        return value[0] == 0;
+    }
+    if (pattern[0] == '*') {
+        loop (local i: int = 0; ; i = i + 1) {
+            if (exceptionsMatches(&pattern[1], &value[i])) {
+                return true;
+            }
+            if (value[i] == 0) {
+                return false;
+            }
+        }
+    }
+    if ((value[0] == 0) || (pattern[0] != value[0])) {
+        return false;
+    }
+    return exceptionsMatches(&pattern[1], &value[1]);
+}
+
+extern time(out: *long) ret long;
+
+frame exceptionsNow() ret long {
+    return time(nullptr);
+}
+
+struct ExceptionLevel {
+    pattern: String,
+    level: String,
+}
+
+struct ExceptionContext {
+    run: Func<void>(*JsonValue),
+}
+
+struct ExceptionFilter {
+    run: Func<bool>(string),
+}
+
 frame abort(status: int, message: string) {
     HttpException.raise(status, message);
 }
@@ -278,9 +353,90 @@ struct Exceptions {
     logs: *LogManager,
     reporters: Array<ExceptionReporter>,
     renderers: Array<ExceptionRenderer>,
+    ignored: Array<String>,
+    ignoreWhen: Array<ExceptionFilter>,
+    levels: Array<ExceptionLevel>,
+    contexts: Array<ExceptionContext>,
+    reportHttp: bool,
+    # throttle(): at most `throttleLimit` reports per minute (0 = no limit).
+    throttleLimit: int,
+    windowStart: long,
+    windowCount: int,
+    clock: Func<long>(),
 
     frame new() ret Exceptions {
-        return Exceptions { views: nullptr, logs: nullptr, reporters: Array<ExceptionReporter>.new(0), renderers: Array<ExceptionRenderer>.new(0) };
+        return Exceptions { views: nullptr, logs: nullptr, reporters: Array<ExceptionReporter>.new(0), renderers: Array<ExceptionRenderer>.new(0), ignored: Array<String>.new(0), ignoreWhen: Array<ExceptionFilter>.new(0), levels: Array<ExceptionLevel>.new(0), contexts: Array<ExceptionContext>.new(0), reportHttp: false, throttleLimit: 0, windowStart: 0, windowCount: 0, clock: exceptionsNow };
+    }
+
+    # dontReport(...): messages matching `pattern` (`*` is a wildcard) are
+    # not reported. BPL throws strings, so patterns stand in for classes.
+    frame dontReport(this: *Exceptions, pattern: string) ret *Exceptions {
+        this.ignored.push(String.new(pattern));
+        return this;
+    }
+
+    # dontReportWhen($callback): a callback returning true skips the report.
+    frame dontReportWhen(this: *Exceptions, callback: Func<bool>(string)) ret *Exceptions {
+        this.ignoreWhen.push(ExceptionFilter { run: callback });
+        return this;
+    }
+
+    # level($type, $level): the log level for messages matching `pattern`;
+    # the first match wins and the default is error.
+    frame level(this: *Exceptions, pattern: string, level: string) ret *Exceptions {
+        this.levels.push(ExceptionLevel { pattern: String.new(pattern), level: String.new(level) });
+        return this;
+    }
+
+    # stopIgnoring(HttpException::class): HTTP exceptions are reported too.
+    frame stopIgnoring(this: *Exceptions) ret *Exceptions {
+        this.reportHttp = true;
+        return this;
+    }
+
+    # context($callback): adds entries to every report's log context,
+    # before the "exception" entry.
+    frame context(this: *Exceptions, callback: Func<void>(*JsonValue)) ret *Exceptions {
+        this.contexts.push(ExceptionContext { run: callback });
+        return this;
+    }
+
+    # throttle(fn () => Limit::perMinute($n)): at most `perMinute` reports
+    # in each minute; the rest are dropped.
+    frame throttle(this: *Exceptions, perMinute: int) ret *Exceptions {
+        this.throttleLimit = perMinute;
+        return this;
+    }
+
+    # Handler::shouldntReport for a message (status 0) or HTTP exception.
+    frame shouldntReport(this: *Exceptions, text: string, status: int) ret bool {
+        if ((status != 0) && !this.reportHttp) {
+            return true;
+        }
+        loop (local i: int = 0; i < this.ignored.len(); i = i + 1) {
+            if (exceptionsMatches(this.ignored.getRef(i).data, text)) {
+                return true;
+            }
+        }
+        loop (local i: int = 0; i < this.ignoreWhen.len(); i = i + 1) {
+            local callback: Func<bool>(string) = this.ignoreWhen.get(i).run;
+            if (callback(text)) {
+                return true;
+            }
+        }
+        if (this.throttleLimit > 0) {
+            local clock: Func<long>() = this.clock;
+            local now: long = clock();
+            if ((now - this.windowStart) >= 60) {
+                this.windowStart = now;
+                this.windowCount = 0;
+            }
+            if (this.windowCount >= this.throttleLimit) {
+                return true;
+            }
+            this.windowCount = this.windowCount + 1;
+        }
+        return false;
     }
 
     # Renders resources/views/errors/<status>.blade.php, or errors/4xx /
@@ -323,12 +479,10 @@ struct Exceptions {
     }
 
     frame handle(this: *Exceptions, req: *Request, res: *Response, status: int, message: string) {
-        if (status == 0) {
-            try {
-                this.report(message);
-            } catch {
-                # A failed report must not stop the response.
-            }
+        try {
+            this.reportWith(message, status);
+        } catch {
+            # A failed report must not stop the response.
         }
         this.render(req, res, status, message);
     }
@@ -336,9 +490,17 @@ struct Exceptions {
     # Handler::report: the message at error level with the exception as
     # context, after the reportable callbacks.
     frame report(this: *Exceptions, message: string) {
+        this.reportWith(message, 0);
+    }
+
+    # report() for a thrown string (status 0) or an HTTP exception.
+    frame reportWith(this: *Exceptions, message: string, status: int) {
         local text: string = message;
         if (text == nullptr) {
             text = "A value other than a string was thrown";
+        }
+        if (this.shouldntReport(text, status)) {
+            return;
         }
         loop (local i: int = 0; i < this.reporters.len(); i = i + 1) {
             local callback: Func<bool>(string) = this.reporters.get(i).run;
@@ -349,16 +511,33 @@ struct Exceptions {
         local exception: StringBuilder = StringBuilder.new(64);
         local owner: *StringBuilder = &exception;
         defer owner.destroy();
-        exception.append("[object] (Exception(code: 0): ");
+        exception.append("[object] (");
+        if (status == 0) {
+            exception.append("Exception");
+        } else {
+            exception.append(exceptionsClass(status));
+        }
+        exception.append("(code: 0): ");
         exception.append(text);
         exception.appendChar(')');
         local context: *JsonValue = JsonValue.newObject();
-        context.setString("exception", exception.toString());
+        local level: string = "error";
+        loop (local i: int = 0; i < this.levels.len(); i = i + 1) {
+            if (exceptionsMatches(this.levels.getRef(i).pattern.data, text)) {
+                level = this.levels.getRef(i).level.data;
+                break;
+            }
+        }
         try {
+            loop (local i: int = 0; i < this.contexts.len(); i = i + 1) {
+                local callback: Func<void>(*JsonValue) = this.contexts.get(i).run;
+                callback(context);
+            }
+            context.setString("exception", exception.toString());
             if (this.logs != nullptr) {
-                this.logs.error(text, context);
+                this.logs.log(level, text, context);
             } else {
-                Log.error(text, context);
+                Log.log(level, text, context);
             }
         } catch (failure: string) {
             context.destroy();
@@ -447,5 +626,16 @@ struct Exceptions {
         }
         this.reporters.destroy();
         this.renderers.destroy();
+        loop (local i: int = 0; i < this.ignored.len(); i = i + 1) {
+            this.ignored.getRef(i).destroy();
+        }
+        this.ignored.destroy();
+        this.ignoreWhen.destroy();
+        loop (local i: int = 0; i < this.levels.len(); i = i + 1) {
+            this.levels.getRef(i).pattern.destroy();
+            this.levels.getRef(i).level.destroy();
+        }
+        this.levels.destroy();
+        this.contexts.destroy();
     }
 }
