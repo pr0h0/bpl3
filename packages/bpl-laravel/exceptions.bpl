@@ -177,66 +177,9 @@ frame exceptionsEscape(out: *StringBuilder, text: string) {
     }
 }
 
-# json_encode with JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES of a string.
+# A JSON string (bpl-json's escaping: slashes and Unicode unescaped).
 frame exceptionsJsonString(out: *StringBuilder, text: string) {
-    local digits: string = "0123456789abcdef";
-    out.appendChar('"');
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        local byte: int = cast<int>(cast<u8>(ch));
-        if (ch == '"') {
-            out.append("\\\"");
-        } else if (ch == '\\') {
-            out.append("\\\\");
-        } else if (ch == '\n') {
-            out.append("\\n");
-        } else if (ch == '\r') {
-            out.append("\\r");
-        } else if (ch == '\t') {
-            out.append("\\t");
-        } else if (byte < 32) {
-            out.append("\\u00");
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        } else if (byte >= 128) {
-            # json_encode escapes non-ASCII as \uXXXX.
-            local extra: int = 0;
-            local point: int = 0;
-            if ((byte & 224) == 192) {
-                extra = 1;
-                point = byte & 31;
-            } else if ((byte & 240) == 224) {
-                extra = 2;
-                point = byte & 15;
-            } else {
-                extra = 3;
-                point = byte & 7;
-            }
-            loop (local k: int = 1; (k <= extra) && (text[i + k] != 0); k = k + 1) {
-                point = (point << 6) | (cast<int>(cast<u8>(text[i + k])) & 63);
-            }
-            i = i + extra;
-            if (point >= 65536) {
-                local offset: int = point - 65536;
-                exceptionsUnit(out, 55296 + (offset >> 10));
-                exceptionsUnit(out, 56320 + (offset & 1023));
-            } else {
-                exceptionsUnit(out, point);
-            }
-        } else {
-            out.appendChar(ch);
-        }
-    }
-    out.appendChar('"');
-}
-
-frame exceptionsUnit(out: *StringBuilder, unit: int) {
-    local digits: string = "0123456789abcdef";
-    out.append("\\u");
-    out.appendChar(digits[(unit >> 12) & 15]);
-    out.appendChar(digits[(unit >> 8) & 15]);
-    out.appendChar(digits[(unit >> 4) & 15]);
-    out.appendChar(digits[unit & 15]);
+    JsonValue.quote(out, text);
 }
 
 # Symfony's exception class for an HTTP status, as Laravel's debug JSON

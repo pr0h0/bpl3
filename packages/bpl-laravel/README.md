@@ -1136,7 +1136,9 @@ placeholder at the file's path, so `validated()` reports that name.
   which rule failed.
 - **Validated data:** `validated()` returns only attributes that have
   rules. An `array` or `list` with element rules keeps only the validated
-  keys. `validatedJson()` encodes the result as `json_encode()` does.
+  keys. `validatedJson()` encodes the result as plain JSON: keys that run
+  0, 1, 2, ... become a list, and slashes and Unicode are not escaped
+  (as in Laravel's Go and Rust ports). An empty error bag is `{}`.
 
 **Rule details.**
 
@@ -1655,7 +1657,7 @@ LengthAwarePaginator's keys (`current_page`, `data`, `first_page_url`,
 get Paginator's keys (`current_page`, `current_page_url`, `data`,
 `first_page_url`, `from`, `next_page_url`, `path`, `per_page`,
 `prev_page_url`, `to`). Each item is encoded with `JSON.stringify<T>`, and
-the output uses JsonResponse's escaping (`\/` and `\uXXXX`).
+the output is plain JSON, without PHP's `\/` and `\uXXXX` escaping.
 
 ```bpl
 frame index(req: *Request, res: *Response) {
@@ -1841,7 +1843,7 @@ Laravel stores, so either side can read the other's data:
 | Laravel cast                    | Read                                              | Write                                            |
 | ------------------------------- | ------------------------------------------------- | ------------------------------------------------ |
 | `boolean`                       | `Cast.boolean(row, i)`                            | `Cast.fromBool(value)` (1 or 0)                  |
-| `array`, `json`, `collection`   | `Cast.json(row, i)` (`*JsonValue`, null for NULL) | `Cast.fromJson(value)` (json_encode's escaping)  |
+| `array`, `json`, `collection`   | `Cast.json(row, i)` (`*JsonValue`, null for NULL) | `Cast.fromJson(value)` (plain JSON)              |
 | `datetime`, `date`, `timestamp` | `Cast.datetime`, `Cast.date`, `Cast.timestamp`    | `Cast.fromDateTime`, `fromDate`, `fromTimestamp` |
 | `decimal:<n>`                   | `Cast.decimal(row, i, n)`                         | `Cast.fromDecimal(value, n)`                     |
 | `encrypted`                     | `Cast.encrypted(row, i, &encrypter)`              | `Cast.fromEncrypted(value, &encrypter)`          |

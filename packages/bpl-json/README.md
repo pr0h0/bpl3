@@ -97,4 +97,6 @@ and do not add the same value twice.
 spaces per level; both return an owned `String`. Strings escape `"`, `\` and
 control characters and copy other bytes verbatim. Exact integers print as
 integers; other numbers use the shortest of `%.15g` / `%.17g` that parses back
-to the same double. NaN and infinities have no JSON form and print as `null`.
+to the same double, and a whole double keeps a fraction (`1.0`, as serde_json
+writes it) so it parses back as a double. NaN and infinities have no JSON form
+and print as `null`.

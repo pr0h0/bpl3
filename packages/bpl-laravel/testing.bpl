@@ -593,32 +593,9 @@ frame appendStripped(out: *StringBuilder, text: string) {
     }
 }
 
+# A JSON string (bpl-json's escaping: slashes and Unicode unescaped).
 frame appendJsonString(out: *StringBuilder, text: string) {
-    local digits: string = "0123456789abcdef";
-    out.appendChar('"');
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        if (ch == '"') {
-            out.append("\\\"");
-        } else if (ch == '\\') {
-            out.append("\\\\");
-        } else if (ch == '/') {
-            out.append("\\/");
-        } else if (ch == '\n') {
-            out.append("\\n");
-        } else if (ch == '\r') {
-            out.append("\\r");
-        } else if (ch == '\t') {
-            out.append("\\t");
-        } else if (cast<int>(cast<u8>(ch)) < 32) {
-            out.append("\\u00");
-            out.appendChar(digits[cast<int>(cast<u8>(ch)) >> 4]);
-            out.appendChar(digits[cast<int>(cast<u8>(ch)) & 15]);
-        } else {
-            out.appendChar(ch);
-        }
-    }
-    out.appendChar('"');
+    JsonValue.quote(out, text);
 }
 
 # json_encode(Arr::sortRecursive($value)): compact JSON with object keys

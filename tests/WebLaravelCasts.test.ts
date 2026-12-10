@@ -141,10 +141,13 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         env: { ...process.env, ASAN_OPTIONS: "detect_leaks=1" },
       });
       expect(run.status, run.stdout + run.stderr).toBe(0);
-      // PHP: json_encode(['theme' => 'dark/blue', 'name' => 'Zoë 😀', 'tags' => [1, 2.5, true, null]])
-      // A plain string: Bun also rewrites \u escapes inside String.raw.
-      const json =
-        '{"theme":"dark\\/blue","name":"Zo\\u00eb \\ud83d\\ude00","tags":[1,2.5,true,null]}';
+      // Plain JSON (as Laravel's Go and Rust ports write it): unescaped
+      // slashes and UTF-8.
+      const json = JSON.stringify({
+        theme: "dark/blue",
+        name: "Zo\u00eb \ud83d\ude00",
+        tags: [1, 2.5, true, null],
+      });
       expect(run.stdout).toBe(
         [
           `json ${json}`,

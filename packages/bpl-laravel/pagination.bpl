@@ -7,7 +7,6 @@ import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [ModelPage] from "./sqlite.bpl";
-import phpJsonWrite from "./src/php_json.bpl";
 import phpFilterInt, phpAppendString from "./src/php_value.bpl";
 import requestInput, requestQuery from "./src/request_input.bpl";
 import strcmp from "std/c.bpl";
@@ -409,13 +408,15 @@ struct Paginator {
         return result;
     }
 
-    # toJson() as a JsonResponse sends it (escaped slashes and Unicode).
+    # toJson() as a JsonResponse sends it.
     frame toJson<T>(this: *Paginator, page: *ModelPage<T>) ret String {
         local value: *JsonValue = this.toArray<T>(page);
         local out: StringBuilder = StringBuilder.new(256);
         local owner: *StringBuilder = &out;
         defer owner.destroy();
-        phpJsonWrite(&out, value);
+        local text: String = value.stringify();
+        out.append(text.data);
+        text.destroy();
         value.destroy();
         return String.new(out.toString());
     }

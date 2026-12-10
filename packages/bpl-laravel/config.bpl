@@ -6,7 +6,6 @@
 import [Console] from "./src/console.bpl";
 import [Environment] from "./src/environment.bpl";
 import phpAppendFloat, phpIsIntegerText from "./src/php_value.bpl";
-import phpJsonWrite from "./src/php_json.bpl";
 import configBind, configUnbind, configBound, configEnvValue, configLookupRoot from "./src/config_store.bpl";
 import [Json], [JsonError], [JsonKind], [JsonValue] from "bpl-json";
 import [Env] from "std/env.bpl";
@@ -912,13 +911,15 @@ struct Config {
         return value;
     }
 
-    # The cache file's contents: json_encode of the repository with PHP's
-    # array rules, so floats keep their fraction and lists stay lists.
+    # The cache file's contents: the repository as JSON. Whole floats keep
+    # their fraction, so the typed getters read the same types back.
     frame serialize(this: *Config) ret String {
         local out: StringBuilder = StringBuilder.new(256);
         local owner: *StringBuilder = &out;
         defer owner.destroy();
-        phpJsonWrite(&out, this.items);
+        local text: String = this.items.stringify();
+        out.append(text.data);
+        text.destroy();
         out.appendChar('\n');
         return String.new(out.toString());
     }

@@ -29,7 +29,7 @@ test("bpl-json parses, queries, edits and serializes dynamic values", () => {
         doc.remove("n");
         doc.remove("big");
         doc.get("tags").push(JsonValue.newNumber(0.1));
-        if (!same(doc.stringify(), "{\"name\":\"Grace\",\"tags\":[\"x\",\"y\",0.1],\"f\":-150,\"age\":36,\"ok\":false,\"none\":null}")) { return 9; }
+        if (!same(doc.stringify(), "{\"name\":\"Grace\",\"tags\":[\"x\",\"y\",0.1],\"f\":-150.0,\"age\":36,\"ok\":false,\"none\":null}")) { return 9; }
         local copy: *JsonValue = doc.clone();
         if (!copy.equals(doc)) { return 10; }
         copy.setInt("age", 37);

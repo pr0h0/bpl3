@@ -13,7 +13,6 @@ import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Array] from "std/array.bpl";
 import [TypeInfo] from "std/reflection.bpl";
-import phpJsonQuote from "./src/php_json.bpl";
 import snprintf, strcmp, strlen from "std/c.bpl";
 
 export [Cast];
@@ -140,35 +139,13 @@ struct EnumCast<E>: CastsAttributes<Option<E>> {
 }
 
 frame castJson(out: *StringBuilder, value: *JsonValue) {
-    if ((value == nullptr) || value.isNull()) {
+    if (value == nullptr) {
         out.append("null");
-    } else if (value.isBool()) {
-        out.appendBool(value.asBool(false));
-    } else if (value.isNumber()) {
-        JsonValue.writeNumber(out, value);
-    } else if (value.isString()) {
-        phpJsonQuote(out, value.asString(""));
-    } else if (value.isArray()) {
-        out.appendChar('[');
-        loop (local i: int = 0; i < value.len(); i = i + 1) {
-            if (i > 0) {
-                out.appendChar(',');
-            }
-            castJson(out, value.at(i));
-        }
-        out.appendChar(']');
-    } else {
-        out.appendChar('{');
-        loop (local i: int = 0; i < value.len(); i = i + 1) {
-            if (i > 0) {
-                out.appendChar(',');
-            }
-            phpJsonQuote(out, value.keyAt(i));
-            out.appendChar(':');
-            castJson(out, value.at(i));
-        }
-        out.appendChar('}');
+        return;
     }
+    local text: String = value.stringify();
+    out.append(text.data);
+    text.destroy();
 }
 
 # Laravel's built-in casts. Read casts take the decoder's statement and a

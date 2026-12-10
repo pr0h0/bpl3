@@ -663,6 +663,17 @@ struct JsonValue {
             snprintf(text, 40, "%.17g", n);
         }
         out.append(text);
+        # A whole double keeps a fraction (1.0, as serde_json writes it), so
+        # parsing the text back gives a double rather than an integer.
+        local plain: bool = true;
+        loop (local i: int = 0; text[i] != 0; i = i + 1) {
+            if ((text[i] == '.') || (text[i] == 'e') || (text[i] == 'E')) {
+                plain = false;
+            }
+        }
+        if (plain) {
+            out.append(".0");
+        }
     }
     # Writes `text` as a quoted JSON string, escaping quotes, backslashes and
     # control characters. Other bytes (including UTF-8) are copied verbatim.

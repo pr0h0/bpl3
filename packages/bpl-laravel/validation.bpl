@@ -21,7 +21,6 @@ import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp, malloc, free, atoi from "std/c.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
-import phpJsonQuote, phpJsonWrite from "./src/php_json.bpl";
 import phpIsNull, phpIsArray, phpIsList, phpIsString, phpIsBool, phpIsNumber, phpCount, phpAppendKey, phpAppendString, phpIsNumericText, phpIsNumeric, phpNumber, phpNumberText, phpTruthy, phpLooseEqualsText, phpLooseEquals, phpIdentical, phpIsBlank, phpIsIntegerText, phpFilterInt, phpCompareNumericTexts from "./src/php_value.bpl";
 import utf8Length, lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
 import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
@@ -694,7 +693,9 @@ struct MessageBag {
             }
             tree.appendMember(copyText(list.key.data), messages);
         }
-        phpJsonWrite(out, tree);
+        local text: String = tree.stringify();
+        out.append(text.data);
+        text.destroy();
         tree.destroy();
     }
 
@@ -989,6 +990,31 @@ frame encodingValid(value: *JsonValue, mode: int) ret bool {
         }
     }
     return true;
+}
+
+# PHP arrays whose keys run 0, 1, 2, ... are lists: turns such objects in
+# the validated data (built by dotted keys such as "photos.0") into JSON
+# arrays, in place.
+frame validationListify(value: *JsonValue) {
+    if (value == nullptr) {
+        return;
+    }
+    loop (local i: int = 0; i < value.items.len(); i = i + 1) {
+        validationListify(value.items.get(i));
+    }
+    if ((value.kind != JsonKind.Object) || (value.keys.len() == 0)) {
+        return;
+    }
+    loop (local i: int = 0; i < value.keys.len(); i = i + 1) {
+        local key: long = 0;
+        if (!phpIsIntegerText(value.keys.get(i), &key) || (key != cast<long>(i))) {
+            return;
+        }
+    }
+    loop (value.keys.len() > 0) {
+        free(value.keys.pop());
+    }
+    value.kind = JsonKind.Array;
 }
 
 struct Validator {
@@ -4196,10 +4222,13 @@ struct Validator {
     # json_encode($validator->validated()). The caller destroys the String.
     frame validatedJson(this: *Validator) ret String {
         local results: *JsonValue = this.validated();
+        validationListify(results);
         local out: StringBuilder = StringBuilder.new(128);
         local owner: *StringBuilder = &out;
         defer owner.destroy();
-        phpJsonWrite(&out, results);
+        local text: String = results.stringify();
+        out.append(text.data);
+        text.destroy();
         results.destroy();
         return String.new(out.toString());
     }
@@ -4255,7 +4284,7 @@ struct Validator {
         local owner: *StringBuilder = &out;
         defer owner.destroy();
         out.append("{\"message\":");
-        phpJsonQuote(&out, message.data);
+        JsonValue.quote(&out, message.data);
         out.append(",\"errors\":");
         this.errors().writeJson(&out);
         out.appendChar('}');

@@ -272,7 +272,7 @@ test.skipIf(skip)(
       expect(get!.headers["user-agent"]).toBe("GuzzleHttp/7");
       expect(post!.headers["content-type"]).toBe("application/json");
       expect(post!.body).toBe(
-        '{"name":"Taylor \\"T\\" \\/ Otwell","age":40,"admin":true,"tags":["a","b"]}',
+        '{"name":"Taylor \\"T\\" / Otwell","age":40,"admin":true,"tags":["a","b"]}',
       );
       expect(form!.headers["content-type"]).toBe(
         "application/x-www-form-urlencoded",

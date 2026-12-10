@@ -53,32 +53,9 @@ frame httpFail(prefix: string, middle: string, suffix: string) {
     throw text.data;
 }
 
+# A JSON string (bpl-json's escaping: slashes and Unicode unescaped).
 frame appendJsonString(out: *StringBuilder, text: string) {
-    out.appendChar('"');
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: int = cast<int>(cast<u8>(text[i]));
-        if (ch == '"') {
-            out.append("\\\"");
-        } else if (ch == '\\') {
-            out.append("\\\\");
-        } else if (ch == '/') {
-            # json_encode escapes slashes by default.
-            out.append("\\/");
-        } else if (ch == '\n') {
-            out.append("\\n");
-        } else if (ch == '\r') {
-            out.append("\\r");
-        } else if (ch == '\t') {
-            out.append("\\t");
-        } else if (ch < 32) {
-            out.append("\\u00");
-            out.appendChar(HTTP_HEX[(ch >> 4) & 15]);
-            out.appendChar(HTTP_HEX[ch & 15]);
-        } else {
-            out.appendChar(cast<char>(ch));
-        }
-    }
-    out.appendChar('"');
+    JsonValue.quote(out, text);
 }
 
 # Percent-encodes `text` as http_build_query does; `plusSpaces` selects

@@ -8,7 +8,6 @@ import [Config] from "./config.bpl";
 import [Environment] from "./src/environment.bpl";
 import configBound, configLookupRoot from "./src/config_store.bpl";
 import phpAppendFloat, phpIsIntegerText from "./src/php_value.bpl";
-import phpJsonFloat from "./src/php_json.bpl";
 import [JsonKind], [JsonValue] from "bpl-json";
 import [Array] from "std/array.bpl";
 import [DateTime] from "std/date.bpl";
@@ -98,91 +97,17 @@ frame logLevelIndex(name: string) ret int {
     return -1;
 }
 
-# Whether an object's keys run 0, 1, 2, ..., so PHP holds it as a list.
-frame logSequential(value: *JsonValue) ret bool {
-    if (value.kind == JsonKind.Array) {
-        return true;
-    }
-    loop (local i: int = 0; i < value.keys.len(); i = i + 1) {
-        local key: long = 0;
-        if (!phpIsIntegerText(value.keys.get(i), &key) || (key != cast<long>(i))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-# Monolog's Utils::jsonEncode: JSON_UNESCAPED_SLASHES,
-# JSON_UNESCAPED_UNICODE and JSON_PRESERVE_ZERO_FRACTION.
+# Context and extra data as JSON (bpl-json's compact form: unescaped
+# slashes and Unicode, whole floats with a fraction, as Monolog's
+# Utils::jsonEncode writes them).
 frame logJsonWrite(out: *StringBuilder, value: *JsonValue) {
-    if ((value == nullptr) || (value.kind == JsonKind.Null)) {
+    if (value == nullptr) {
         out.append("null");
-    } else if (value.kind == JsonKind.Bool) {
-        if (value.boolean) {
-            out.append("true");
-        } else {
-            out.append("false");
-        }
-    } else if (value.kind == JsonKind.Number) {
-        if (value.exact) {
-            out.appendLong(value.integer);
-        } else {
-            phpJsonFloat(out, value.number);
-        }
-    } else if (value.kind == JsonKind.String) {
-        logJsonQuote(out, value.text);
-    } else if (logSequential(value)) {
-        out.appendChar('[');
-        loop (local i: int = 0; i < value.len(); i = i + 1) {
-            if (i > 0) {
-                out.appendChar(',');
-            }
-            logJsonWrite(out, value.at(i));
-        }
-        out.appendChar(']');
-    } else {
-        out.appendChar('{');
-        loop (local i: int = 0; i < value.len(); i = i + 1) {
-            if (i > 0) {
-                out.appendChar(',');
-            }
-            logJsonQuote(out, value.keys.get(i));
-            out.appendChar(':');
-            logJsonWrite(out, value.at(i));
-        }
-        out.appendChar('}');
+        return;
     }
-}
-
-frame logJsonQuote(out: *StringBuilder, text: string) {
-    local digits: string = "0123456789abcdef";
-    out.appendChar('"');
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local ch: char = text[i];
-        local byte: int = cast<int>(cast<u8>(ch));
-        if (ch == '"') {
-            out.append("\\\"");
-        } else if (ch == '\\') {
-            out.append("\\\\");
-        } else if (ch == '\n') {
-            out.append("\\n");
-        } else if (ch == '\r') {
-            out.append("\\r");
-        } else if (ch == '\t') {
-            out.append("\\t");
-        } else if (byte == 8) {
-            out.append("\\b");
-        } else if (byte == 12) {
-            out.append("\\f");
-        } else if (byte < 32) {
-            out.append("\\u00");
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        } else {
-            out.appendChar(ch);
-        }
-    }
-    out.appendChar('"');
+    local text: String = value.stringify();
+    out.append(text.data);
+    text.destroy();
 }
 
 # LineFormatter::replaceNewlines with inline line breaks allowed: text that

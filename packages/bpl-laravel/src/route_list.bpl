@@ -2,6 +2,7 @@
 # dotted terminal lines or JSON.
 
 import [Console] from "./console.bpl";
+import [JsonValue] from "bpl-json";
 import [Routes], [RouteInfo], [RouteMethods] from "./routes.bpl";
 import [HttpMethod], httpMethodName from "bpl-express";
 import [Array] from "std/array.bpl";
@@ -33,38 +34,9 @@ struct RouteRow {
     }
 }
 
-# PHP's json_encode string escaping, including "\/".
+# A JSON string (bpl-json's escaping: slashes and Unicode unescaped).
 frame appendJsonString(out: *StringBuilder, text: string) {
-    if (text == nullptr) {
-        out.append("null");
-        return;
-    }
-    local digits: string = "0123456789abcdef";
-    out.appendChar('"');
-    loop (local i: int = 0; text[i] != 0; i = i + 1) {
-        local c: char = text[i];
-        if (c == '"') {
-            out.append("\\\"");
-        } else if (c == '\\') {
-            out.append("\\\\");
-        } else if (c == '/') {
-            out.append("\\/");
-        } else if (c == '\n') {
-            out.append("\\n");
-        } else if (c == '\t') {
-            out.append("\\t");
-        } else if (c == '\r') {
-            out.append("\\r");
-        } else if (cast<int>(cast<u8>(c)) < 32) {
-            local byte: int = cast<int>(cast<u8>(c));
-            out.append("\\u00");
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        } else {
-            out.appendChar(c);
-        }
-    }
-    out.appendChar('"');
+    JsonValue.quote(out, text);
 }
 
 frame repeatChar(out: *StringBuilder, c: char, count: int) {
