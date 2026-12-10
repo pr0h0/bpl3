@@ -1,0 +1,7 @@
+{
+  "name": "bpl-ip",
+  "version": "0.1.0",
+  "description": "IPv4/IPv6 parsing, CIDR range checks and private subnets, as PHP and Symfony's IpUtils",
+  "main": "index.bpl",
+  "license": "MIT"
+}

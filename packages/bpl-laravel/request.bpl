@@ -10,6 +10,7 @@ import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp from "std/c.bpl";
+import [Ip], [IpAddress] from "bpl-ip";
 
 extern strncasecmp(left: string, right: string, length: ulong) ret int;
 extern strcasecmp(left: string, right: string) ret int;
@@ -31,7 +32,6 @@ global TRUSTED_PROXIES_SET: bool = false;
 global TRUSTED_HEADER_SET: int = 62;
 
 global REQUEST_HOST_ERROR: char[320];
-global REQUEST_PRIVATE_SUBNETS: string = "127.0.0.0/8,10.0.0.0/8,192.168.0.0/16,172.16.0.0/12,169.254.0.0/16,0.0.0.0/8,240.0.0.0/4,::1/128,fc00::/7,fe80::/10,::ffff:0:0/96,::/128";
 
 frame requestIsDigit(ch: char) ret bool {
     return (ch >= '0') && (ch <= '9');
@@ -50,195 +50,11 @@ frame requestHexValue(ch: char) ret int {
     return -1;
 }
 
-# FILTER_VALIDATE_IP's IPv4 form: four decimal octets without leading
-# zeros. Writes the four bytes.
-frame requestParseIpv4(text: string, length: int, out: *u8) ret bool {
-    local at: int = 0;
-    loop (local part: int = 0; part < 4; part = part + 1) {
-        if (part > 0) {
-            if ((at >= length) || (text[at] != '.')) {
-                return false;
-            }
-            at = at + 1;
-        }
-        local start: int = at;
-        local value: int = 0;
-        loop ((at < length) && requestIsDigit(text[at]) && ((at - start) < 4)) {
-            value = (value * 10) + cast<int>(text[at] - '0');
-            at = at + 1;
-        }
-        local digits: int = at - start;
-        if ((digits == 0) || (digits > 3) || (value > 255) || ((digits > 1) && (text[start] == '0'))) {
-            return false;
-        }
-        out[part] = cast<u8>(value);
-    }
-    return at == length;
-}
-
-# An IPv6 address (with "::" and an optional trailing IPv4 part) as 16
-# bytes.
-frame requestParseIpv6(text: string, length: int, out: *u8) ret bool {
-    local groups: int[8];
-    local count: int = 0;
-    local gap: int = -1;
-    local at: int = 0;
-    if ((length >= 2) && (text[0] == ':') && (text[1] == ':')) {
-        gap = 0;
-        at = 2;
-        if (at == length) {
-            loop (local i: int = 0; i < 16; i = i + 1) {
-                out[i] = 0;
-            }
-            return true;
-        }
-    } else if ((length > 0) && (text[0] == ':')) {
-        return false;
-    }
-    loop (at < length) {
-        # A trailing dotted IPv4 part fills the last two groups.
-        local dotted: bool = false;
-        loop (local scan: int = at; (scan < length) && (text[scan] != ':'); scan = scan + 1) {
-            if (text[scan] == '.') {
-                dotted = true;
-            }
-        }
-        if (dotted) {
-            local four: u8[4];
-            if ((count > 6) || !requestParseIpv4(cast<string>(cast<*u8>(text) + at), length - at, &four[0])) {
-                return false;
-            }
-            groups[count] = (cast<int>(four[0]) << 8) | cast<int>(four[1]);
-            groups[count + 1] = (cast<int>(four[2]) << 8) | cast<int>(four[3]);
-            count = count + 2;
-            at = length;
-            break;
-        }
-        local value: int = 0;
-        local digits: int = 0;
-        loop ((at < length) && (requestHexValue(text[at]) >= 0)) {
-            value = (value * 16) + requestHexValue(text[at]);
-            digits = digits + 1;
-            at = at + 1;
-        }
-        if ((digits == 0) || (digits > 4) || (count >= 8)) {
-            return false;
-        }
-        groups[count] = value;
-        count = count + 1;
-        if (at == length) {
-            break;
-        }
-        if (text[at] != ':') {
-            return false;
-        }
-        at = at + 1;
-        if ((at < length) && (text[at] == ':')) {
-            if (gap >= 0) {
-                return false;
-            }
-            gap = count;
-            at = at + 1;
-            if (at == length) {
-                break;
-            }
-        } else if (at == length) {
-            return false;
-        }
-    }
-    if (((gap < 0) && (count != 8)) || ((gap >= 0) && (count > 7))) {
-        return false;
-    }
-    local full: int[8];
-    local missing: int = 8 - count;
-    local target: int = 0;
-    loop (local i: int = 0; i < count; i = i + 1) {
-        if (i == gap) {
-            loop (local z: int = 0; z < missing; z = z + 1) {
-                full[target] = 0;
-                target = target + 1;
-            }
-        }
-        full[target] = groups[i];
-        target = target + 1;
-    }
-    if (gap == count) {
-        loop (local z: int = 0; z < missing; z = z + 1) {
-            full[target] = 0;
-            target = target + 1;
-        }
-    }
-    loop (local i: int = 0; i < 8; i = i + 1) {
-        out[i * 2] = cast<u8>(full[i] >> 8);
-        out[(i * 2) + 1] = cast<u8>(full[i] & 255);
-    }
-    return true;
-}
-
-# Parses an address as 4 (IPv4) or 16 (IPv6) bytes; returns the byte
-# count or 0.
-frame requestParseIp(text: string, length: int, out: *u8) ret int {
-    if (requestParseIpv4(text, length, out)) {
-        return 4;
-    }
-    if (requestParseIpv6(text, length, out)) {
-        return 16;
-    }
-    return 0;
-}
-
-# IpUtils::checkIp for one entry: an address or CIDR of the same family.
-frame requestMatchesEntry(ip: *u8, size: int, entry: string, length: int) ret bool {
-    local slash: int = -1;
-    loop (local i: int = 0; i < length; i = i + 1) {
-        if (entry[i] == '/') {
-            slash = i;
-        }
-    }
-    local addressLength: int = length;
-    local bits: int = size * 8;
-    if (slash >= 0) {
-        addressLength = slash;
-        if (slash == (length - 1)) {
-            return false;
-        }
-        bits = 0;
-        loop (local i: int = slash + 1; i < length; i = i + 1) {
-            if (!requestIsDigit(entry[i]) || (bits > 1000)) {
-                return false;
-            }
-            bits = (bits * 10) + cast<int>(entry[i] - '0');
-        }
-        if (bits > (size * 8)) {
-            return false;
-        }
-    }
-    local network: u8[16];
-    if (requestParseIp(entry, addressLength, &network[0]) != size) {
-        return false;
-    }
-    loop (local i: int = 0; i < size; i = i + 1) {
-        local keep: int = bits - (i * 8);
-        if (keep <= 0) {
-            return true;
-        }
-        local mask: int = 255;
-        if (keep < 8) {
-            mask = (255 << (8 - keep)) & 255;
-        }
-        if ((cast<int>(ip[i]) & mask) != (cast<int>(network[i]) & mask)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 # Whether `address` is in the comma-separated `list` of addresses and
 # ranges. `remote` stands in for "*" and REMOTE_ADDR.
 frame requestInList(address: string, length: int, list: string, remote: string) ret bool {
-    local bytes: u8[16];
-    local size: int = requestParseIp(address, length, &bytes[0]);
-    if ((size == 0) || (list == nullptr)) {
+    local parsed: IpAddress;
+    if (!Ip.parseBytes(address, length, &parsed) || (list == nullptr)) {
         return false;
     }
     local start: int = 0;
@@ -262,10 +78,10 @@ frame requestInList(address: string, length: int, list: string, remote: string) 
                 } else if ((entryLength == 2) && (entry[0] == '*') && (entry[1] == '*')) {
                     return true;
                 } else if ((entryLength == 15) && (strncmp(entry, "PRIVATE_SUBNETS", 15) == 0)) {
-                    if (requestInList(address, length, REQUEST_PRIVATE_SUBNETS, nullptr)) {
+                    if (parsed.isPrivate()) {
                         return true;
                     }
-                } else if (requestMatchesEntry(&bytes[0], size, entry, entryLength)) {
+                } else if (parsed.inRangeBytes(entry, entryLength)) {
                     return true;
                 }
             }
@@ -693,8 +509,8 @@ struct RequestInfo {
                 length = close - 1;
             }
             local address: string = cast<string>(cast<*u8>(text) + first);
-            local bytes: u8[16];
-            if ((length > 0) && (requestParseIp(address, length, &bytes[0]) > 0)) {
+            local parsed: IpAddress;
+            if ((length > 0) && Ip.parseBytes(address, length, &parsed)) {
                 local copy: StringBuilder = StringBuilder.new(48);
                 loop (local j: int = 0; j < length; j = j + 1) {
                     copy.appendChar(address[j]);

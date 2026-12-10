@@ -6,6 +6,7 @@ import [Regex] from "std/regex.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [String] from "std/string.bpl";
 import strcmp, strlen, strncmp from "std/c.bpl";
+import [Ip] from "bpl-ip";
 
 export utf8Decode;
 export lettersMatch;
@@ -13,8 +14,6 @@ export textHasCase;
 export passwordClasses;
 export validEmail;
 export validUrl;
-export validIpv4;
-export validIpv6;
 export validMacAddress;
 export validUuid;
 export validUlid;
@@ -328,14 +327,12 @@ frame validLocalPart(text: string, start: int, end: int, ascii: bool) ret bool {
 }
 
 frame validIpRange(text: string, start: int, end: int, six: bool) ret bool {
-    local copy: StringBuilder = StringBuilder.new(64);
-    local owner: *StringBuilder = &copy;
-    defer owner.destroy();
-    copy.appendBytes(&text[start], cast<long>(end - start));
+    local bytes: u8[16];
+    local at: string = cast<string>(cast<*u8>(text) + start);
     if (six) {
-        return validIpv6(copy.toString());
+        return Ip.parseV6(at, end - start, &bytes[0]);
     }
-    return validIpv4(copy.toString());
+    return Ip.parseV4(at, end - start, &bytes[0]);
 }
 
 # Domain labels separated by dots, each 1 to 63 bytes of letters, digits,
@@ -607,96 +604,6 @@ frame validUrl(text: string, protocols: string) ret bool {
         }
     }
     return text[at] == 0;
-}
-
-# FILTER_VALIDATE_IP with FILTER_FLAG_IPV4: four decimal octets without
-# leading zeros.
-frame validIpv4(text: string) ret bool {
-    local at: int = 0;
-    loop (local part: int = 0; part < 4; part = part + 1) {
-        if (part > 0) {
-            if (text[at] != '.') {
-                return false;
-            }
-            at = at + 1;
-        }
-        local digits: int = 0;
-        local value: int = 0;
-        local first: char = text[at];
-        loop ((text[at] >= '0') && (text[at] <= '9')) {
-            value = (value * 10) + cast<int>(text[at] - '0');
-            at = at + 1;
-            digits = digits + 1;
-            if (digits > 3) {
-                return false;
-            }
-        }
-        if ((digits == 0) || (value > 255) || ((first == '0') && (digits > 1))) {
-            return false;
-        }
-    }
-    return text[at] == 0;
-}
-
-# FILTER_VALIDATE_IP with FILTER_FLAG_IPV6: eight groups of up to four hex
-# digits, one "::" for a run of zero groups, and an optional trailing IPv4.
-frame validIpv6(text: string) ret bool {
-    local length: int = cast<int>(strlen(text));
-    if (length < 2) {
-        return false;
-    }
-    local groups: int = 0;
-    local compressed: bool = false;
-    local at: int = 0;
-    if ((text[0] == ':') && (text[1] == ':')) {
-        compressed = true;
-        at = 2;
-        if (text[at] == 0) {
-            return true;
-        }
-    } else if (text[0] == ':') {
-        return false;
-    }
-    loop (text[at] != 0) {
-        local start: int = at;
-        loop (isHexDigit(text[at])) {
-            at = at + 1;
-        }
-        local digits: int = at - start;
-        if (text[at] == '.') {
-            if ((groups > 6) || (!compressed && (groups != 6))) {
-                return false;
-            }
-            return validIpv4(&text[start]);
-        }
-        if ((digits == 0) || (digits > 4)) {
-            return false;
-        }
-        groups = groups + 1;
-        if (text[at] == 0) {
-            break;
-        }
-        if (text[at] != ':') {
-            return false;
-        }
-        at = at + 1;
-        if (text[at] == ':') {
-            if (compressed) {
-                return false;
-            }
-            compressed = true;
-            at = at + 1;
-            if (text[at] == 0) {
-                break;
-            }
-        } else if (text[at] == 0) {
-            return false;
-        }
-    }
-    if (compressed) {
-        return groups <= 7;
-    }
-    return groups == 8;
 }
 
 # FILTER_VALIDATE_MAC: six pairs of hex digits joined by ":" or "-", or

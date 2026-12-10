@@ -11,6 +11,7 @@ const README_PACKAGES = [
   "bpl-aes",
   "bpl-argon2",
   "bpl-bcrypt",
+  "bpl-ip",
   "bpl-cache",
   "bpl-csv",
   "bpl-express",
@@ -74,6 +75,7 @@ test("new package archives install with their dependencies and run outside the c
       "bpl-bcrypt",
       "bpl-argon2",
       "bpl-aes",
+      "bpl-ip",
     ]) {
       const install = spawnSync(
         "bun",
@@ -100,6 +102,7 @@ import [WebSocket] from "bpl-websocket";
 import [Bcrypt] from "bpl-bcrypt";
 import [Argon2], [Argon2Params], [Argon2Variant] from "bpl-argon2";
 import [Aes], [AesCipher] from "bpl-aes";
+import [Ip] from "bpl-ip";
 import [App], [Request] from "bpl-express";
 import [String] from "std/string.bpl";
 extern strcmp(a: string, b: string) ret int;
@@ -153,6 +156,7 @@ frame main() ret int {
     local cipher: AesCipher = Aes.parse("aes-128-cbc").unwrap();
     local produced: int = Aes.encrypt(cipher, &key[0], &iv[0], cast<*u8>("hello"), 5, &sealed[0], nullptr);
     if (Aes.decrypt(cipher, &key[0], &iv[0], &sealed[0], produced, &opened[0], nullptr) != 5) { return 9; }
+    if (!Ip.inRanges("10.1.2.3", "fe80::/10, 10.0.0.0/8") || Ip.isV6("1:2:3:4:5:6::1.2.3.4")) { return 10; }
     return 0;
 }`,
     );

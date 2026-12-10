@@ -14,7 +14,8 @@
     "bpl-markdown": "file:../bpl-markdown/bpl-markdown-0.1.0.tgz",
     "bpl-bcrypt": "file:../bpl-bcrypt/bpl-bcrypt-0.1.0.tgz",
     "bpl-argon2": "file:../bpl-argon2/bpl-argon2-0.1.0.tgz",
-    "bpl-aes": "file:../bpl-aes/bpl-aes-0.1.0.tgz"
+    "bpl-aes": "file:../bpl-aes/bpl-aes-0.1.0.tgz",
+    "bpl-ip": "file:../bpl-ip/bpl-ip-0.1.0.tgz"
   },
   "exports": [
     "index.bpl",

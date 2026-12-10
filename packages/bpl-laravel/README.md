@@ -777,6 +777,8 @@ local full: String = RequestInfo.fullUrl(req);
 - `TrustProxies.at(list)` takes comma-separated addresses and CIDR ranges
   (IPv4 and IPv6). `*` trusts the connecting address, `**` every
   address, and `REMOTE_ADDR` and `PRIVATE_SUBNETS` follow Symfony.
+  Addresses and ranges are parsed by the standalone `bpl-ip` package,
+  which the `ip`, `ipv4` and `ipv6` validation rules use too.
   `withHeaders(bits)` limits the trusted `X-Forwarded-*` headers (`For`
   2, `Host` 4, `Proto` 8, `Port` 16, `Prefix` 32; the default 62 trusts
   them all). `reset()` trusts nothing, which is Laravel's default. The

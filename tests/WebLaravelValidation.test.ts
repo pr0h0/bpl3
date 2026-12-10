@@ -71,6 +71,10 @@ frame formats(v: *Validator) {
     v.rule("u", "url").rule("id", "uuid").rule("ip", "ip").rule("c", "hex_color").rule("d", "date").rule("df", "date_format:Y-m-d").rule("r", "regex:/^[a-z]+$/i").rule("al", "alpha_dash").rule("ul", "ulid").rule("j", "json");
 }
 
+frame ips(v: *Validator) {
+    v.rule("a", "ipv6").rule("b", "ipv6").rule("c", "ipv4").rule("d", "ip").rule("e", "ipv6");
+}
+
 frame dates(v: *Validator) {
     v.rule("start", "required|date|after:2024-01-01").rule("end", "required|date|after_or_equal:start").rule("old", "before:tomorrow");
 }
@@ -232,6 +236,7 @@ frame main() ret int {
     showFull("custom", "{\"first_name\":\"\",\"userEmail\":\"bad\",\"pw\":\"abc\",\"pw_confirmation\":\"abd\"}", custom);
     showFull("formats", "{\"u\":\"notaurl\",\"id\":\"123\",\"ip\":\"256.1.1.1\",\"c\":\"#abcg\",\"d\":\"2024-02-30\",\"df\":\"2024-1-01\",\"r\":\"ABC1\",\"al\":\"a b\",\"ul\":\"01ARZ3NDEKTSV4RRFFQ69G5FAV\",\"j\":\"{bad\"}", formats);
     showFull("formats-ok", "{\"u\":\"https://example.com/a?b=1#c\",\"id\":\"550e8400-e29b-41d4-a716-446655440000\",\"ip\":\"::1\",\"c\":\"#abc\",\"d\":\"2024-02-29\",\"df\":\"2024-01-01\",\"r\":\"ABc\",\"al\":\"a-b_c\",\"ul\":\"01ARZ3NDEKTSV4RRFFQ69G5FAV\",\"j\":\"[1,2]\"}", formats);
+    showFull("ips", "{\"a\":\"1:2:3:4:5:6::1.2.3.4\",\"b\":\"1:2:3:4:5:6:1.2.3.4\",\"c\":\"01.2.3.4\",\"d\":\"fe80::1\",\"e\":\"1:2:3:4:5:6:7::\"}", ips);
     showFull("dates", "{\"start\":\"2023-12-31\",\"end\":\"2023-01-01\",\"old\":\"2999-01-01\"}", dates);
     show("exclude-false", "{\"has_appointment\":false,\"appointment_date\":\"nope\",\"doctor\":5}", exclusion);
     show("exclude-true", "{\"has_appointment\":true,\"appointment_date\":\"nope\"}", exclusion);
@@ -271,6 +276,7 @@ const coreExpected: string[] = [
   'custom: {"message":"We need your first name! (and 3 more errors)","errors":{"first_name":["We need your first name!"],"userEmail":["The e-mail address field must be a valid email address."],"pw":["The pw field confirmation does not match.","Pw too short (8)"]}}',
   'formats: {"message":"The u field must be a valid URL. (and 8 more errors)","errors":{"u":["The u field must be a valid URL."],"id":["The id field must be a valid UUID."],"ip":["The ip field must be a valid IP address."],"c":["The c field must be a valid hexadecimal color."],"d":["The d field must be a valid date."],"df":["The df field must match the format Y-m-d."],"r":["The r field format is invalid."],"al":["The al field must only contain letters, numbers, dashes, and underscores."],"j":["The j field must be a valid JSON string."]}}',
   'formats-ok: pass {"u":"https://example.com/a?b=1#c","id":"550e8400-e29b-41d4-a716-446655440000","ip":"::1","c":"#abc","d":"2024-02-29","df":"2024-01-01","r":"ABc","al":"a-b_c","ul":"01ARZ3NDEKTSV4RRFFQ69G5FAV","j":"[1,2]"}',
+  'ips: {"message":"The a field must be a valid IPv6 address. (and 1 more error)","errors":{"a":["The a field must be a valid IPv6 address."],"c":["The c field must be a valid IPv4 address."]}}',
   'dates: {"message":"The start field must be a date after 2024-01-01. (and 2 more errors)","errors":{"start":["The start field must be a date after 2024-01-01."],"end":["The end field must be a date after or equal to start."],"old":["The old field must be a date before tomorrow."]}}',
   'exclude-false: pass {"has_appointment":false}',
   'exclude-true: {"appointment_date":["The appointment date field must be a valid date."],"doctor":["The doctor field is required."]}',

@@ -4,6 +4,22 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-858: The `ipv6` validation rule accepted nine-group addresses
+
+**Status**: Fixed
+
+bpl-laravel had two IPv6 parsers. The one behind the `ip` and `ipv6`
+validation rules (and the IP ranges inside `url`) counted a "::" as zero
+groups when the address ended in dotted IPv4. It therefore accepted
+`1:2:3:4:5:6::1.2.3.4`, which is six groups, at least one zero group and
+two IPv4 groups. PHP's FILTER_VALIDATE_IP counts "::" as one or more
+groups and rejects it. The request parser behind TrustProxies already
+counted correctly.
+
+Both now use the new standalone `bpl-ip` package. Its `Ip.parseV6` is the
+request parser, and the duplicate is gone. `tests/IpPackage.test.ts` and
+the WebLaravel validation tests cover the address.
+
 ### BUG-857: A type alias of a struct could not call its static frames
 
 **Status**: Fixed

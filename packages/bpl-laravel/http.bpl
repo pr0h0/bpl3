@@ -13,6 +13,7 @@ import [StringBuilder] from "std/string_builder.bpl";
 import [Entropy] from "std/entropy.bpl";
 import [Sha1] from "std/sha1.bpl";
 import free, malloc, memcpy, strcmp, strlen, strncmp from "std/c.bpl";
+import [Ip] from "bpl-ip";
 
 extern usleep(microseconds: uint) ret int;
 extern memcmp(left: *void, right: *void, length: ulong) ret int;
@@ -643,18 +644,7 @@ frame isHttps(url: string) ret bool {
 
 # An IPv4 or bracketed IPv6 host, which only matches a domain exactly.
 frame isIpHost(host: string) ret bool {
-    if (host[0] == '[') {
-        return true;
-    }
-    local dots: int = 0;
-    loop (local i: int = 0; host[i] != 0; i = i + 1) {
-        if (host[i] == '.') {
-            dots = dots + 1;
-        } else if ((host[i] < '0') || (host[i] > '9')) {
-            return false;
-        }
-    }
-    return dots == 3;
+    return (host[0] == '[') || Ip.isValid(host);
 }
 
 # `text` from `start` for `length` bytes, without surrounding whitespace.

@@ -22,7 +22,7 @@ import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp, malloc, free, atoi from "std/c.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
 import phpIsNull, phpIsArray, phpIsList, phpIsString, phpIsBool, phpIsNumber, phpCount, phpAppendKey, phpAppendString, phpIsNumericText, phpIsNumeric, phpNumber, phpNumberText, phpTruthy, phpLooseEqualsText, phpLooseEquals, phpIdentical, phpIsBlank, phpIsIntegerText, phpFilterInt, phpCompareNumericTexts from "./src/php_value.bpl";
-import lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
+import lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
 import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
 import defaultValidationMessage, appendStudly, appendSnake, appendUpper, appendUcfirst from "./src/validation_messages.bpl";
 import requestInput, parseQueryString, registerValue, mergeReplace, isMultipart from "./src/request_input.bpl";
@@ -32,6 +32,7 @@ import timezoneGroup, timezoneListed from "./src/timezones.bpl";
 import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf], [FileRule], [DimensionsRule] from "./src/rule_builders.bpl";
 import [StringUtils] from "std/string_utils.bpl";
 import [UTF8] from "std/utf8.bpl";
+import [Ip] from "bpl-ip";
 
 export [Validator];
 export [MessageBag];
@@ -4006,13 +4007,13 @@ struct Validator {
             }
             local raw: string = text.toString();
             if (strcmp(kind, "ip") == 0) {
-                return validIpv4(raw) || validIpv6(raw);
+                return Ip.isValid(raw);
             }
             if (strcmp(kind, "ipv4") == 0) {
-                return validIpv4(raw);
+                return Ip.isV4(raw);
             }
             if (strcmp(kind, "ipv6") == 0) {
-                return validIpv6(raw);
+                return Ip.isV6(raw);
             }
             if (strcmp(kind, "macaddress") == 0) {
                 return validMacAddress(raw);
