@@ -28,6 +28,19 @@ ASCII letters and digits joined by `-`, or `section`) to headings,
 default 16) limits how deeply block quotes and lists nest; deeper content is
 rendered as a paragraph. Both return an owned `String`.
 
+Two options turn the renderer into the trusted CommonMark setup Laravel's
+Markdown mail uses (league/commonmark's core extension plus tables):
+
+- `allow_html` passes raw HTML through. CommonMark HTML blocks of all
+  seven kinds (`<script>`/`<pre>`/`<style>`/`<textarea>`, comments,
+  processing instructions, declarations, CDATA, the block-level tags and
+  lone complete tags) are written as they are. Inline open and closing
+  tags, comments, processing instructions, declarations and CDATA also
+  pass through. Use it only for text you trust: the output is no longer
+  sanitized.
+- `strikethrough` (default true) renders `~~text~~` as `<del>`. Set it to
+  false to leave the tildes as text.
+
 ## Supported syntax
 
 The output follows CommonMark for the constructs below and is tested against
@@ -47,16 +60,16 @@ a reference CommonMark/GFM renderer.
   spaces or a trailing backslash), and entity references, which are passed
   through unchanged.
 
-Not supported: raw HTML (always escaped), reference-style links and link
+Not supported: raw HTML unless `allow_html` is set, reference-style links and link
 reference definitions, footnotes, task-list checkboxes, bare-URL autolinking
 and smart punctuation. Entity references are kept as written rather than
 decoded; browsers display them the same way.
 
 ## Safety and limits
 
-- Every `<`, `>`, `&` (except entity references) and `"` from the source is
-  escaped, so the output cannot contain tags or attributes the renderer did
-  not write.
+- Unless `allow_html` is set, every `<`, `>`, `&` (except entity
+  references) and `"` from the source is escaped, so the output cannot
+  contain tags or attributes the renderer did not write.
 - A URL with a scheme is kept only for `http`, `https` and `mailto`
   (case-insensitive); `javascript:`, `data:`, `vbscript:` and every other
   scheme become `#`. Destinations containing control characters (which

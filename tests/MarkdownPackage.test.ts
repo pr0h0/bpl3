@@ -90,6 +90,72 @@ test("bpl-markdown escapes raw HTML and neutralizes unsafe URLs", () => {
   );
 }, 90000);
 
+// Generated with commonmark.js 0.31.2 (raw HTML allowed): CommonMark HTML
+// blocks of every kind and inline raw HTML pass through with allow_html,
+// and strikethrough can be turned off (league/commonmark's core set).
+const RAW_HTML_CASES: [string, string][] = [
+  [
+    '<table class="action" align="center">\n<tr>\n<td>\nx\n</td>\n</tr>\n</table>\n\nAfter **bold**\n',
+    '<table class="action" align="center">\n<tr>\n<td>\nx\n</td>\n</tr>\n</table>\n<p>After <strong>bold</strong></p>\n',
+  ],
+  [
+    'Hello <a href="https://x.test" class="button">Go</a> and <span\ndata-x=\'1\'>wrapped</span> <!-- note --> done\n',
+    '<p>Hello <a href="https://x.test" class="button">Go</a> and <span\ndata-x=\'1\'>wrapped</span> <!-- note --> done</p>\n',
+  ],
+  [
+    "<div>\n*not emphasis*\n\n*emphasis*\n",
+    "<div>\n*not emphasis*\n<p><em>emphasis</em></p>\n",
+  ],
+  [
+    "<script>\nlet a = '*x*';\n\nstill script\n</script>\nafter\n",
+    "<script>\nlet a = '*x*';\n\nstill script\n</script>\n<p>after</p>\n",
+  ],
+  [
+    "<!-- comment\nspans -->\n# Heading\n",
+    "<!-- comment\nspans -->\n<h1>Heading</h1>\n",
+  ],
+  [
+    "<?php echo 1; ?>\n\n<!DOCTYPE html>\n\n<![CDATA[\nraw\n]]>\n",
+    "<?php echo 1; ?>\n<!DOCTYPE html>\n<![CDATA[\nraw\n]]>\n",
+  ],
+  [
+    "Paragraph\n<div>interrupts</div>\n\nParagraph\n<span>does not</span>\n",
+    "<p>Paragraph</p>\n<div>interrupts</div>\n<p>Paragraph\n<span>does not</span></p>\n",
+  ],
+  [
+    '<custom-tag attr="1">\n*md inside*\n\n</custom-tag>\n',
+    '<custom-tag attr="1">\n*md inside*\n</custom-tag>\n',
+  ],
+  [
+    "  <p>indented</p>\n\n    <p>code</p>\n",
+    "  <p>indented</p>\n<pre><code>&lt;p&gt;code&lt;/p&gt;\n</code></pre>\n",
+  ],
+  [
+    "a <b>bold</b> c <i x=y z='w' v=\"q\" flag>it</i> <br/> <br /> </b > <3 <a b=>x</a>\n",
+    "<p>a <b>bold</b> c <i x=y z='w' v=\"q\" flag>it</i> <br/> <br /> </b > &lt;3 &lt;a b=&gt;x</a></p>\n",
+  ],
+  [
+    "<x-y> <!-->  <!---> <!-- -- --> <?pi?> <!X decl> <![CDATA[ c ]]>\n",
+    "<p><x-y> <!-->  <!---> <!-- -- --> <?pi?> <!X decl> <![CDATA[ c ]]></p>\n",
+  ],
+  [
+    "- <div>in list</div>\n- item\n\n> <p>quoted</p>\n",
+    "<ul>\n<li>\n<div>in list</div>\n</li>\n<li>item</li>\n</ul>\n<blockquote>\n<p>quoted</p>\n</blockquote>\n",
+  ],
+  ["Thanks,<br>\nLaravel\n", "<p>Thanks,<br>\nLaravel</p>\n"],
+  ["~~strike~~ stays\n", "<p>~~strike~~ stays</p>\n"],
+];
+
+test("bpl-markdown passes raw HTML through with allow_html", () => {
+  const outputs = render(
+    RAW_HTML_CASES.map(([input]) => input),
+    "options.allow_html = true; options.strikethrough = false;",
+  );
+  RAW_HTML_CASES.forEach(([input, expected], index) => {
+    expect({ input, html: outputs[index] }).toEqual({ input, html: expected });
+  });
+}, 90000);
+
 test("bpl-markdown options add heading ids and nofollow links", () => {
   const [ids] = render(
     [
