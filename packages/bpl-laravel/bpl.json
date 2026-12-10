@@ -23,6 +23,7 @@
     "view.bpl",
     "encryption.bpl",
     "hashing.bpl",
+    "passwords.bpl",
     "cache.bpl",
     "events.bpl",
     "queue.bpl",

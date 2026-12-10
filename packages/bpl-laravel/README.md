@@ -73,7 +73,8 @@ environment file is not loaded. Otherwise `.env` is loaded as
 `define` overrides them key by key, as Laravel 11 merges its own
 configuration files under the application's. The defaults are `app.name`,
 `app.env`, `app.debug`, `app.url`, `app.key`, `app.cipher`,
-`app.previous_keys`, `cache.default`, `cache.prefix`,
+`app.previous_keys`, `auth.*` as `config/auth.php` sets it,
+`cache.default`, `cache.prefix`,
 `filesystems.default`, `hashing.*`, `mail.default`, `mail.from.*`,
 `mail.mailers.smtp.*` and `mail.mailers.log.path`, each from the variable
 the framework read before, plus `logging.*` as `config/logging.php` sets
@@ -441,6 +442,55 @@ if (Hash.check("secret", hashed.data) && Hash.needsRehash(hashed.data)) {
 - The `argon` and `argon2id` drivers need libargon2, which is not used, so
   they throw `Argon2 hashing not supported.` Other drivers throw
   `Driver [x] not supported.`
+
+## Password reset
+
+`PasswordBroker<TUser>` from `bpl-laravel/passwords` is Laravel's
+`PasswordBroker` with its `DatabaseTokenRepository`. Reset tokens live in
+the `password_reset_tokens` table (`email`, `token`, `created_at`).
+
+```bpl
+local broker: PasswordBroker<User> = PasswordBroker<User>.new(&db, findUser, userEmail, releaseUser);
+local sent: string = broker.sendResetLink(email, sendResetNotification);
+local done: string = broker.reset(email, token, password, savePassword);
+```
+
+- `new(db, retrieve, email, release)` borrows the database. `retrieve`
+  finds a user by email (`retrieveByCredentials`), `email` reads
+  `getEmailForPasswordReset()`, and `release` frees a retrieved user.
+- Settings come from `auth.passwords.users.table` (or
+  `AUTH_PASSWORD_RESET_TOKEN_TABLE`), `expire` (60 minutes), `throttle`
+  (60 seconds), `app.key` and `auth.timebox_duration` (200000
+  microseconds). `setExpire`, `setThrottle`, `setTimebox` and `useClock`
+  override them.
+- A token is `hash_hmac('sha256', Str::random(40), $key)`. The key is
+  `app.key`, base64-decoded when it starts with `base64:`. `createToken`
+  deletes the user's earlier tokens and stores `Hash.make(token)` with a
+  UTC `Y-m-d H:i:s` `created_at`. It returns the plain token.
+- `tokenExists` needs a stored token that has not expired and whose hash
+  checks. A token is valid through the expiry second itself, as Carbon's
+  `isPast()` decides. `recentlyCreatedToken` is true inside the throttle
+  window, never when throttle is 0. `deleteToken` and `deleteExpired`
+  follow the repository.
+- `sendResetLink(email, send)` returns `passwords.user` when no user
+  matches and `passwords.throttled` inside the throttle window.
+  Otherwise it creates a token, passes it to `send` (the user's
+  `sendPasswordResetNotification`), and returns `passwords.sent`. A
+  throwing `send` leaves the token stored, as in Laravel.
+- `reset(email, token, password, apply)` returns `passwords.user` or
+  `passwords.token` when validation fails. Otherwise `apply` receives the
+  user and the new password, the token is deleted, and the result is
+  `passwords.reset`. The status keys translate through
+  `lang/en/passwords.php`; see `lang:publish`.
+- Both calls take at least the timebox, as Laravel's `Timebox` does. A
+  successful reset returns early.
+- `register(&console)` adds `auth:clear-resets`, which deletes expired
+  tokens and prints `Expired password reset tokens cleared successfully.`
+- `ResetPassword.notification(url, expireMinutes)` builds the
+  `ResetPassword` notification's mail message: the subject `Reset your
+password`, the request line, a `Reset Password` action to `url`, the
+  expiry line and the closing line. The application builds `url`, as
+  `ResetPassword::createUrlUsing` or the `password.reset` route does.
 
 ## Application and routing
 

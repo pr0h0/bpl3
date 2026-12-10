@@ -285,7 +285,10 @@ describes shipped APIs.
       protected routes, intended redirects, and JSON guest responses.
       `bpl-laravel/hashing` has the Hash facade and BcryptHasher (PHP's
       `$2y$` bcrypt through libcrypt, info/needsRehash/verify/limit); the
-      argon drivers remain open.
+      argon drivers remain open. `bpl-laravel/passwords` has the password
+      reset broker (DatabaseTokenRepository tokens, throttle, expiry,
+      timebox, statuses, `auth:clear-resets`) and the ResetPassword
+      notification; reset controllers and routes are the application's.
       Typed gates support named abilities, default denials, explicit guest
       abilities, and before and after hooks. Bound model policies support
       route checks and custom denial statuses. Remember-me cookies

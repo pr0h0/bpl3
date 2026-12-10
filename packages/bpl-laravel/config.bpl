@@ -262,6 +262,18 @@ struct Config {
             }
         }
         config.set("app.previous_keys", previous);
+        # config/auth.php.
+        config.set("auth.defaults.guard", configEnvValue("AUTH_GUARD", JsonValue.newString("web")));
+        config.set("auth.defaults.passwords", configEnvValue("AUTH_PASSWORD_BROKER", JsonValue.newString("users")));
+        config.set("auth.guards.web.driver", JsonValue.newString("session"));
+        config.set("auth.guards.web.provider", JsonValue.newString("users"));
+        config.set("auth.providers.users.driver", JsonValue.newString("eloquent"));
+        config.set("auth.providers.users.model", configEnvValue("AUTH_MODEL", JsonValue.newString("App\\Models\\User")));
+        config.set("auth.passwords.users.provider", JsonValue.newString("users"));
+        config.set("auth.passwords.users.table", configEnvValue("AUTH_PASSWORD_RESET_TOKEN_TABLE", JsonValue.newString("password_reset_tokens")));
+        config.set("auth.passwords.users.expire", JsonValue.newInt(60));
+        config.set("auth.passwords.users.throttle", JsonValue.newInt(60));
+        config.set("auth.password_timeout", configEnvValue("AUTH_PASSWORD_TIMEOUT", JsonValue.newInt(10800)));
         config.set("cache.default", configEnvValue("CACHE_STORE", JsonValue.newString("database")));
         config.set("cache.prefix", configEnvValue("CACHE_PREFIX", nullptr));
         config.set("filesystems.default", configEnvValue("FILESYSTEM_DISK", JsonValue.newString("local")));
