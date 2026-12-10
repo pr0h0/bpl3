@@ -4,6 +4,22 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-851: A failed call reported the variables in its arguments as unused
+
+**Status**: Fixed
+
+When the callee of a call could not be resolved, such as
+`MISSING.call(value)` or `missingFunction(value)`, the checker reported
+the undefined symbol and then also reported `Unused variable 'value'`.
+Checking stopped at the callee, so it never visited the arguments or
+marked their variables as used. The checker now resolves every name in
+a failed call's callee and arguments before passing the error on.
+Variables the call does not mention are still reported.
+`CallRecoveryUnused.test.ts` covers undefined receivers, undefined
+functions, nested argument expressions and missing members. Found while
+writing the `Route::view` probe, where a global used before its
+declaration also produced `Unused variable 'routes'`.
+
 ### BUG-850: Lambda capture storage is never freed
 
 **Status**: Open

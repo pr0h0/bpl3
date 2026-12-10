@@ -1,4 +1,4 @@
-import [Request], [Response], [Routes], [RouteInfo] from "./index.bpl";
+import [Request], [Response], [Routes], [RouteInfo], [RouteGroup], [RouteDefinition] from "./index.bpl";
 import session, csrfToken, oldInput from "./session.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
 import [ViewRecorder] from "./src/view_recorder.bpl";
@@ -2251,6 +2251,8 @@ struct RenderContext {
     bags: Array<AttributeBag>,
     stacks: Array<StackEntry>,
     onces: Array<ulong>,
+    # Route::view: route parameters are view variables after the data.
+    routeVariables: bool,
 
     frame destroy(this: *RenderContext) {
         this.scope.destroy();
@@ -2323,6 +2325,9 @@ struct RenderContext {
             if (field >= 0) {
                 return loadValue(this.root + this.rootInfo.fields[field].offset, this.rootInfo.fields[field].type_info);
             }
+        }
+        if (this.routeVariables && (this.request != nullptr) && this.request.params.has(name)) {
+            return stringValue(this.request.params.get(name).unwrap());
         }
         if (!soft) {
             this.fail("Undefined view variable");
@@ -3879,6 +3884,23 @@ frame sameType(left: *TypeInfo, right: *TypeInfo) ret bool {
 # `<root>/notes/index.blade.html`. Data is a struct whose fields become the
 # template's variables; it is read through reflection and borrowed while
 # rendering.
+# The action of a Route::view route; owned by its Views.
+struct ViewRoute {
+    views: *Views,
+    view: String,
+    data: ulong,
+    info: *TypeInfo,
+    status: int,
+
+    frame handle(this: *ViewRoute, req: *Request, res: *Response) {
+        local html: String = this.views.renderWith(req, this.view.data, this.data, this.info, true);
+        local owner: *String = &html;
+        defer owner.destroy();
+        res.status(this.status);
+        res.html(html.data);
+    }
+}
+
 struct Views {
     root: String,
     templates: Array<*Template>,
@@ -3888,12 +3910,13 @@ struct Views {
     abilities: Array<ViewAbility>,
     translator: *Translator,
     recorder: *ViewRecorder,
+    viewRoutes: Array<*ViewRoute>,
 
     frame new(root: string) ret Views {
         if ((root == nullptr) || (root[0] == 0)) {
             throw "Missing views directory";
         }
-        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr };
+        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr, viewRoutes: Array<*ViewRoute>.new(0) };
     }
 
     # Records each view rendered for a request (respond, renderFor) with
@@ -3923,6 +3946,12 @@ struct Views {
             }
         }
         this.abilities.destroy();
+        loop (local i: int = 0; i < this.viewRoutes.len(); i = i + 1) {
+            local route: *ViewRoute = this.viewRoutes.get(i);
+            route.view.destroy();
+            free(cast<*void>(route));
+        }
+        this.viewRoutes.destroy();
     }
 
     # Lets @auth('name') and @guest('name') check a guard, such as a bound
@@ -4170,8 +4199,12 @@ struct Views {
     }
 
     frame renderAny(this: *Views, request: *Request, name: string, data: ulong, info: *TypeInfo) ret String {
+        return this.renderWith(request, name, data, info, false);
+    }
+
+    frame renderWith(this: *Views, request: *Request, name: string, data: ulong, info: *TypeInfo, routeVariables: bool) ret String {
         local template: *Template = this.load(name);
-        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2) };
+        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2), routeVariables: routeVariables };
         local contextOwner: *RenderContext = &context;
         defer contextOwner.destroy();
         local out: StringBuilder = StringBuilder.new(1024);
@@ -4201,6 +4234,52 @@ struct Views {
 
     frame renderFor<T>(this: *Views, req: *Request, name: string, data: *T) ret String {
         return this.renderAny(req, name, cast<ulong>(data), typeof<T>());
+    }
+
+    # Route::view($uri, $view): a GET (and HEAD) route that renders `view`.
+    # Route parameters are view variables. The route is named
+    # "view:<full path>".
+    frame route(this: *Views, group: *RouteGroup, path: string, view: string) ret RouteDefinition {
+        return this.addViewRoute(group, path, view, 0, nullptr, 200);
+    }
+
+    # Route::view($uri, $view, $data): `data` is borrowed for the life of
+    # the route. Its fields take precedence over route parameters, as
+    # array_merge($routeParameters, $data) does.
+    frame routeWith<T>(this: *Views, group: *RouteGroup, path: string, view: string, data: *T) ret RouteDefinition {
+        return this.addViewRoute(group, path, view, cast<ulong>(data), typeof<T>(), 200);
+    }
+
+    # Route::view($uri, $view, $data, $status).
+    frame routeWithStatus<T>(this: *Views, group: *RouteGroup, path: string, view: string, data: *T, status: int) ret RouteDefinition {
+        return this.addViewRoute(group, path, view, cast<ulong>(data), typeof<T>(), status);
+    }
+
+    frame addViewRoute(this: *Views, group: *RouteGroup, path: string, view: string, data: ulong, info: *TypeInfo, status: int) ret RouteDefinition {
+        if ((view == nullptr) || (view[0] == 0)) {
+            throw "Missing view name";
+        }
+        if ((status < 100) || (status > 599)) {
+            throw "Invalid view route status";
+        }
+        if ((path == nullptr) || (path[0] != '/')) {
+            throw "Route paths must begin with /";
+        }
+        local route: *ViewRoute = cast<*ViewRoute>(malloc(cast<ulong>(sizeof(ViewRoute))));
+        if (route == nullptr) {
+            throw "Cannot allocate view route";
+        }
+        route[0] = ViewRoute { views: this, view: String.new(view), data: data, info: info, status: status };
+        this.viewRoutes.push(route);
+        local name: StringBuilder = StringBuilder.new(64);
+        local nameOwner: *StringBuilder = &name;
+        defer nameOwner.destroy();
+        name.append("view:");
+        name.append(group.prefix);
+        if ((strcmp(path, "/") != 0) || (group.prefix[0] == 0)) {
+            name.append(path);
+        }
+        return group.get(path, name.toString(), route.handle);
     }
 
     # Renders the view and sends it as text/html with the current status.

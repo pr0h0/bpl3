@@ -212,7 +212,9 @@ describes shipped APIs.
       `@class`/`@style`, attribute conditionals, and `@include` data and
       conditions are implemented, as are `@for`, `@while`, `@auth`/`@guest`
       with registered guards, and `@can`/`@cannot`/`@canany` with typed
-      abilities. Class-based components and `@aware` remain open.
+      abilities. `Route::view` routes render a view with optional data and
+      status, passing route parameters as view variables. Class-based
+      components and `@aware` remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input

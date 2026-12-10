@@ -1750,6 +1750,29 @@ name, &data)` and `render<T>(name, &data)` return an owned `String`;
 `render` has no request, so `@csrf`, `@error`, `old()`, and `csrf_token()`
 fail there. `exists(name)` checks for a view file.
 
+`Route::view` registers a GET (and HEAD) route that only renders a view:
+
+```bpl
+views.route(&routes, "/welcome", "welcome");
+views.routeWith<TeamPage>(&routes, "/teams/{team}", "teams.show", &page);
+views.routeWithStatus<TeamPage>(&routes, "/gone", "errors.gone", &page, 410);
+```
+
+**Data and variables.**
+
+- The data struct is borrowed for the life of the route.
+- Route parameters are also view variables. A data field with the same
+  name takes precedence, as `array_merge($routeParameters, $data)` does.
+
+**Route definition.**
+
+- Each call returns the `RouteDefinition`, so constraints such as
+  `whereNumber` apply.
+- The route is named `view:<full path>`, because every route here needs
+  a name.
+- Laravel's `$headers` argument is not supported. Use middleware to add
+  headers.
+
 Templates use Blade syntax:
 
 ```blade

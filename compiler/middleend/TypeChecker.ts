@@ -19,6 +19,7 @@ import {
   type SourceLocation,
 } from "../common/CompilerError";
 import { TokenType } from "../frontend/TokenType";
+import { walkAST } from "../common/ASTTraversal";
 import { type Symbol, SymbolTable } from "./SymbolTable";
 import {
   ADDRESS_OF_CONSTANT_CODE,
@@ -888,7 +889,12 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         type = this.checkAssignment(expr);
         break;
       case "Call":
-        type = CallChecker.checkCall.call(this, expr);
+        try {
+          type = CallChecker.checkCall.call(this, expr);
+        } catch (error) {
+          if (error instanceof CompilerError) this.markCallNamesUsed(expr);
+          throw error;
+        }
         break;
       case "Member":
         type = CallChecker.checkMember.call(this, expr);
@@ -1869,6 +1875,21 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     if (parentIndex >= 0) {
       decl.inheritanceList[parentIndex] = resolved;
     }
+  }
+
+  /**
+   * A call whose callee fails is abandoned before its arguments are
+   * checked. Resolving the names it mentions keeps the variables they
+   * name from also being reported as unused.
+   */
+  private markCallNamesUsed(expr: AST.CallExpr): void {
+    const visit = (node: AST.ASTNode): void => {
+      if (node.kind === "Identifier") {
+        this.currentScope.resolve((node as AST.IdentifierExpr).name);
+      }
+    };
+    walkAST(expr.callee, visit, { trackPath: false });
+    for (const arg of expr.args) walkAST(arg, visit, { trackPath: false });
   }
 
   private checkStructBody(decl: AST.StructDecl): void {
