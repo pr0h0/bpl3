@@ -41,10 +41,27 @@ import [ModelEvents] from "bpl-laravel/sqlite";
 import [Notifiable], [Notification], [Notifier] from "bpl-laravel/notifications";
 import [Mailer], [MailMessage] from "bpl-laravel/mail";
 import [Translator], [Replacements] from "bpl-laravel/translation";
+import [OrderShipped] from "./app/events/order_shipped.bpl";
+import * as shipmentListener from "./app/listeners/send_shipment_notification.bpl";
+import * as queuedListener from "./app/listeners/queue_shipment.bpl";
+import defineCommands from "./app/console/commands.bpl";
+import [Console] from "bpl-laravel";
+import [CategoryPolicy] from "./app/policies/category_policy.bpl";
+import [UserPolicy] from "./app/policies/user_policy.bpl";
+import [User] from "./app/models/user.bpl";
+import [Gate] from "bpl-laravel/authorization";
+import * as uppercase from "./app/rules/uppercase.bpl";
+import [AsSlug] from "./app/casts/as_slug.bpl";
+import [SqlValue] from "bpl-laravel/sqlite";
+import * as alert from "./app/view/components/alert.bpl";
+import [Events] from "bpl-laravel/events";
 import [String] from "std/string.bpl";
 import printf from "std/c.bpl";
 
 frame accept(_input: *StorePostRequest, _req: *Request, _res: *Response) {
+}
+
+struct Empty {
 }
 
 frame main() ret int {
@@ -114,6 +131,46 @@ frame main() ret int {
     form.acceptForm(decodeStorePostRequest);
     local _decode: Func<Category>(*Statement) = decodeCategory;
     local _release: Func<void>(*Category) = releaseCategory;
+    local dispatcher: Events = Events.new();
+    shipmentListener.register(&dispatcher);
+    local shipped: OrderShipped = OrderShipped {};
+    dispatcher.dispatch<OrderShipped>(&shipped);
+    queuedListener.handle(&shipped);
+    printf("listeners=%d\n", cast<int>(dispatcher.hasListeners<OrderShipped>()));
+    dispatcher.destroy();
+    local console: Console = Console.new("probe");
+    defineCommands(&console);
+    local commandArgs: string[3] = ["probe", "app:send-emails", "notes:prune"];
+    printf("commands=%d %d\n", console.run(2, &commandArgs[0]), console.run(2, &commandArgs[1]));
+    console.destroy();
+    local gate: Gate<User, Category> = Gate<User, Category>.new();
+    local categoryPolicy: CategoryPolicy = CategoryPolicy {};
+    categoryPolicy.register(&gate);
+    local member: User = User { id: 1 };
+    local category: Category = Category { id: 1 };
+    printf("policy=%d\n", cast<int>(gate.allows("update", &member, &category)));
+    gate.destroy();
+    local userGate: Gate<User, User> = Gate<User, User>.new();
+    local userPolicy: UserPolicy = UserPolicy {};
+    userPolicy.register(&userGate);
+    userGate.destroy();
+    local failure: string = uppercase.validate("name", nullptr);
+    printf("rule=%d\n", cast<int>(failure == nullptr));
+    local slug: AsSlug = AsSlug {};
+    local slugText: String = String.new("hello-world");
+    match (slug.set(&slugText)) {
+        SqlValue.Text(text) => printf("cast=%s\n", text),
+        _ => printf("cast=?\n"),
+    }
+    slugText.destroy();
+    local componentViews: Views = Views.new("resources/views");
+    alert.register(&componentViews);
+    componentViews.addTemplate("probe.components", "<x-alert/>|<x-badge/>");
+    local empty: Empty = Empty {};
+    local rendered: String = componentViews.render<Empty>("probe.components", &empty);
+    printf("components=%s\n", rendered.data);
+    rendered.destroy();
+    componentViews.destroy();
     db.close();
     return 0;
 }
@@ -193,6 +250,41 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "Factory [database/factories/category_factory.bpl] created successfully.\n",
       );
       expect(run("make:factory", "Category").status).toBe(2);
+      expect(ok("make:event", "OrderShipped")).toBe(
+        "Event [app/events/order_shipped.bpl] created successfully.\n",
+      );
+      expect(
+        ok("make:listener", "SendShipmentNotification", "--event=OrderShipped"),
+      ).toBe(
+        "Listener [app/listeners/send_shipment_notification.bpl] created successfully.\n",
+      );
+      ok("make:listener", "QueueShipment", "--event=OrderShipped", "--queued");
+      expect(run("make:listener", "Missing").status).toBe(2);
+      expect(run("make:listener", "Bad", "--event=x").status).toBe(2);
+      expect(ok("make:command", "SendEmails")).toBe(
+        "Console command [app/console/commands/send_emails.bpl] created successfully.\n",
+      );
+      ok("make:command", "PruneNotes", "--command=notes:prune");
+      expect(run("make:command", "Bad", "--command=a b").status).toBe(2);
+      ok("make:model", "User");
+      expect(ok("make:policy", "CategoryPolicy")).toBe(
+        "Policy [app/policies/category_policy.bpl] created successfully.\n",
+      );
+      ok("make:policy", "UserPolicy", "--model=User");
+      expect(run("make:policy", "Policy").status).toBe(2);
+      expect(ok("make:rule", "Uppercase")).toBe(
+        "Rule [app/rules/uppercase.bpl] created successfully.\n",
+      );
+      expect(ok("make:cast", "AsSlug")).toBe(
+        "Cast [app/casts/as_slug.bpl] created successfully.\n",
+      );
+      expect(ok("make:component", "Alert")).toBe(
+        "Component [app/view/components/alert.bpl] created successfully.\nView [resources/views/components/alert.blade.html] created successfully.\n",
+      );
+      expect(ok("make:component", "Badge", "--view")).toBe(
+        "View [resources/views/components/badge.blade.html] created successfully.\n",
+      );
+      expect(run("make:component", "Alert").status).toBe(1);
       expect(ok("make:observer", "CategoryObserver")).toBe(
         "Observer [app/observers/category_observer.bpl] created successfully.\n",
       );
@@ -310,6 +402,16 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "database", "factories", "category_factory.bpl"),
         join(app, "app", "mail", "order_shipped.bpl"),
         join(app, "app", "mail", "welcome_mail.bpl"),
+        join(app, "app", "events", "order_shipped.bpl"),
+        join(app, "app", "listeners", "send_shipment_notification.bpl"),
+        join(app, "app", "listeners", "queue_shipment.bpl"),
+        join(app, "app", "console", "commands", "send_emails.bpl"),
+        join(app, "app", "console", "commands.bpl"),
+        join(app, "app", "policies", "category_policy.bpl"),
+        join(app, "app", "policies", "user_policy.bpl"),
+        join(app, "app", "rules", "uppercase.bpl"),
+        join(app, "app", "casts", "as_slug.bpl"),
+        join(app, "app", "view", "components", "alert.bpl"),
         join(app, "app", "notifications", "invoice_paid.bpl"),
         join(app, "app", "observers", "category_observer.bpl"),
       ];
@@ -351,7 +453,8 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
           "markdown=Welcome Mail|:\n\n# Introduction\n\nThe body of your message.\n\nButton Text: \n\nThanks,\n\n" +
           `© ${new Date().getUTCFullYear()} . All rights reserved.\n\n` +
           "lang=The email field is required.|The email field must not be greater than 5 characters.|These credentials do not match our records.\n" +
-          "notification=Invoice Paid\nobserver=1\n",
+          "notification=Invoice Paid\nobserver=1\nlisteners=1\ncommands=0 0\npolicy=0\nrule=1\ncast=hello-world\n" +
+          "components=<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n|<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n\n",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

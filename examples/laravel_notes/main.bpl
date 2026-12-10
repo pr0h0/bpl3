@@ -6,6 +6,7 @@ import [QueueCommands] from "bpl-laravel/queue";
 import [Schedule], [ScheduleCommands] from "bpl-laravel/schedule";
 import [StorageCommands] from "bpl-laravel/storage";
 import defineJobs from "./app/jobs.bpl";
+import defineCommands from "./app/console/commands.bpl";
 import defineConfig from "./config/app.bpl";
 import registerCommands, defineSchedule, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
@@ -51,5 +52,7 @@ frame main(argc: int, argv: *string) ret int {
     defer storageOwner.destroy();
     storage.register(&console);
     registerCommands(&console);
+    # Commands from make:command, as Laravel loads app/Console/Commands.
+    defineCommands(&console);
     return console.run(argc, argv);
 }

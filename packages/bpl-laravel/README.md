@@ -3316,26 +3316,33 @@ The Notes starter declares its commands in `routes/console.bpl`. Run
 `Console` through `generators.register(&console)`. The paths follow the Notes
 starter layout under `basePath`:
 
-| Command                                              | Writes                                                                 |
-| ---------------------------------------------------- | ---------------------------------------------------------------------- |
-| `make:migration add_votes_to_users_table`            | `database/migrations/<YYYY_MM_DD_HHMMSS>_add_votes_to_users_table.bpl` |
-| `make:model Post [-m]`                               | `app/models/post.bpl`, plus a `create_posts_table` migration with `-m` |
-| `make:controller PostController [--resource\|--api]` | `app/http/controllers/post_controller.bpl`                             |
-| `make:request StorePostRequest`                      | `app/http/requests/store_post_request.bpl`                             |
-| `make:middleware EnsureTokenIsValid`                 | `app/http/middleware/ensure_token_is_valid.bpl`                        |
-| `make:view posts.index`                              | `resources/views/posts/index.blade.html`                               |
-| `make:cache-table`                                   | a `create_cache_table` migration for the database cache store          |
-| `make:job SendWelcomeEmail`                          | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry    |
-| `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
-| `make:factory PostFactory [--model=Post]`            | `database/factories/post_factory.bpl`                                  |
-| `make:observer PostObserver [--model=Post]`          | `app/observers/post_observer.bpl`                                      |
-| `make:mail OrderShipped [--markdown=mail.shipped]`   | `app/mail/order_shipped.bpl`, plus the Markdown view                   |
-| `make:notification InvoicePaid`                      | `app/notifications/invoice_paid.bpl`                                   |
-| `make:notifications-table`                           | a `create_notifications_table` migration for the database channel      |
-| `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
-| `make:queue-failed-table`                            | a `create_failed_jobs_table` migration                                 |
-| `make:queue-batches-table`                           | a `create_job_batches_table` migration                                 |
-| `lang:publish [--existing] [--force]`                | `lang/en/{auth,pagination,passwords,validation}.php`                   |
+| Command                                                                  | Writes                                                                            |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `make:migration add_votes_to_users_table`                                | `database/migrations/<YYYY_MM_DD_HHMMSS>_add_votes_to_users_table.bpl`            |
+| `make:model Post [-m]`                                                   | `app/models/post.bpl`, plus a `create_posts_table` migration with `-m`            |
+| `make:controller PostController [--resource\|--api]`                     | `app/http/controllers/post_controller.bpl`                                        |
+| `make:request StorePostRequest`                                          | `app/http/requests/store_post_request.bpl`                                        |
+| `make:middleware EnsureTokenIsValid`                                     | `app/http/middleware/ensure_token_is_valid.bpl`                                   |
+| `make:view posts.index`                                                  | `resources/views/posts/index.blade.html`                                          |
+| `make:cache-table`                                                       | a `create_cache_table` migration for the database cache store                     |
+| `make:job SendWelcomeEmail`                                              | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry               |
+| `make:seeder UserSeeder`                                                 | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`                   |
+| `make:factory PostFactory [--model=Post]`                                | `database/factories/post_factory.bpl`                                             |
+| `make:observer PostObserver [--model=Post]`                              | `app/observers/post_observer.bpl`                                                 |
+| `make:mail OrderShipped [--markdown=mail.shipped]`                       | `app/mail/order_shipped.bpl`, plus the Markdown view                              |
+| `make:notification InvoicePaid`                                          | `app/notifications/invoice_paid.bpl`                                              |
+| `make:notifications-table`                                               | a `create_notifications_table` migration for the database channel                 |
+| `make:queue-table`                                                       | a `create_jobs_table` migration for the database queue                            |
+| `make:queue-failed-table`                                                | a `create_failed_jobs_table` migration                                            |
+| `make:queue-batches-table`                                               | a `create_job_batches_table` migration                                            |
+| `make:event OrderShipped`                                                | `app/events/order_shipped.bpl`                                                    |
+| `make:listener SendShipmentNotification --event=OrderShipped [--queued]` | `app/listeners/send_shipment_notification.bpl`                                    |
+| `make:command SendEmails [--command=app:send-emails]`                    | `app/console/commands/send_emails.bpl`, plus `app/console/commands.bpl`           |
+| `make:policy PostPolicy [--model=Post]`                                  | `app/policies/post_policy.bpl`                                                    |
+| `make:rule Uppercase`                                                    | `app/rules/uppercase.bpl`                                                         |
+| `make:cast AsSlug`                                                       | `app/casts/as_slug.bpl`                                                           |
+| `make:component Alert [--view]`                                          | `app/view/components/alert.bpl` and `resources/views/components/alert.blade.html` |
+| `lang:publish [--existing] [--force]`                                    | `lang/en/{auth,pagination,passwords,validation}.php`                              |
 
 Class names are StudlyCase and file names are their snake_case form.
 Migration names are snake_case. As in Laravel, `create_<table>_table` gets a
@@ -3366,6 +3373,33 @@ sets its subject from the class name ("Order Shipped"). With
 `$url`, and a `build(message, markdown)` frame that renders it with
 `MailMarkdown`. `make:notification`
 writes a `create()` frame with the stub's mail channel, lines, and action.
+
+The remaining generators follow Laravel's stubs:
+
+- `make:event` writes an empty event struct for `events.dispatch<T>`.
+- `make:listener` requires `--event`. It writes a `handle(*Event)` frame
+  and a `register(events)` frame that attaches it with `listenAs` under
+  its `App\Listeners\<Name>` class name. With `--queued`,
+  `register(events, queue)` attaches it with `listenQueued` as a
+  `ShouldQueue` listener.
+- `make:command` writes `handle(argc, argv)` and `register(console)` with
+  the signature `app:<kebab-name>`, or the `--command` value, and the
+  description `Command description`. It rewrites
+  `app/console/commands.bpl`, whose `defineCommands(console)` the starter
+  calls, as Laravel loads `app/Console/Commands`.
+- `make:policy` writes a policy struct whose `viewAny`, `view`, `create`,
+  `update`, `delete`, `restore`, and `forceDelete` abilities deny until
+  implemented, and a `register(gate)` method for a `Gate<User, Model>`.
+  The model is `--model` or the name without `Policy`; `User` comes from
+  `app/models/user.bpl`.
+- `make:rule` writes a `validate(attribute, value)` closure rule for
+  `validator.ruleUsing`.
+- `make:cast` writes a `CastsAttributes<String>` struct with `get` and
+  `set`.
+- `make:component` writes a class-based component struct with a
+  `register(views)` frame for `<x-alert>` and its view. `--view` writes
+  only the view, an anonymous component. The view holds the stub's
+  `<div>` with a fixed quotation in place of Laravel's random one.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in

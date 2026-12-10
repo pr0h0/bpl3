@@ -9,6 +9,20 @@ import printf, strcmp, strlen, strncmp from "std/c.bpl";
 
 export [MakeCommands];
 
+# Generator stubs. stub() replaces %N with the class name, %S with its
+# snake_case form, %K with its kebab-case form, %C with the command
+# signature, %O with the related class, %o with that class in snake_case,
+# %c with it in camelCase, and %I with extra imports.
+global STUB_EVENT: string = "export [%N];\n\n# The %N event. Add the data its listeners need, then dispatch it with\n# events.dispatch<%N>(&event).\nstruct %N {\n}\n";
+global STUB_LISTENER: string = "import [Events] from \"bpl-laravel/events\";\nimport [%O] from \"../events/%o.bpl\";\n\nexport handle;\nexport register;\n\n# Handle the event.\nframe handle(_event: *%O) {\n}\n\n# Attaches the listener under its Laravel class name.\nframe register(events: *Events) {\n    events.listenAs<%O>(\"App\\\\Listeners\\\\%N\", handle);\n}\n";
+global STUB_QUEUED_LISTENER: string = "import [Events] from \"bpl-laravel/events\";\nimport [JobOptions], [Queue] from \"bpl-laravel/queue\";\nimport [%O] from \"../events/%o.bpl\";\n\nexport handle;\nexport register;\n\n# Handle the event on a queue worker.\nframe handle(_event: *%O) {\n}\n\n# The listener implements ShouldQueue: dispatching the event pushes a job\n# that a queue worker runs. Workers must register it the same way.\nframe register(events: *Events, queue: *Queue) {\n    local options: JobOptions = JobOptions.defaults();\n    events.listenQueued<%O>(queue, \"App\\\\Listeners\\\\%N\", handle, &options);\n}\n";
+global STUB_COMMAND: string = "import [Console] from \"bpl-laravel\";\n\nexport handle;\nexport register;\n\n# Execute the console command. argv holds the arguments after the command\n# name, and the return value is the exit code.\nframe handle(_argc: int, _argv: *string) ret int {\n    return 0;\n}\n\nframe register(console: *Console) {\n    console.register(\"%C\", \"Command description\", handle);\n}\n";
+global STUB_POLICY: string = "import [Authorization], [Gate] from \"bpl-laravel/authorization\";\n%I\nexport [%N];\n\n# The %O policy. Its abilities deny until you implement them. Register\n# them with policy.register(&gate) on a Gate<User, %O>, and keep the\n# policy alive while the gate is used.\nstruct %N {\n    # Determine whether the user can view any models.\n    frame viewAny(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    # Determine whether the user can view the model.\n    frame view(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    # Determine whether the user can create models.\n    frame create(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    # Determine whether the user can update the model.\n    frame update(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    # Determine whether the user can delete the model.\n    frame delete(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    # Determine whether the user can restore the model.\n    frame restore(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    # Determine whether the user can permanently delete the model.\n    frame forceDelete(this: *%N, _user: *User, _%c: *%O) ret Authorization {\n        return Authorization.deny(nullptr);\n    }\n\n    frame register(this: *%N, gate: *Gate<User, %O>) {\n        gate.define(\"viewAny\", this.viewAny);\n        gate.define(\"view\", this.view);\n        gate.define(\"create\", this.create);\n        gate.define(\"update\", this.update);\n        gate.define(\"delete\", this.delete);\n        gate.define(\"restore\", this.restore);\n        gate.define(\"forceDelete\", this.forceDelete);\n    }\n}\n";
+global STUB_RULE: string = "import [JsonValue] from \"bpl-json\";\n\nexport validate;\n\n# Run the validation rule: return nullptr to pass, or the failure message,\n# which may use :attribute. Attach it with validator.ruleUsing(attribute,\n# validate).\nframe validate(_attribute: string, _value: *JsonValue) ret string {\n    return nullptr;\n}\n";
+global STUB_CAST: string = "import [CastsAttributes] from \"bpl-laravel/casts\";\nimport [SqlValue] from \"bpl-laravel/sqlite\";\nimport [Statement] from \"bpl-sqlite\";\nimport [String] from \"std/string.bpl\";\n\nexport [%N];\n\n# A custom cast (CastsAttributes): get() turns the stored column into the\n# attribute's value and set() turns the value back into the stored one.\n# Text that set() returns must outlive the write that borrows it.\nstruct %N: CastsAttributes<String> {\n    # Cast the given value.\n    frame get(this: *%N, row: *Statement, column: int) ret String {\n        return String.new(row.text(column));\n    }\n\n    # Prepare the given value for storage.\n    frame set(this: *%N, value: *String) ret SqlValue {\n        return SqlValue.Text(value.data);\n    }\n}\n";
+global STUB_COMPONENT: string = "import [Views] from \"bpl-laravel/view\";\n\nexport [%N];\nexport register;\n\n# The <x-%K> component's public properties, which its attributes fill.\nstruct %N {\n}\n\n# Registers <x-%K>, rendered by resources/views/components/%K.\nframe register(views: *Views) {\n    views.component<%N>(\"%K\", \"components.%K\", %N {});\n}\n";
+global STUB_COMPONENT_VIEW: string = "<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n";
+
 frame isUpper(ch: char) ret bool {
     return (ch >= 'A') && (ch <= 'Z');
 }
@@ -165,6 +179,108 @@ frame migrationTable(name: string, out: *StringBuilder, creating: *bool) ret boo
     return true;
 }
 
+frame appendKebab(out: *StringBuilder, studly: string) {
+    local snake: StringBuilder = StringBuilder.new(32);
+    appendSnake(&snake, studly);
+    local text: string = snake.toString();
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        if (text[i] == '_') {
+            out.appendChar('-');
+        } else {
+            out.appendChar(text[i]);
+        }
+    }
+    snake.destroy();
+}
+
+# Expands a generator stub; see STUB_EVENT.
+frame stub(out: *StringBuilder, template: string, name: string, other: string, signature: string, imports: string) {
+    local i: int = 0;
+    loop (template[i] != 0) {
+        local ch: char = template[i];
+        local next: char = template[i + 1];
+        if (ch != '%') {
+            out.appendChar(ch);
+            i = i + 1;
+            continue;
+        }
+        if (next == 'N') {
+            out.append(name);
+        } else if (next == 'S') {
+            appendSnake(out, name);
+        } else if (next == 'K') {
+            appendKebab(out, name);
+        } else if (next == 'C') {
+            out.append(signature);
+        } else if (next == 'O') {
+            out.append(other);
+        } else if (next == 'o') {
+            appendSnake(out, other);
+        } else if (next == 'c') {
+            appendCamel(out, other);
+        } else if (next == 'I') {
+            out.append(imports);
+        } else {
+            out.appendChar(ch);
+            i = i + 1;
+            continue;
+        }
+        i = i + 2;
+    }
+}
+
+# The value of `--option=value` in argv[first..argc), or nullptr.
+frame optionValue(argc: int, argv: *string, first: int, option: string) ret string {
+    local length: long = strlen(option);
+    loop (local i: int = first; i < argc; i = i + 1) {
+        if ((strncmp(argv[i], option, length) == 0) && (argv[i][length] == '=')) {
+            return &argv[i][length + 1];
+        }
+    }
+    return nullptr;
+}
+
+frame hasFlag(argc: int, argv: *string, first: int, flag: string) ret bool {
+    loop (local i: int = first; i < argc; i = i + 1) {
+        if (strcmp(argv[i], flag) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# Every argument after the name is one of the allowed options (each
+# "--name" or "--name=" prefix in the space-separated `allowed`).
+frame onlyOptions(argc: int, argv: *string, allowed: string) ret bool {
+    loop (local i: int = 1; i < argc; i = i + 1) {
+        local argument: string = argv[i];
+        local known: bool = false;
+        local start: int = 0;
+        loop ((allowed[start] != 0) && !known) {
+            local end: int = start;
+            loop ((allowed[end] != 0) && (allowed[end] != ' ')) {
+                end = end + 1;
+            }
+            local length: long = cast<long>(end - start);
+            if (strncmp(argument, &allowed[start], length) == 0) {
+                if (allowed[end - 1] == '=') {
+                    known = argument[length] != 0;
+                } else {
+                    known = argument[length] == 0;
+                }
+            }
+            start = end;
+            if (allowed[start] == ' ') {
+                start = start + 1;
+            }
+        }
+        if (!known) {
+            return false;
+        }
+    }
+    return true;
+}
+
 frame line(out: *StringBuilder, text: string) {
     out.append(text);
     out.appendChar('\n');
@@ -201,7 +317,186 @@ struct MakeCommands {
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
         console.register("make:queue-batches-table", "Create a migration for the batches database table", this.makeQueueBatchesTable);
+        console.register("make:event", "Create a new event struct <Name>", this.makeEvent);
+        console.register("make:listener", "Create a new event listener <Name> --event=Event [--queued]", this.makeListener);
+        console.register("make:command", "Create a new Artisan command <Name> [--command=signature]", this.makeCommand);
+        console.register("make:policy", "Create a new policy <Name>Policy [--model=Name]", this.makePolicy);
+        console.register("make:rule", "Create a new validation rule <Name>", this.makeRule);
+        console.register("make:cast", "Create a new custom Eloquent cast <Name>", this.makeCast);
+        console.register("make:component", "Create a new view component <Name> [--view]", this.makeComponent);
         console.register("lang:publish", "Publish all language files that are available for customization [--existing] [--force]", this.langPublish);
+    }
+
+    # Writes `template` for `name` as <directory>/<snake>.bpl.
+    frame generate(this: *MakeCommands, directory: string, kind: string, template: string, name: string, other: string, signature: string, imports: string) ret bool {
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, name);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        stub(&out, template, name, other, signature, imports);
+        return this.create(directory, &file, &out, kind);
+    }
+
+    # Laravel's make:event: an event struct in app/events/.
+    frame makeEvent(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:event <StudlyName>");
+        }
+        if (!this.generate("app/events", "Event", STUB_EVENT, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:listener: handle and register frames in app/listeners/
+    # for the --event struct; --queued registers a ShouldQueue listener.
+    frame makeListener(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local event: string = optionValue(argc, argv, 1, "--event");
+        if ((argc < 2) || !validStudly(argv[0]) || (event == nullptr) || !validStudly(event) || !onlyOptions(argc, argv, "--event= --queued")) {
+            return this.usage("make:listener <StudlyName> --event=<Event> [--queued]");
+        }
+        local template: string = STUB_LISTENER;
+        if (hasFlag(argc, argv, 1, "--queued")) {
+            template = STUB_QUEUED_LISTENER;
+        }
+        if (!this.generate("app/listeners", "Listener", template, argv[0], event, "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:command: a command in app/console/commands/ named
+    # app:<kebab-name> (or --command), then the app/console/commands.bpl
+    # registry whose defineCommands(console) registers them all.
+    frame makeCommand(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--command=")) {
+            return this.usage("make:command <StudlyName> [--command=signature]");
+        }
+        local signature: StringBuilder = StringBuilder.new(32);
+        local signatureOwner: *StringBuilder = &signature;
+        defer signatureOwner.destroy();
+        local given: string = optionValue(argc, argv, 1, "--command");
+        if (given != nullptr) {
+            loop (local i: int = 0; given[i] != 0; i = i + 1) {
+                local ch: char = given[i];
+                if (!isLower(ch) && !isUpper(ch) && !isDigitChar(ch) && (ch != ':') && (ch != '-') && (ch != '_')) {
+                    return this.usage("make:command <StudlyName> [--command=signature]");
+                }
+            }
+            signature.append(given);
+        } else {
+            signature.append("app:");
+            appendKebab(&signature, argv[0]);
+        }
+        if (!this.generate("app/console/commands", "Console command", STUB_COMMAND, argv[0], "", signature.toString(), "")) {
+            return 1;
+        }
+        if (!this.writeIndex("app/console/commands", "app/console/commands.bpl", "# Generated by `make:command` from app/console/commands/. Each command exports `register`.", "import [Console] from \"bpl-laravel\";", "command", "defineCommands", "console: *Console")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:policy: a policy struct with the model abilities for
+    # --model (or the name without "Policy") and the User model.
+    frame makePolicy(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local model: StringBuilder = StringBuilder.new(32);
+        local modelOwner: *StringBuilder = &model;
+        defer modelOwner.destroy();
+        if (argc >= 1) {
+            local given: string = optionValue(argc, argv, 1, "--model");
+            if (given != nullptr) {
+                model.append(given);
+            } else if (endsWith(argv[0], "Policy") && (strlen(argv[0]) > 6)) {
+                loop (local i: int = 0; i < (cast<int>(strlen(argv[0])) - 6); i = i + 1) {
+                    model.appendChar(argv[0][i]);
+                }
+            }
+        }
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--model=") || (model.len() == 0) || !validStudly(model.toString())) {
+            return this.usage("make:policy <StudlyName>Policy [--model=Name]");
+        }
+        local imports: StringBuilder = StringBuilder.new(128);
+        local importsOwner: *StringBuilder = &imports;
+        defer importsOwner.destroy();
+        local isUser: bool = strcmp(model.toString(), "User") == 0;
+        if (!isUser) {
+            imports.append("import [");
+            imports.append(model.toString());
+            imports.append("] from \"../models/");
+            appendSnake(&imports, model.toString());
+            imports.append(".bpl\";\n");
+        }
+        imports.append("import [User] from \"../models/user.bpl\";\n");
+        local template: StringBuilder = StringBuilder.new(2048);
+        local templateOwner: *StringBuilder = &template;
+        defer templateOwner.destroy();
+        # A User policy names its resource parameter `model`, as Laravel's
+        # stub does.
+        local text: string = STUB_POLICY;
+        loop (local i: int = 0; text[i] != 0; i = i + 1) {
+            if (isUser && (text[i] == '%') && (text[i + 1] == 'c')) {
+                template.append("model");
+                i = i + 1;
+            } else {
+                template.appendChar(text[i]);
+            }
+        }
+        if (!this.generate("app/policies", "Policy", template.toString(), argv[0], model.toString(), "", imports.toString())) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:rule: a closure rule for validator.ruleUsing.
+    frame makeRule(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:rule <StudlyName>");
+        }
+        if (!this.generate("app/rules", "Rule", STUB_RULE, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:cast: a CastsAttributes<String> struct in app/casts/.
+    frame makeCast(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:cast <StudlyName>");
+        }
+        if (!this.generate("app/casts", "Cast", STUB_CAST, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:component: a class-based component struct in
+    # app/view/components/ and its view; --view writes only the view, an
+    # anonymous component.
+    frame makeComponent(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--view")) {
+            return this.usage("make:component <StudlyName> [--view]");
+        }
+        if (!hasFlag(argc, argv, 1, "--view") && !this.generate("app/view/components", "Component", STUB_COMPONENT, argv[0], "", "", "")) {
+            return 1;
+        }
+        local view: StringBuilder = StringBuilder.new(32);
+        local viewOwner: *StringBuilder = &view;
+        defer viewOwner.destroy();
+        appendKebab(&view, argv[0]);
+        view.append(".blade.html");
+        local contents: StringBuilder = StringBuilder.new(128);
+        local contentsOwner: *StringBuilder = &contents;
+        defer contentsOwner.destroy();
+        contents.append(STUB_COMPONENT_VIEW);
+        if (!this.create("resources/views/components", &view, &contents, "View")) {
+            return 1;
+        }
+        return 0;
     }
 
     # Laravel's lang:publish: copies the framework's auth, pagination,
