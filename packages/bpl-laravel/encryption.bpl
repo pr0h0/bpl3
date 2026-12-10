@@ -6,9 +6,9 @@
 # run time like bpl-tls loads libssl, so programs need no extra link flags.
 
 import [Array] from "std/array.bpl";
+import configText, configTextOr from "./src/config_store.bpl";
 import [Base64] from "std/base64.bpl";
 import [Entropy] from "std/entropy.bpl";
-import [Env] from "std/env.bpl";
 import [Hmac], [HmacSha1] from "std/hmac.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -448,8 +448,8 @@ struct Encrypter {
     # The application encrypter: APP_KEY, APP_CIPHER (default AES-256-CBC)
     # and the comma-separated APP_PREVIOUS_KEYS, as config/app.php reads them.
     frame fromEnvironment() ret Encrypter {
-        local encrypter: Encrypter = Encrypter.fromKey(Env.get("APP_KEY"), Env.getOr("APP_CIPHER", "AES-256-CBC"));
-        local previous: string = Env.get("APP_PREVIOUS_KEYS");
+        local encrypter: Encrypter = Encrypter.fromKey(configText("app.key", "APP_KEY"), configTextOr("app.cipher", "APP_CIPHER", "AES-256-CBC"));
+        local previous: string = configText("app.previous_keys", "APP_PREVIOUS_KEYS");
         if ((previous != nullptr) && (previous[0] != 0)) {
             try {
                 encrypter.previousKeys(previous);

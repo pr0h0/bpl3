@@ -22,8 +22,12 @@ bun index.ts build examples/laravel_notes/main.bpl --clang-flag=-l:libsqlite3.so
 ```
 
 Each command first loads `.env` from the working directory (or
-`.env.<APP_ENV>` when that file exists). Variables already set in the
-environment take precedence. The scaffolder creates `.env` from
+`.env.<APP_ENV>` when that file exists), then runs `config/app.bpl`'s
+`defineConfig`. Variables already set in the environment take precedence.
+`./notes config:cache` writes the resulting configuration to
+`bootstrap/cache/config.json`; later commands read it and skip `.env`
+until `./notes config:clear` removes it. `./notes config:show app` lists
+the values. The scaffolder creates `.env` from
 `.env.example` with a new `APP_KEY`; run `./notes key:generate` to replace
 it (add `--force` in production). `APP_HOST` defaults to `127.0.0.1`, `APP_PORT` to `8080`, and
 `DB_DATABASE` to `notes.sqlite` in the working directory. Use the same
@@ -78,7 +82,8 @@ The create route returns a 201 response and a `Location` header generated
 from the `notes.show` route. A title is required and must fit in 120 bytes.
 
 - `bootstrap/app.bpl` registers application providers.
-- `config/app.bpl` reads environment settings.
+- `config/app.bpl` defines the configuration from the environment and the
+  typed `Settings` the server reads from it.
 - `routes/web.bpl` and `routes/api.bpl` declare the HTTP route groups.
 - `resources/views/` holds the Blade templates. The home page lists the ten
   newest notes through the `<x-note-link>` component in

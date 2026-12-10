@@ -264,7 +264,11 @@ test.skipIf(skip)(
   async () => {
     const out = mkdtempSync(join(tmpdir(), "bpl-laravel-mail-"));
     try {
-      const exe = buildNative(source, out, ["--clang-flag=-fsanitize=address"]);
+      const exe = buildNative(source, out, [
+        // bpl-laravel/mail reaches the database queue (BUG-853).
+        "--clang-flag=-l:libsqlite3.so.0",
+        "--clang-flag=-fsanitize=address",
+      ]);
 
       const plain = await startSmtp({ auth: "PLAIN LOGIN" });
       try {

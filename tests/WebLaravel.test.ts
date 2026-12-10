@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -811,7 +811,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         DB_DATABASE: database,
       };
       const run = (command: string, env: NodeJS.ProcessEnv = baseEnv) => {
-        const result = spawnSync(exe, [command], {
+        const result = spawnSync(exe, command.split(" "), {
           cwd: app,
           env,
           encoding: "utf8",
@@ -853,6 +853,19 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       );
       expect(existsSync(join(app, "storage", "app", "public"))).toBe(true);
       expect(existsSync(join(app, "public", "storage"))).toBe(true);
+      // config:cache freezes the configuration; config:clear removes it.
+      const cached = join(app, "bootstrap", "cache", "config.json");
+      expect(run("config:cache")).toBe(
+        "\n   INFO  Configuration cached successfully.\n\n",
+      );
+      expect(JSON.parse(readFileSync(cached, "utf8")).app.port).toBe("8080");
+      expect(
+        run("config:show app.port", { ...baseEnv, COLUMNS: "40" }),
+      ).toContain("\n  app.port ...................... 8080\n\n");
+      expect(run("config:clear")).toBe(
+        "\n   INFO  Configuration cache cleared successfully.\n\n",
+      );
+      expect(existsSync(cached)).toBe(false);
 
       const probe = createServer();
       await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));

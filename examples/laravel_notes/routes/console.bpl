@@ -1,7 +1,7 @@
 import [Application], [Console], [RouteCommands] from "bpl-laravel";
 import [Services] from "../app/providers/app_provider.bpl";
 import configure from "../bootstrap/app.bpl";
-import [Config] from "../config/app.bpl";
+import [Settings] from "../config/app.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Views] from "bpl-laravel/view";
 import [Schedule] from "bpl-laravel/schedule";
@@ -11,7 +11,7 @@ export registerCommands;
 export defineSchedule;
 export openDatabase;
 
-frame runHttp(config: *Config, database: *SQLite) {
+frame runHttp(config: *Settings, database: *SQLite) {
     # Fail at startup if the migrate command has yet to install the schema.
     local check: Statement = database.prepare("SELECT id, title FROM notes LIMIT 0");
     check.close();
@@ -43,13 +43,13 @@ frame routesCommand(argc: int, argv: *string) ret int {
 }
 
 frame openDatabase() ret SQLite {
-    local config: Config = Config.load();
+    local config: Settings = Settings.load();
     return SQLite.open(config.database);
 }
 
 frame serve() ret int {
     try {
-        local config: Config = Config.load();
+        local config: Settings = Settings.load();
         local db: SQLite = SQLite.open(config.database);
         local owner: *SQLite = &db;
         defer owner.close();

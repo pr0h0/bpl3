@@ -36,12 +36,90 @@ comments, and single- or double-quoted values. As with Laravel's phpdotenv,
 unquoted and double-quoted values expand `${NAME}` from the process
 environment or an earlier line, as in `APP_URL=http://${APP_HOST}`.
 
-`Environment.name()` returns `APP_ENV`, defaulting to `production`.
+`Environment.name()` returns `app.env` from the bound configuration (see
+below), or `APP_ENV` when none is bound, defaulting to `production`.
 `matches(name)`, `isLocal()`, and `isProduction()` compare it, and
-`debug()` reads `APP_DEBUG` as a boolean. Read individual settings with
-`Env.getOr` in typed configuration structs, as the Notes starter does in
-`config/app.bpl`. The scaffolder copies the starter's `.env.example` to
-`.env` and fills in a new `APP_KEY`, as `laravel new` runs `key:generate`.
+`debug()` reads `app.debug` (or `APP_DEBUG`) as a boolean. The scaffolder
+copies the starter's `.env.example` to `.env` and fills in a new `APP_KEY`,
+as `laravel new` runs `key:generate`.
+
+## Configuration
+
+`bpl-laravel/config` provides Laravel's configuration repository and the
+`config:cache`, `config:clear` and `config:show` commands. An application
+describes its configuration files as one definition function, which reads
+the environment the way `config/*.php` files call `env()`:
+
+```bpl
+import [Config], [ConfigCommands] from "bpl-laravel/config";
+
+frame defineConfig(config: *Config) {
+    config.setEnv("app.name", "APP_NAME", "Laravel");
+    config.setEnvInt("app.port", "APP_PORT", 8080);
+    config.setString("database.default", "sqlite");
+}
+
+local config: Config = Config.load(".", defineConfig);
+local configOwner: *Config = &config;
+defer configOwner.destroy();
+local commands: ConfigCommands = ConfigCommands.new(".", &config, defineConfig);
+commands.register(&console);
+```
+
+`Config.load(base, define)` runs Laravel's two bootstrappers. When the
+configuration cache exists, the repository is read from it and the
+environment file is not loaded. Otherwise `.env` is loaded as
+`Environment.load` does, and the framework's defaults are applied before
+`define` overrides them key by key, as Laravel 11 merges its own
+configuration files under the application's. The defaults are `app.name`,
+`app.env`, `app.debug`, `app.url`, `app.key`, `app.cipher`,
+`app.previous_keys`, `cache.default`, `cache.prefix`,
+`filesystems.default`, `mail.default`, `mail.from.*`,
+`mail.mailers.smtp.*` and `mail.mailers.log.path`, each from the variable
+the framework read before. The loaded repository is bound as the one
+`config()` reads, so the encrypter, URL generator, cache, mailer,
+notifier, storage, `Environment` and `key:generate` read their settings
+from it. With no repository bound they read the process environment, as
+before. `Config.current()` returns a borrowed view of the bound repository
+(destroying the view does nothing) and throws when none is bound.
+`loadedFromCache` says which path the boot took.
+
+The repository follows `Illuminate\Config\Repository` over JSON values:
+objects are associative arrays and arrays are lists.
+
+- `get(key)` uses `Arr::get` rules: an exact top-level key first, then
+  the dotted path through objects and list indexes. It returns nullptr
+  for a missing key; a null value exists. `has(key)` and `all()` follow
+  it.
+- `set(key, value)` uses `Arr::set` rules: missing or scalar intermediate
+  segments become arrays, and a list given a key that is not its next
+  index becomes an associative array. `setString`, `setInt`, `setFloat`,
+  `setBool` and `setNull` wrap it.
+- `setEnv`, `setEnvInt` and `setEnvBool` store `env(variable, default)`:
+  the variable's text, with `true`, `false`, `null` and `empty` (bare or
+  in parentheses) read as those values, or the default when the variable
+  is unset. As in PHP, a set variable stays a string.
+- `push` and `prepend` follow `Repository::push` (`$array[] = $value`, so
+  associative arrays get the next integer key) and `array_unshift`
+  (integer keys renumber; string keys stay). A scalar throws PHP's error
+  message.
+- `string`, `integer`, `float`, `boolean` and `array` are the typed
+  getters. The fallback applies only to a missing key, and a value of
+  another type throws `Configuration value for key [k] must be a string,
+integer given.` with PHP's `gettype` names. An integer is not a float.
+
+`config:cache` deletes the old cache, loads the environment file, builds
+a fresh repository and writes it as JSON with PHP's array rules, so floats
+keep their fraction and sequential arrays stay lists. It then reads the
+file back and deletes it if that fails. The cache is
+`bootstrap/cache/config.json`, or `APP_CONFIG_CACHE` (relative paths are
+under the project directory). Like Laravel, the command fails when the
+cache directory does not exist. `config:clear` deletes the cache.
+`config:show <file-or-key>` prints Laravel's two-column view: the name,
+then every leaf in dot notation with `⇁` between segments, dot leaders to
+`COLUMNS` (at most 150), booleans and null as words, floats with PHP's 14
+digits, and empty arrays as `[]`. An unknown key prints `Configuration
+file or key <name> does not exist.` and exits 1.
 
 ## Encryption
 

@@ -183,7 +183,11 @@ test.skipIf(skip)(
     const down = await listen(false);
     const up = await listen(true);
     try {
-      const exe = buildNative(source, dir, ["--clang-flag=-fsanitize=address"]);
+      const exe = buildNative(source, dir, [
+        // bpl-laravel/mail reaches the database queue (BUG-853).
+        "--clang-flag=-l:libsqlite3.so.0",
+        "--clang-flag=-fsanitize=address",
+      ]);
       const env = { ...process.env, ASAN_OPTIONS: "detect_leaks=1" };
       const run = Bun.spawn([exe, String(down.port), String(up.port)], {
         stdout: "pipe",

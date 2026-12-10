@@ -169,7 +169,16 @@ describes shipped APIs.
       exposes `APP_ENV` and `APP_DEBUG`. `key:generate` writes `APP_KEY`,
       and the encrypter reads and writes Laravel's AES-CBC/GCM payloads
       with previous-key rotation. `EncryptCookies` encrypts and decrypts
-      cookies in Laravel's format. Configuration caching remains open.
+      cookies in Laravel's format. `bpl-laravel/config` has the configuration
+      repository (Arr get/has/set, push/prepend, typed getters with
+      Laravel's messages, `env()` value rules), framework defaults under the
+      application's definition, `config:cache`/`config:clear`/`config:show`,
+      and a cached boot that skips `.env`. The bound repository feeds the
+      encrypter, URL generator, cache, mailer, notifier, storage,
+      `Environment` and `key:generate`. Still open: per-file configuration
+      modules (one definition function stands in for config/*.php),
+      `config:publish`, and repository use by the remaining components
+      that take settings as arguments (database paths, session options).
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,

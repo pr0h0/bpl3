@@ -1,23 +1,30 @@
-import [Console], [Environment], [KeyCommands], [MakeCommands] from "bpl-laravel";
+import [Console], [KeyCommands], [MakeCommands] from "bpl-laravel";
+import [Config], [ConfigCommands] from "bpl-laravel/config";
 import [MigrationCommands] from "bpl-laravel/database";
 import [CacheCommands] from "bpl-laravel/cache";
 import [QueueCommands] from "bpl-laravel/queue";
 import [Schedule], [ScheduleCommands] from "bpl-laravel/schedule";
 import [StorageCommands] from "bpl-laravel/storage";
 import defineJobs from "./app/jobs.bpl";
+import defineConfig from "./config/app.bpl";
 import registerCommands, defineSchedule, openDatabase from "./routes/console.bpl";
 import defineMigrations from "./database/migrations.bpl";
 import defineSeeders from "./database/seeders.bpl";
 import printf from "std/c.bpl";
 
 frame main(argc: int, argv: *string) ret int {
-    # Load .env (or .env.<APP_ENV>) before any configuration is read.
+    # Load the cached configuration, or .env (or .env.<APP_ENV>) and then
+    # the configuration files, as Laravel's bootstrappers do.
+    local config: Config = Config.new();
     try {
-        Environment.load(".");
+        config.destroy();
+        config = Config.load(".", defineConfig);
     } catch (message: string) {
         printf("%s\n", message);
         return 1;
     }
+    local configOwner: *Config = &config;
+    defer configOwner.destroy();
     local console: Console = Console.new("notes");
     local owner: *Console = &console;
     defer owner.destroy();
@@ -27,6 +34,8 @@ frame main(argc: int, argv: *string) ret int {
     generators.register(&console);
     local keys: KeyCommands = KeyCommands.new(".");
     keys.register(&console);
+    local configuration: ConfigCommands = ConfigCommands.new(".", &config, defineConfig);
+    configuration.register(&console);
     local cache: CacheCommands = CacheCommands.new(openDatabase);
     cache.register(&console);
     local queue: QueueCommands = QueueCommands.new(openDatabase, defineJobs);

@@ -5,12 +5,12 @@
 # database channel stores in Laravel's `notifications` table.
 
 import [SQLite], [Statement] from "bpl-sqlite";
+import configTextOr from "./src/config_store.bpl";
 import [Mailer], [MailMessage] from "./mail.bpl";
 import [Queue], [JobOptions] from "./queue.bpl";
 import [Array] from "std/array.bpl";
 import [DateTime] from "std/date.bpl";
 import [Entropy] from "std/entropy.bpl";
-import [Env] from "std/env.bpl";
 import [JSON] from "std/json.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -558,7 +558,7 @@ struct Notifier {
     # `mailer` and `db` are borrowed and may be null when the channel that
     # needs them is not used. The app name signs the default salutation.
     frame new(mailer: *Mailer, db: *SQLite) ret Notifier {
-        return Notifier { mailer: mailer, db: db, appName: String.new(Env.getOr("APP_NAME", "Laravel")), faking: false, records: Array<SentNotification>.new(0), clock: notificationClock };
+        return Notifier { mailer: mailer, db: db, appName: String.new(configTextOr("app.name", "APP_NAME", "Laravel")), faking: false, records: Array<SentNotification>.new(0), clock: notificationClock };
     }
 
     frame destroy(this: *Notifier) {

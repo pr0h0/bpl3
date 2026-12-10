@@ -10,12 +10,12 @@
 # reads them.
 
 import [SQLite], [Statement] from "bpl-sqlite";
+import configText, configTextOr from "./src/config_store.bpl";
 import [Console] from "./src/console.bpl";
 import [Array] from "std/array.bpl";
 import [Entropy] from "std/entropy.bpl";
 import [FS], [FileInfo] from "std/fs.bpl";
 import [Sha1] from "std/sha1.bpl";
-import [Env] from "std/env.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -202,12 +202,12 @@ struct Cache {
     # config('cache.prefix'): CACHE_PREFIX, else the snake slug of APP_NAME
     # (default "laravel") followed by "_cache_".
     frame defaultPrefix() ret String {
-        local configured: string = Env.get("CACHE_PREFIX");
+        local configured: string = configText("cache.prefix", "CACHE_PREFIX");
         if (configured != nullptr) {
             return String.new(configured);
         }
         local out: StringBuilder = StringBuilder.new(32);
-        appendSlug(&out, Env.getOr("APP_NAME", "laravel"));
+        appendSlug(&out, configTextOr("app.name", "APP_NAME", "laravel"));
         out.append("_cache_");
         local prefix: String = String.new(out.toString());
         out.destroy();
@@ -249,7 +249,7 @@ struct Cache {
     # file store at storage/framework/cache/data under `base`, "array" the
     # array store; the database store uses `db` and the default prefix.
     frame fromEnvironment(db: *SQLite, base: string) ret Cache {
-        local store: string = Env.getOr("CACHE_STORE", "database");
+        local store: string = configTextOr("cache.default", "CACHE_STORE", "database");
         if (strncmp(store, "file", 5) == 0) {
             local path: StringBuilder = StringBuilder.new(64);
             if ((base != nullptr) && (base[0] != 0)) {
@@ -1344,7 +1344,7 @@ struct CacheCommands {
             return 2;
         }
         # Only the database store needs a connection.
-        local opened: bool = strncmp(Env.getOr("CACHE_STORE", "database"), "database", 9) == 0;
+        local opened: bool = strncmp(configTextOr("cache.default", "CACHE_STORE", "database"), "database", 9) == 0;
         local db: SQLite;
         if (opened) {
             db = this.connect();
@@ -1375,7 +1375,7 @@ struct CacheCommands {
             return 2;
         }
         # Only the database store needs a connection.
-        local opened: bool = strncmp(Env.getOr("CACHE_STORE", "database"), "database", 9) == 0;
+        local opened: bool = strncmp(configTextOr("cache.default", "CACHE_STORE", "database"), "database", 9) == 0;
         local db: SQLite;
         if (opened) {
             db = this.connect();

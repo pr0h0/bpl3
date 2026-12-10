@@ -4,12 +4,12 @@
 # disk root or using control characters throws.
 
 import [Console] from "./src/console.bpl";
+import configText, configTextOr from "./src/config_store.bpl";
 import [App], [Request], [Response] from "bpl-express";
 import [RouteGroup] from "./src/routes.bpl";
 import [UrlGenerator] from "./url.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
-import [Env] from "std/env.bpl";
 import [FS], [FileInfo] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -776,7 +776,7 @@ struct Disk {
     frame serveFile(this: *Disk, req: *Request, res: *Response) {
         local publicDisk: bool = strcmp(this.visibility.toString(), "public") == 0;
         if (!publicDisk && ((this.urls == nullptr) || !this.urls.hasValidRelativeSignature(req))) {
-            local production: bool = strcmp(Env.getOr("APP_ENV", "production"), "production") == 0;
+            local production: bool = strcmp(configTextOr("app.env", "APP_ENV", "production"), "production") == 0;
             if (production) {
                 res.status(404).html("Not Found");
             } else {
@@ -986,7 +986,7 @@ struct Storage {
         local url: StringBuilder = StringBuilder.new(64);
         local urlOwner: *StringBuilder = &url;
         defer urlOwner.destroy();
-        url.append(Env.getOr("APP_URL", "http://localhost"));
+        url.append(configTextOr("app.url", "APP_URL", "http://localhost"));
         local text: string = url.toString();
         local end: int = url.len();
         loop ((end > 0) && (text[end - 1] == '/')) {
@@ -999,7 +999,7 @@ struct Storage {
         trimmed.append("/storage");
         storage.addDisk("public", root.toString(), trimmed.toString()).withVisibility("public");
         trimmed.destroy();
-        local name: string = Env.get("FILESYSTEM_DISK");
+        local name: string = configText("filesystems.default", "FILESYSTEM_DISK");
         if ((name != nullptr) && (name[0] != 0)) {
             storage.fallback.destroy();
             storage.fallback = String.new(name);

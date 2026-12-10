@@ -4,6 +4,35 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-853: Whether a program links without a library depends on unrelated code
+
+**Status**: Open
+
+Native builds compile with `-ffunction-sections -fdata-sections` and link
+with `--gc-sections`, so a function the program never reaches is dropped,
+along with its references to external symbols. A program that imports
+`bpl-laravel/mail` but never queues mail therefore used to link without
+SQLite, even though the mailer's queue methods call `bpl-sqlite`.
+
+Adding the configuration store to `bpl-laravel` made the two mail tests
+fail to link with `undefined reference to sqlite3_open_v2` and similar.
+Their source did not change. `ld.lld --why-live` shows SQLite kept by
+this chain: `main` -> `Mailer.roundRobin` -> `Array<*Mailer>`'s vtable ->
+`indexOf` -> `_arrayElementsEqual` -> `TypeInfo_Mailer_ptr` ->
+`TypeInfo_Mailer` -> its method table -> `Mailer.handleQueued` -> the
+`Queue` vtable -> `SQLite.open`. Vtables and the reflection method tables
+reference every method of a type, so one live array of a struct type can
+keep the whole type's methods and their dependencies.
+
+Built from the previous commit, the IR along that chain is textually the
+same, yet lld reports `Array<*Mailer>`'s vtable live and its `indexOf`
+dead there. Why the liveness changed is not yet understood.
+
+Workaround: programs that import `bpl-laravel/mail` link SQLite
+(`-l:libsqlite3.so.0`), as the mail tests now do. A fix would stop
+equality helpers from referencing full `TypeInfo` records, or emit method
+tables only for types the program reflects on.
+
 ### BUG-852: Failed imports and failed locals produced cascading errors
 
 **Status**: Fixed

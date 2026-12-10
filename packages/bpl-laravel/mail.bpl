@@ -1,4 +1,5 @@
 import [TlsContext], [TlsConnection] from "bpl-tls";
+import configText, configTextOr from "./src/config_store.bpl";
 import [Environment] from "./src/environment.bpl";
 import [Queue], [JobOptions] from "./queue.bpl";
 import [JSON] from "std/json.bpl";
@@ -6,7 +7,6 @@ import [Array] from "std/array.bpl";
 import [Base64] from "std/base64.bpl";
 import [DateTime] from "std/date.bpl";
 import [Entropy] from "std/entropy.bpl";
-import [Env] from "std/env.bpl";
 import [FS] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -1286,30 +1286,30 @@ struct Mailer {
     # MAIL_LOG_PATH (storage/logs/laravel.log), MAIL_FROM_ADDRESS
     # (hello@example.com) and MAIL_FROM_NAME (APP_NAME, else "Example").
     frame fromEnvironment() ret Mailer {
-        local kind: string = Env.getOr("MAIL_MAILER", "log");
+        local kind: string = configTextOr("mail.default", "MAIL_MAILER", "log");
         local mailer: Mailer = Mailer.empty();
         if (strcmp(kind, "smtp") == 0) {
             mailer = Mailer.smtpFromEnvironment();
         } else if (strcmp(kind, "log") == 0) {
-            mailer = Mailer.log(Env.getOr("MAIL_LOG_PATH", "storage/logs/laravel.log"));
+            mailer = Mailer.log(configTextOr("mail.mailers.log.path", "MAIL_LOG_PATH", "storage/logs/laravel.log"));
         } else if (strcmp(kind, "array") == 0) {
             mailer = Mailer.array();
         } else if (strcmp(kind, "failover") == 0) {
             # config/mail.php's failover mailer: smtp, then log.
             local mailers: Array<Mailer> = Array<Mailer>.new(2);
             mailers.push(Mailer.smtpFromEnvironment());
-            mailers.push(Mailer.log(Env.getOr("MAIL_LOG_PATH", "storage/logs/laravel.log")));
+            mailers.push(Mailer.log(configTextOr("mail.mailers.log.path", "MAIL_LOG_PATH", "storage/logs/laravel.log")));
             mailer = Mailer.failover(&mailers);
             mailers.destroy();
         } else {
             throw "Unsupported mailer: use smtp, log, array or failover";
         }
-        local name: string = Env.get("MAIL_FROM_NAME");
+        local name: string = configText("mail.from.name", "MAIL_FROM_NAME");
         if ((name == nullptr) || (name[0] == 0)) {
-            name = Env.getOr("APP_NAME", "Example");
+            name = configTextOr("app.name", "APP_NAME", "Example");
         }
         try {
-            mailer.alwaysFrom(Env.getOr("MAIL_FROM_ADDRESS", "hello@example.com"), name);
+            mailer.alwaysFrom(configTextOr("mail.from.address", "MAIL_FROM_ADDRESS", "hello@example.com"), name);
         } catch (message: string) {
             mailer.destroy();
             throw message;
@@ -1321,18 +1321,18 @@ struct Mailer {
     # MAIL_PASSWORD, MAIL_SCHEME and MAIL_EHLO_DOMAIN.
     frame smtpFromEnvironment() ret Mailer {
         local port: int = 0;
-        local text: string = Env.getOr("MAIL_PORT", "2525");
+        local text: string = configTextOr("mail.mailers.smtp.port", "MAIL_PORT", "2525");
         loop (local i: int = 0; text[i] != 0; i = i + 1) {
             if ((text[i] < '0') || (text[i] > '9') || (port > 65535)) {
                 throw "Invalid MAIL_PORT";
             }
             port = (port * 10) + cast<int>(text[i] - '0');
         }
-        local domain: string = Env.get("MAIL_EHLO_DOMAIN");
+        local domain: string = configText("mail.mailers.smtp.local_domain", "MAIL_EHLO_DOMAIN");
         if ((domain != nullptr) && (domain[0] != 0)) {
             checkHeaderText(domain, "Invalid MAIL_EHLO_DOMAIN");
         }
-        local mailer: Mailer = Mailer.smtp(Env.getOr("MAIL_HOST", "127.0.0.1"), port, Env.get("MAIL_USERNAME"), Env.getOr("MAIL_PASSWORD", ""), Env.getOr("MAIL_SCHEME", "smtp"));
+        local mailer: Mailer = Mailer.smtp(configTextOr("mail.mailers.smtp.host", "MAIL_HOST", "127.0.0.1"), port, configText("mail.mailers.smtp.username", "MAIL_USERNAME"), configTextOr("mail.mailers.smtp.password", "MAIL_PASSWORD", ""), configTextOr("mail.mailers.smtp.scheme", "MAIL_SCHEME", "smtp"));
         if ((domain != nullptr) && (domain[0] != 0)) {
             mailer.localDomain.destroy();
             mailer.localDomain = String.new(domain);

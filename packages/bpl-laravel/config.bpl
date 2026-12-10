@@ -1,0 +1,874 @@
+# Laravel's configuration repository (Illuminate\Config\Repository) and the
+# config:cache, config:clear and config:show commands. Values are PHP-like
+# JSON trees: objects are associative arrays and arrays are lists. Keys use
+# dot notation as Arr::get, Arr::has and Arr::set do.
+
+import [Console] from "./src/console.bpl";
+import [Environment] from "./src/environment.bpl";
+import phpAppendFloat, phpIsIntegerText from "./src/php_value.bpl";
+import phpJsonWrite from "./src/php_json.bpl";
+import configBind, configUnbind, configBound, configEnvValue, configLookupRoot from "./src/config_store.bpl";
+import [Json], [JsonError], [JsonKind], [JsonValue] from "bpl-json";
+import [Env] from "std/env.bpl";
+import [FS] from "std/fs.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import atoi, free, malloc, printf, strcmp, strlen from "std/c.bpl";
+
+export [Config];
+export [ConfigCommands];
+
+# The text of the last error the repository threw. It stays valid until the
+# next one, so it survives the repository that raised it.
+global CONFIG_FAILURE: string = nullptr;
+
+frame configRaise(text: string) {
+    local copy: string = configCopy(text, strlen(text));
+    free(CONFIG_FAILURE);
+    CONFIG_FAILURE = copy;
+    throw CONFIG_FAILURE;
+}
+
+frame configCopy(text: string, length: long) ret string {
+    local copy: string = cast<string>(malloc(length + 1));
+    if (copy == nullptr) {
+        throw "Configuration allocation failed";
+    }
+    loop (local i: long = 0; i < length; i = i + 1) {
+        copy[i] = text[i];
+    }
+    copy[length] = 0;
+    return copy;
+}
+
+# A PHP integer array key: "0", "7", "-3" but not "07", "+1" or "1.0".
+# Returns -1 for anything that is not a non-negative list index.
+frame configIndex(segment: string) ret int {
+    if ((segment[0] == 0) || ((segment[0] == '0') && (segment[1] != 0))) {
+        return -1;
+    }
+    local index: int = 0;
+    loop (local i: int = 0; segment[i] != 0; i = i + 1) {
+        if ((segment[i] < '0') || (segment[i] > '9') || (index > 100000000)) {
+            return -1;
+        }
+        index = (index * 10) + cast<int>(segment[i] - '0');
+    }
+    return index;
+}
+
+# The member `segment` of an array (by key or list index), or nullptr when
+# it does not exist. A null member exists, as with array_key_exists.
+frame configChild(container: *JsonValue, segment: string) ret *JsonValue {
+    if (container == nullptr) {
+        return nullptr;
+    }
+    if (container.kind == JsonKind.Object) {
+        return container.get(segment);
+    }
+    if (container.kind == JsonKind.Array) {
+        local index: int = configIndex(segment);
+        if ((index < 0) || (index >= container.len())) {
+            return nullptr;
+        }
+        return container.at(index);
+    }
+    return nullptr;
+}
+
+# Turns a list into the equivalent associative array in place: its items
+# keep their order under the keys "0", "1", ...
+frame configMakeAssociative(list: *JsonValue) {
+    local buffer: StringBuilder = StringBuilder.new(12);
+    local owner: *StringBuilder = &buffer;
+    defer owner.destroy();
+    loop (local i: int = 0; i < list.items.len(); i = i + 1) {
+        buffer.clear();
+        buffer.appendInt(i);
+        list.keys.push(configCopy(buffer.toString(), buffer.length));
+    }
+    list.kind = JsonKind.Object;
+}
+
+# $array[$segment] = $value on an array, taking ownership of `value`.
+frame configAssign(container: *JsonValue, segment: string, value: *JsonValue) {
+    if (container.kind == JsonKind.Array) {
+        local index: int = configIndex(segment);
+        if ((index >= 0) && (index < container.len())) {
+            local old: *JsonValue = container.items.get(index);
+            old.destroy();
+            container.items.set(index, value);
+            return;
+        }
+        if (index == container.len()) {
+            container.push(value);
+            return;
+        }
+        configMakeAssociative(container);
+    }
+    container.set(segment, value);
+}
+
+# PHP's gettype() names, used by the typed getters' messages.
+frame configTypeName(value: *JsonValue) ret string {
+    if ((value == nullptr) || (value.kind == JsonKind.Null)) {
+        return "NULL";
+    }
+    if (value.kind == JsonKind.Bool) {
+        return "boolean";
+    }
+    if (value.kind == JsonKind.Number) {
+        if (value.exact) {
+            return "integer";
+        }
+        return "double";
+    }
+    if (value.kind == JsonKind.String) {
+        return "string";
+    }
+    return "array";
+}
+
+# get_debug_type() names, used by PHP's own type errors.
+frame configDebugType(value: *JsonValue) ret string {
+    if ((value == nullptr) || (value.kind == JsonKind.Null)) {
+        return "null";
+    }
+    if (value.kind == JsonKind.Bool) {
+        return "bool";
+    }
+    if (value.kind == JsonKind.Number) {
+        if (value.exact) {
+            return "int";
+        }
+        return "float";
+    }
+    if (value.kind == JsonKind.String) {
+        return "string";
+    }
+    return "array";
+}
+
+# InvalidArgumentException('Configuration value for key [k] must be a T,
+# gettype given.').
+frame configTypeError(out: *StringBuilder, key: string, expected: string, value: *JsonValue) {
+    out.append("Configuration value for key [");
+    out.append(key);
+    out.append("] must be ");
+    out.append(expected);
+    out.append(", ");
+    out.append(configTypeName(value));
+    out.append(" given.");
+}
+
+# The next key `$array[] = $value` uses: one more than the largest integer
+# key, or 0.
+frame configNextIndex(array: *JsonValue) ret long {
+    if (array.kind == JsonKind.Array) {
+        return cast<long>(array.len());
+    }
+    local next: long = 0;
+    loop (local i: int = 0; i < array.keys.len(); i = i + 1) {
+        local key: long = 0;
+        if (phpIsIntegerText(array.keys.get(i), &key) && (key >= next)) {
+            next = key + 1;
+        }
+    }
+    return next;
+}
+
+# Laravel's configuration repository. It owns its tree; values passed to
+# set(), push() and prepend() are adopted, and values returned by get() and
+# all() are borrowed until the next change.
+struct Config {
+    items: *JsonValue,
+    loadedFromCache: bool,
+    # False for the view Config.current() returns, which destroy() leaves.
+    owned: bool,
+
+    frame new() ret Config {
+        return Config { items: JsonValue.newObject(), loadedFromCache: false, owned: true };
+    }
+
+    # The repository the application booted with (Config.load binds it), as
+    # the Config facade and config() helper reach it. The view borrows the
+    # bound tree; destroying it is harmless. Throws when none is bound.
+    frame current() ret Config {
+        if (!configBound()) {
+            throw "No configuration repository is bound";
+        }
+        return Config { items: configLookupRoot(), loadedFromCache: false, owned: false };
+    }
+
+    # Binds this repository as the one framework components read.
+    frame bind(this: *Config) {
+        configBind(this.items);
+    }
+
+    # The defaults of the framework's own configuration files, which an
+    # application's definition overrides key by key (Laravel 11 merges the
+    # framework's config/*.php under the application's). Values come from
+    # the environment as env() reads them.
+    frame defaults(config: *Config) {
+        config.set("app.name", configEnvValue("APP_NAME", JsonValue.newString("Laravel")));
+        config.set("app.env", configEnvValue("APP_ENV", JsonValue.newString("production")));
+        config.setBool("app.debug", Env.getBool("APP_DEBUG", false));
+        config.set("app.url", configEnvValue("APP_URL", JsonValue.newString("http://localhost")));
+        config.set("app.cipher", configEnvValue("APP_CIPHER", JsonValue.newString("AES-256-CBC")));
+        config.set("app.key", configEnvValue("APP_KEY", nullptr));
+        # array_filter(explode(',', (string) env('APP_PREVIOUS_KEYS', ''))).
+        local previous: *JsonValue = JsonValue.newArray();
+        local keys: string = Env.get("APP_PREVIOUS_KEYS");
+        if (keys != nullptr) {
+            local start: int = 0;
+            loop (local i: int = 0; ; i = i + 1) {
+                if ((keys[i] == ',') || (keys[i] == 0)) {
+                    if ((i > start) && !((i == (start + 1)) && (keys[start] == '0'))) {
+                        previous.push(JsonValue.adoptString(configCopy(keys + start, cast<long>(i - start))));
+                    }
+                    start = i + 1;
+                    if (keys[i] == 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        config.set("app.previous_keys", previous);
+        config.set("cache.default", configEnvValue("CACHE_STORE", JsonValue.newString("database")));
+        config.set("cache.prefix", configEnvValue("CACHE_PREFIX", nullptr));
+        config.set("filesystems.default", configEnvValue("FILESYSTEM_DISK", JsonValue.newString("local")));
+        config.set("mail.default", configEnvValue("MAIL_MAILER", JsonValue.newString("log")));
+        config.set("mail.mailers.smtp.scheme", configEnvValue("MAIL_SCHEME", JsonValue.newString("smtp")));
+        config.set("mail.mailers.smtp.host", configEnvValue("MAIL_HOST", JsonValue.newString("127.0.0.1")));
+        config.set("mail.mailers.smtp.port", configEnvValue("MAIL_PORT", JsonValue.newInt(2525)));
+        config.set("mail.mailers.smtp.username", configEnvValue("MAIL_USERNAME", nullptr));
+        config.set("mail.mailers.smtp.password", configEnvValue("MAIL_PASSWORD", nullptr));
+        config.set("mail.mailers.smtp.local_domain", configEnvValue("MAIL_EHLO_DOMAIN", nullptr));
+        config.set("mail.mailers.log.path", configEnvValue("MAIL_LOG_PATH", JsonValue.newString("storage/logs/laravel.log")));
+        config.set("mail.from.address", configEnvValue("MAIL_FROM_ADDRESS", JsonValue.newString("hello@example.com")));
+        local fromName: string = Env.get("MAIL_FROM_NAME");
+        if ((fromName == nullptr) || (fromName[0] == 0)) {
+            fromName = Env.getOr("APP_NAME", "Example");
+        }
+        config.setString("mail.from.name", fromName);
+    }
+
+    # A repository over `items`, which must be an object; ownership moves.
+    frame fromItems(items: *JsonValue) ret Config {
+        if ((items == nullptr) || (items.kind != JsonKind.Object)) {
+            throw "Configuration items must be an object";
+        }
+        return Config { items: items, loadedFromCache: false, owned: true };
+    }
+
+    # The cached configuration path: APP_CONFIG_CACHE when set (relative
+    # values are under `base`), else bootstrap/cache/config.json, as
+    # Application::getCachedConfigPath() normalizes it.
+    frame cachePath(base: string) ret String {
+        local path: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &path;
+        defer owner.destroy();
+        local custom: string = Env.get("APP_CONFIG_CACHE");
+        if (custom != nullptr) {
+            if ((custom[0] == '/') || (custom[0] == '\\')) {
+                return String.new(custom);
+            }
+            path.append(base);
+            path.appendChar('/');
+            path.append(custom);
+            return String.new(path.toString());
+        }
+        path.append(base);
+        path.append("/bootstrap/cache/config.json");
+        return String.new(path.toString());
+    }
+
+    # Whether `base` has a configuration cache.
+    frame isCached(base: string) ret bool {
+        local path: String = Config.cachePath(base);
+        local owner: *String = &path;
+        defer owner.destroy();
+        return FS.exists(path.toString());
+    }
+
+    # Laravel's LoadEnvironmentVariables and LoadConfiguration bootstrappers.
+    # With a configuration cache, the repository is read from it and the
+    # environment file is not loaded. Otherwise the environment file is
+    # loaded and `define` builds the repository, as the config/*.php files
+    # do. Throws for an unreadable or malformed cache.
+    frame load(base: string, define: Func<void>(*Config)) ret Config {
+        local path: String = Config.cachePath(base);
+        local owner: *String = &path;
+        defer owner.destroy();
+        if (FS.exists(path.toString())) {
+            local text: String = FS.readFile(path.toString());
+            local textOwner: *String = &text;
+            defer textOwner.destroy();
+            local error: JsonError = JsonError.none();
+            local items: *JsonValue = Json.parseChecked(text.toString(), &error);
+            if (items == nullptr) {
+                throw "Invalid configuration cache";
+            }
+            if ((items.kind == JsonKind.Array) && (items.len() == 0)) {
+                items.destroy();
+                items = JsonValue.newObject();
+            }
+            if (items.kind != JsonKind.Object) {
+                items.destroy();
+                throw "Invalid configuration cache";
+            }
+            local cached: Config = Config.fromItems(items);
+            cached.loadedFromCache = true;
+            cached.bind();
+            return cached;
+        }
+        Environment.load(base);
+        local config: Config = Config.fresh(define);
+        config.bind();
+        return config;
+    }
+
+    # The framework defaults overridden by `define`, without binding.
+    frame fresh(define: Func<void>(*Config)) ret Config {
+        local config: Config = Config.new();
+        try {
+            Config.defaults(&config);
+            define(&config);
+        } catch (message: string) {
+            config.destroy();
+            throw message;
+        }
+        return config;
+    }
+
+    frame raise(this: *Config, text: string) {
+        configRaise(text);
+    }
+
+    frame raiseType(this: *Config, key: string, expected: string, value: *JsonValue) {
+        local message: StringBuilder = StringBuilder.new(96);
+        local owner: *StringBuilder = &message;
+        defer owner.destroy();
+        configTypeError(&message, key, expected, value);
+        this.raise(message.toString());
+    }
+
+    # Arr::get: a literal top-level key first, then the dotted path. Returns
+    # nullptr when the key does not exist; a null value exists.
+    frame get(this: *Config, key: string) ret *JsonValue {
+        if (key == nullptr) {
+            return this.items;
+        }
+        local literal: *JsonValue = this.items.get(key);
+        if (literal != nullptr) {
+            return literal;
+        }
+        local current: *JsonValue = this.items;
+        local start: long = 0;
+        local length: long = strlen(key);
+        local dotted: bool = false;
+        loop (local i: long = 0; i < length; i = i + 1) {
+            if (key[i] == '.') {
+                dotted = true;
+                break;
+            }
+        }
+        if (!dotted) {
+            return nullptr;
+        }
+        loop ((current != nullptr) && (start <= length)) {
+            local end: long = start;
+            loop ((end < length) && (key[end] != '.')) {
+                end = end + 1;
+            }
+            local segment: string = configCopy(key + start, end - start);
+            current = configChild(current, segment);
+            free(segment);
+            start = end + 1;
+        }
+        return current;
+    }
+
+    # Arr::has.
+    frame has(this: *Config, key: string) ret bool {
+        if ((key == nullptr) || (key[0] == 0)) {
+            return false;
+        }
+        return this.get(key) != nullptr;
+    }
+
+    # The whole repository, borrowed.
+    frame all(this: *Config) ret *JsonValue {
+        return this.items;
+    }
+
+    # Arr::set: every segment but the last becomes an array when it is
+    # missing or not one. Takes ownership of `value`.
+    frame set(this: *Config, key: string, value: *JsonValue) {
+        if ((key == nullptr) || (value == nullptr)) {
+            if (value != nullptr) {
+                value.destroy();
+            }
+            throw "Configuration set requires a key and value";
+        }
+        local current: *JsonValue = this.items;
+        local start: long = 0;
+        local length: long = strlen(key);
+        loop {
+            local end: long = start;
+            loop ((end < length) && (key[end] != '.')) {
+                end = end + 1;
+            }
+            local segment: string = configCopy(key + start, end - start);
+            if (end >= length) {
+                configAssign(current, segment, value);
+                free(segment);
+                return;
+            }
+            local child: *JsonValue = configChild(current, segment);
+            if ((child == nullptr) || ((child.kind != JsonKind.Object) && (child.kind != JsonKind.Array))) {
+                child = JsonValue.newObject();
+                configAssign(current, segment, child);
+            }
+            free(segment);
+            current = child;
+            start = end + 1;
+        }
+    }
+
+    frame setString(this: *Config, key: string, text: string) {
+        this.set(key, JsonValue.newString(text));
+    }
+    frame setInt(this: *Config, key: string, number: long) {
+        this.set(key, JsonValue.newInt(number));
+    }
+    frame setFloat(this: *Config, key: string, number: double) {
+        this.set(key, JsonValue.newNumber(number));
+    }
+    frame setBool(this: *Config, key: string, flag: bool) {
+        this.set(key, JsonValue.newBool(flag));
+    }
+    frame setNull(this: *Config, key: string) {
+        this.set(key, JsonValue.newNull());
+    }
+
+    # `key => env(variable, fallback)` as a config file writes it: the
+    # variable's text with env()'s true/false/null/empty words, else
+    # `fallback` (nullptr for null).
+    frame setEnv(this: *Config, key: string, variable: string, fallback: string) {
+        local value: *JsonValue = nullptr;
+        if (fallback != nullptr) {
+            value = JsonValue.newString(fallback);
+        }
+        this.set(key, configEnvValue(variable, value));
+    }
+
+    # `key => env(variable, fallback)` with an integer fallback; a set
+    # variable still gives its text, as env() does.
+    frame setEnvInt(this: *Config, key: string, variable: string, fallback: long) {
+        this.set(key, configEnvValue(variable, JsonValue.newInt(fallback)));
+    }
+
+    # `key => env(variable, fallback)` with a boolean fallback.
+    frame setEnvBool(this: *Config, key: string, variable: string, fallback: bool) {
+        this.set(key, configEnvValue(variable, JsonValue.newBool(fallback)));
+    }
+
+    # Repository::push: `$array[] = $value` on the value at `key` (missing
+    # or null start a new list). Takes ownership of `value`.
+    frame push(this: *Config, key: string, value: *JsonValue) {
+        local current: *JsonValue = this.get(key);
+        local updated: *JsonValue = nullptr;
+        if ((current == nullptr) || (current.kind == JsonKind.Null)) {
+            updated = JsonValue.newArray();
+        } else if ((current.kind == JsonKind.Object) || (current.kind == JsonKind.Array)) {
+            updated = current.clone();
+        } else {
+            value.destroy();
+            if (current.kind == JsonKind.String) {
+                throw "[] operator not supported for strings";
+            }
+            throw "Cannot use a scalar value as an array";
+        }
+        if (updated.kind == JsonKind.Array) {
+            updated.push(value);
+        } else {
+            local index: StringBuilder = StringBuilder.new(24);
+            local owner: *StringBuilder = &index;
+            defer owner.destroy();
+            index.appendLong(configNextIndex(updated));
+            updated.set(index.toString(), value);
+        }
+        this.set(key, updated);
+    }
+
+    # Repository::prepend: array_unshift on the value at `key` (missing
+    # starts a new list). Integer keys are renumbered; string keys stay.
+    # Takes ownership of `value`.
+    frame prepend(this: *Config, key: string, value: *JsonValue) {
+        local current: *JsonValue = this.get(key);
+        if (current == nullptr) {
+            local list: *JsonValue = JsonValue.newArray();
+            list.push(value);
+            this.set(key, list);
+            return;
+        }
+        if ((current.kind != JsonKind.Object) && (current.kind != JsonKind.Array)) {
+            value.destroy();
+            local message: StringBuilder = StringBuilder.new(96);
+            local owner: *StringBuilder = &message;
+            defer owner.destroy();
+            message.append("array_unshift(): Argument #1 ($array) must be of type array, ");
+            message.append(configDebugType(current));
+            message.append(" given");
+            this.raise(message.toString());
+        }
+        if (current.kind == JsonKind.Array) {
+            local list: *JsonValue = JsonValue.newArray();
+            list.push(value);
+            loop (local i: int = 0; i < current.len(); i = i + 1) {
+                list.push(current.at(i).clone());
+            }
+            this.set(key, list);
+            return;
+        }
+        local object: *JsonValue = JsonValue.newObject();
+        local index: StringBuilder = StringBuilder.new(24);
+        local owner: *StringBuilder = &index;
+        defer owner.destroy();
+        object.set("0", value);
+        local next: long = 1;
+        loop (local i: int = 0; i < current.keys.len(); i = i + 1) {
+            local name: string = current.keys.get(i);
+            local numeric: long = 0;
+            if (phpIsIntegerText(name, &numeric)) {
+                index.clear();
+                index.appendLong(next);
+                next = next + 1;
+                object.set(index.toString(), current.at(i).clone());
+            } else {
+                object.set(name, current.at(i).clone());
+            }
+        }
+        this.set(key, object);
+    }
+
+    # Repository::string(): the value must be a string. `fallback` is used
+    # only when the key is missing; a null value throws.
+    frame string(this: *Config, key: string, fallback: string) ret string {
+        local value: *JsonValue = this.get(key);
+        if ((value == nullptr) && (fallback != nullptr)) {
+            return fallback;
+        }
+        if ((value == nullptr) || (value.kind != JsonKind.String)) {
+            this.raiseType(key, "a string", value);
+        }
+        return value.text;
+    }
+
+    # Repository::integer(); `fallback` applies only to a missing key.
+    frame integer(this: *Config, key: string, fallback: long) ret long {
+        local value: *JsonValue = this.get(key);
+        if (value == nullptr) {
+            return fallback;
+        }
+        if ((value.kind != JsonKind.Number) || !value.exact) {
+            this.raiseType(key, "an integer", value);
+        }
+        return value.integer;
+    }
+
+    # Repository::float(); integers are rejected as is_float() does.
+    frame float(this: *Config, key: string, fallback: double) ret double {
+        local value: *JsonValue = this.get(key);
+        if (value == nullptr) {
+            return fallback;
+        }
+        if ((value.kind != JsonKind.Number) || value.exact) {
+            this.raiseType(key, "a float", value);
+        }
+        return value.number;
+    }
+
+    # Repository::boolean(); `fallback` applies only to a missing key.
+    frame boolean(this: *Config, key: string, fallback: bool) ret bool {
+        local value: *JsonValue = this.get(key);
+        if (value == nullptr) {
+            return fallback;
+        }
+        if (value.kind != JsonKind.Bool) {
+            this.raiseType(key, "a boolean", value);
+        }
+        return value.boolean;
+    }
+
+    # Repository::array(): an object or list, borrowed. A missing key gives
+    # nullptr, which callers read as an empty array.
+    frame array(this: *Config, key: string) ret *JsonValue {
+        local value: *JsonValue = this.get(key);
+        if (value == nullptr) {
+            return nullptr;
+        }
+        if ((value.kind != JsonKind.Object) && (value.kind != JsonKind.Array)) {
+            this.raiseType(key, "an array", value);
+        }
+        return value;
+    }
+
+    # The cache file's contents: json_encode of the repository with PHP's
+    # array rules, so floats keep their fraction and lists stay lists.
+    frame serialize(this: *Config) ret String {
+        local out: StringBuilder = StringBuilder.new(256);
+        local owner: *StringBuilder = &out;
+        defer owner.destroy();
+        phpJsonWrite(&out, this.items);
+        out.appendChar('\n');
+        return String.new(out.toString());
+    }
+
+    frame destroy(this: *Config) {
+        if (!this.owned) {
+            return;
+        }
+        if (this.items != nullptr) {
+            configUnbind(this.items);
+            this.items.destroy();
+            this.items = nullptr;
+        }
+    }
+}
+
+# Display width of UTF-8 text: one column per code point.
+frame configWidth(text: string) ret int {
+    local width: int = 0;
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        if ((cast<int>(cast<u8>(text[i])) & 192) != 128) {
+            width = width + 1;
+        }
+    }
+    return width;
+}
+
+# The components' twoColumnDetail line: two-space margins, then the first
+# column, a dot leader to the content width (terminal width minus margins,
+# at most 150) and the second column when there is one.
+frame configTwoColumns(out: *StringBuilder, first: string, second: string) {
+    local width: int = 80;
+    local columns: string = Env.get("COLUMNS");
+    if ((columns != nullptr) && (atoi(columns) > 0)) {
+        width = atoi(columns);
+    }
+    local content: int = width - 4;
+    if (content > 150) {
+        content = 150;
+    }
+    local dots: int = content - configWidth(first) - 1;
+    if (second != nullptr) {
+        dots = dots - configWidth(second) - 1;
+    }
+    out.append("  ");
+    out.append(first);
+    if (dots > 0) {
+        out.appendChar(' ');
+        loop (local i: int = 0; i < dots; i = i + 1) {
+            out.appendChar('.');
+        }
+    }
+    if (second != nullptr) {
+        out.appendChar(' ');
+        out.append(second);
+    }
+    out.appendChar('\n');
+}
+
+# ConfigShowCommand::formatValue without colors.
+frame configFormatValue(out: *StringBuilder, value: *JsonValue) {
+    if ((value == nullptr) || (value.kind == JsonKind.Null)) {
+        out.append("null");
+    } else if (value.kind == JsonKind.Bool) {
+        if (value.boolean) {
+            out.append("true");
+        } else {
+            out.append("false");
+        }
+    } else if (value.kind == JsonKind.Number) {
+        if (value.exact) {
+            out.appendLong(value.integer);
+        } else {
+            phpAppendFloat(out, value.number);
+        }
+    } else if (value.kind == JsonKind.String) {
+        out.append(value.text);
+    } else {
+        out.append("[]");
+    }
+}
+
+# ConfigShowCommand::formatKey: "a.b.c" reads "a ⇁ b ⇁ c".
+frame configFormatKey(out: *StringBuilder, key: string) {
+    loop (local i: int = 0; key[i] != 0; i = i + 1) {
+        if (key[i] == '.') {
+            out.append(" ⇁ ");
+        } else {
+            out.appendChar(key[i]);
+        }
+    }
+}
+
+# Arr::dot over `value`, writing one detail line per leaf; non-empty arrays
+# are flattened and empty ones show [].
+frame configShowLeaves(out: *StringBuilder, value: *JsonValue, prefix: *StringBuilder) {
+    local line: StringBuilder = StringBuilder.new(64);
+    local lineOwner: *StringBuilder = &line;
+    defer lineOwner.destroy();
+    local shown: StringBuilder = StringBuilder.new(64);
+    local shownOwner: *StringBuilder = &shown;
+    defer shownOwner.destroy();
+    loop (local i: int = 0; i < value.len(); i = i + 1) {
+        local mark: int = cast<int>(prefix.length);
+        if (value.kind == JsonKind.Object) {
+            prefix.append(value.keys.get(i));
+        } else {
+            prefix.appendInt(i);
+        }
+        local child: *JsonValue = value.at(i);
+        if (((child.kind == JsonKind.Object) || (child.kind == JsonKind.Array)) && (child.len() > 0)) {
+            prefix.appendChar('.');
+            configShowLeaves(out, child, prefix);
+        } else {
+            line.clear();
+            configFormatKey(&line, prefix.toString());
+            shown.clear();
+            configFormatValue(&shown, child);
+            configTwoColumns(out, line.toString(), shown.toString());
+        }
+        prefix.truncate(mark);
+    }
+}
+
+# config:cache, config:clear and config:show. The commands borrow the
+# project directory, the booted repository and the definition that builds
+# a fresh one.
+struct ConfigCommands {
+    base: string,
+    config: *Config,
+    define: Func<void>(*Config),
+
+    frame new(base: string, config: *Config, define: Func<void>(*Config)) ret ConfigCommands {
+        if ((base == nullptr) || (base[0] == 0)) {
+            throw "Missing project directory";
+        }
+        if (config == nullptr) {
+            throw "Missing configuration repository";
+        }
+        return ConfigCommands { base: base, config: config, define: define };
+    }
+
+    frame register(this: *ConfigCommands, console: *Console) {
+        console.register("config:cache", "Create a cache file for faster configuration loading", this.cache);
+        console.register("config:clear", "Remove the configuration cache file", this.clear);
+        console.register("config:show", "Display all of the values for a given configuration file or key", this.show);
+    }
+
+    # Deletes the cache file; a missing one is not an error.
+    frame forget(this: *ConfigCommands) {
+        local path: String = Config.cachePath(this.base);
+        local owner: *String = &path;
+        defer owner.destroy();
+        FS.remove(path.toString());
+    }
+
+    # ConfigCacheCommand: clears the cache, loads the environment file and
+    # builds a fresh repository, writes it, and reads it back. A cache that
+    # cannot be read back is deleted. Exit codes: 0 on success, 1 when the
+    # cache cannot be written, 2 for usage errors.
+    frame cache(this: *ConfigCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            printf("Usage: config:cache\n");
+            return 2;
+        }
+        this.forget();
+        local fresh: Config = Config.new();
+        try {
+            Environment.load(this.base);
+            fresh.destroy();
+            fresh = Config.fresh(this.define);
+        } catch (message: string) {
+            printf("\n   ERROR  %s\n\n", message);
+            return 1;
+        }
+        local freshOwner: *Config = &fresh;
+        defer freshOwner.destroy();
+        local path: String = Config.cachePath(this.base);
+        local pathOwner: *String = &path;
+        defer pathOwner.destroy();
+        local text: String = fresh.serialize();
+        local textOwner: *String = &text;
+        defer textOwner.destroy();
+        if (!FS.writeFile(path.toString(), text.toString())) {
+            printf("\n   ERROR  Unable to write the configuration cache [%s].\n\n", path.toString());
+            return 1;
+        }
+        local error: JsonError = JsonError.none();
+        local check: *JsonValue = Json.parseChecked(text.toString(), &error);
+        if (check == nullptr) {
+            FS.remove(path.toString());
+            printf("\n   ERROR  Your configuration files are not serializable.\n\n");
+            return 1;
+        }
+        check.destroy();
+        printf("\n   INFO  Configuration cached successfully.\n\n");
+        return 0;
+    }
+
+    # ConfigClearCommand.
+    frame clear(this: *ConfigCommands, argc: int, _argv: *string) ret int {
+        if (argc != 0) {
+            printf("Usage: config:clear\n");
+            return 2;
+        }
+        this.forget();
+        printf("\n   INFO  Configuration cache cleared successfully.\n\n");
+        return 0;
+    }
+
+    # ConfigShowCommand: the requested file or key as a title line, then
+    # every leaf under it in dot notation. Exit codes: 0 on success, 1 for
+    # an unknown key, 2 for usage errors.
+    frame show(this: *ConfigCommands, argc: int, argv: *string) ret int {
+        if (argc == 0) {
+            printf("\n   ERROR  Not enough arguments (missing: \"config\").\n\n");
+            return 2;
+        }
+        if (argc > 1) {
+            printf("\n   ERROR  Too many arguments to \"config:show\" command, expected arguments \"config\".\n\n");
+            return 2;
+        }
+        local name: string = argv[0];
+        if (!this.config.has(name)) {
+            printf("\n   ERROR  Configuration file or key %s does not exist.\n\n", name);
+            return 1;
+        }
+        local data: *JsonValue = this.config.get(name);
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        out.appendChar('\n');
+        if ((data.kind != JsonKind.Object) && (data.kind != JsonKind.Array)) {
+            local shown: StringBuilder = StringBuilder.new(64);
+            local shownOwner: *StringBuilder = &shown;
+            defer shownOwner.destroy();
+            configFormatValue(&shown, data);
+            configTwoColumns(&out, name, shown.toString());
+        } else {
+            configTwoColumns(&out, name, nullptr);
+            local prefix: StringBuilder = StringBuilder.new(64);
+            local prefixOwner: *StringBuilder = &prefix;
+            defer prefixOwner.destroy();
+            configShowLeaves(&out, data, &prefix);
+        }
+        out.appendChar('\n');
+        printf("%s", out.toString());
+        return 0;
+    }
+}

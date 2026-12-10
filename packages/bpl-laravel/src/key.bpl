@@ -1,4 +1,5 @@
 import [Console] from "./console.bpl";
+import configTextOr from "./config_store.bpl";
 import [Environment] from "./environment.bpl";
 import [Encrypter] from "../encryption.bpl";
 import [Env] from "std/env.bpl";
@@ -48,7 +49,7 @@ struct KeyCommands {
         local key: String = String.new("");
         try {
             key.destroy();
-            key = Encrypter.generateKey(Env.getOr("APP_CIPHER", "AES-256-CBC"));
+            key = Encrypter.generateKey(configTextOr("app.cipher", "APP_CIPHER", "AES-256-CBC"));
         } catch (message: string) {
             printf("%s\n", message);
             return 1;
@@ -59,7 +60,7 @@ struct KeyCommands {
             printf("%s\n", key.toString());
             return 0;
         }
-        local current: string = Env.getOr("APP_KEY", "");
+        local current: string = configTextOr("app.key", "APP_KEY", "");
         if ((current[0] != 0) && Environment.isProduction() && !force) {
             printf("APPLICATION IN PRODUCTION.\nCommand cancelled.\n");
             return 1;

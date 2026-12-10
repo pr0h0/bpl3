@@ -4,10 +4,10 @@
 # middleware (ValidateSignature).
 
 import [Request], [Response] from "bpl-express";
+import configText, configTextOr from "./src/config_store.bpl";
 import [Routes], [RouteInfo], [MiddlewareNext], [MiddlewareArguments] from "./src/routes.bpl";
 import prefersJson from "./src/responses.bpl";
 import [Array] from "std/array.bpl";
-import [Env] from "std/env.bpl";
 import [Hmac] from "std/hmac.bpl";
 import [Map] from "std/map.bpl";
 import [String] from "std/string.bpl";
@@ -128,8 +128,8 @@ struct UrlGenerator {
     # The root from APP_URL (http://localhost) and the keys from APP_KEY
     # and the comma-separated APP_PREVIOUS_KEYS.
     frame fromEnvironment(routes: *Routes) ret UrlGenerator {
-        local generator: UrlGenerator = UrlGenerator.new(routes, Env.getOr("APP_URL", "http://localhost"), Env.get("APP_KEY"));
-        local previous: string = Env.get("APP_PREVIOUS_KEYS");
+        local generator: UrlGenerator = UrlGenerator.new(routes, configTextOr("app.url", "APP_URL", "http://localhost"), configText("app.key", "APP_KEY"));
+        local previous: string = configText("app.previous_keys", "APP_PREVIOUS_KEYS");
         if (previous != nullptr) {
             local key: StringBuilder = StringBuilder.new(64);
             loop (local i: int = 0; ; i = i + 1) {

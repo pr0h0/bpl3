@@ -1,4 +1,5 @@
 import [Env] from "std/env.bpl";
+import configFlag, configText from "./config_store.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp from "std/c.bpl";
@@ -76,7 +77,7 @@ struct Environment {
 
     # APP_ENV, defaulting to "production" as in Laravel.
     frame name() ret string {
-        local value: string = Env.get("APP_ENV");
+        local value: string = configText("app.env", "APP_ENV");
         if ((value == nullptr) || (value[0] == 0)) {
             return "production";
         }
@@ -97,6 +98,6 @@ struct Environment {
 
     # APP_DEBUG as a boolean ("true", "1", "yes" or "on"), defaulting to false.
     frame debug() ret bool {
-        return Env.getBool("APP_DEBUG", false);
+        return configFlag("app.debug", "APP_DEBUG", false);
     }
 }
