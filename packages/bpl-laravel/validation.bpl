@@ -717,6 +717,9 @@ global CAN_RULE_CLASS: string = "Illuminate\\Validation\\Rules\\Can";
 # Laravel's Illuminate\Validation\Rules\Password rule object, built as
 # Password.min(8).letters().mixedCase().numbers().symbols() and added with
 # Validator.rulePassword. `rules()` text is borrowed until then.
+global PASSWORD_DEFAULT_SET: bool = false;
+global PASSWORD_DEFAULT: Password;
+
 struct Password {
     minimum: int,
     maximum: int,
@@ -725,6 +728,8 @@ struct Password {
     needNumbers: bool,
     needSymbols: bool,
     extra: string,
+    # uncompromised($threshold): -1 when not checked.
+    threshold: int,
 
     # Password::min($size); sizes below 1 become 1.
     frame min(size: int) ret Password {
@@ -732,7 +737,7 @@ struct Password {
         if (minimum < 1) {
             minimum = 1;
         }
-        return Password { minimum: minimum, maximum: 0, needLetters: false, needMixed: false, needNumbers: false, needSymbols: false, extra: nullptr };
+        return Password { minimum: minimum, maximum: 0, needLetters: false, needMixed: false, needNumbers: false, needSymbols: false, extra: nullptr, threshold: -1 };
     }
 
     # ->max($size): at most `size` characters.
@@ -776,6 +781,37 @@ struct Password {
         local copy: Password = this;
         copy.extra = rules;
         return copy;
+    }
+
+    # ->uncompromised($threshold = 0): after the other checks pass, the
+    # validator's uncompromised verifier must report the password as seen
+    # in at most `threshold` leaks.
+    frame uncompromised(this: Password, threshold: int) ret Password {
+        local copy: Password = this;
+        copy.threshold = threshold;
+        if (copy.threshold < 0) {
+            copy.threshold = 0;
+        }
+        return copy;
+    }
+
+    # Password::defaults($rule): the rule defaults() returns from now on.
+    frame useDefaults(rule: Password) {
+        PASSWORD_DEFAULT = rule;
+        PASSWORD_DEFAULT_SET = true;
+    }
+
+    # Password::defaults(): the rule set with useDefaults, or min(8).
+    frame defaults() ret Password {
+        if (PASSWORD_DEFAULT_SET) {
+            return PASSWORD_DEFAULT;
+        }
+        return Password.min(8);
+    }
+
+    # Forgets the useDefaults rule.
+    frame forgetDefaults() {
+        PASSWORD_DEFAULT_SET = false;
     }
 }
 
@@ -847,6 +883,10 @@ frame ratioOf(text: string) ret double {
 
 frame noPasswordCheck(_guard: string, _value: string) ret bool {
     return false;
+}
+
+frame noUncompromisedCheck(_value: string, _threshold: int) ret bool {
+    return true;
 }
 
 frame noValidationGate(_ability: string, _arguments: *Array<String>, _value: *JsonValue) ret bool {
@@ -971,6 +1011,10 @@ struct Validator {
     # Rule::can: (ability, arguments, value) -> Gate::allows.
     gate: Lambda<bool>(string, *Array<String>, *JsonValue),
     hasGate: bool,
+    # Password::uncompromised(): (password, threshold) -> whether it is
+    # not compromised.
+    uncompromisedCheck: Lambda<bool>(string, int),
+    hasUncompromisedCheck: bool,
     # Uploaded files by dotted attribute path; the data holds a placeholder
     # (the client file name) at each path.
     files: Array<UploadedFile>,
@@ -1051,7 +1095,8 @@ struct Validator {
         local unset: Lambda<long>(*PresenceQuery) = noPresenceVerifier;
         local noCheck: Lambda<bool>(string, string) = noPasswordCheck;
         local noGate: Lambda<bool>(string, *Array<String>, *JsonValue) = noValidationGate;
-        return Validator { data: data, attributeRules: Array<AttributeRules>.new(0), expanded: Array<ExpandedAttribute>.new(0), customMessages: Array<TextPair>.new(0), fallbackMessages: Array<TextPair>.new(0), customAttributes: Array<TextPair>.new(0), customValues: Array<ValueName>.new(0), extensions: Array<ValidationExtension>.new(0), closures: Array<ValidationClosure>.new(0), afterHooks: Array<ValidationAfterHook>.new(0), verifier: PresenceVerifier { count: unset }, hasVerifier: false, passwordCheck: noCheck, hasPasswordCheck: false, gate: noGate, hasGate: false, files: Array<UploadedFile>.new(0), translator: nullptr, stopFirst: false, evaluated: false, passed: false, messages: MessageBag.new(), failedRules: Array<FailedRule>.new(0), excluded: Array<String>.new(0), currentRule: nullptr, extraNumeric: false, failure: String.new("") };
+        local noUncompromised: Lambda<bool>(string, int) = noUncompromisedCheck;
+        return Validator { data: data, attributeRules: Array<AttributeRules>.new(0), expanded: Array<ExpandedAttribute>.new(0), customMessages: Array<TextPair>.new(0), fallbackMessages: Array<TextPair>.new(0), customAttributes: Array<TextPair>.new(0), customValues: Array<ValueName>.new(0), extensions: Array<ValidationExtension>.new(0), closures: Array<ValidationClosure>.new(0), afterHooks: Array<ValidationAfterHook>.new(0), verifier: PresenceVerifier { count: unset }, hasVerifier: false, passwordCheck: noCheck, hasPasswordCheck: false, gate: noGate, hasGate: false, uncompromisedCheck: noUncompromised, hasUncompromisedCheck: false, files: Array<UploadedFile>.new(0), translator: nullptr, stopFirst: false, evaluated: false, passed: false, messages: MessageBag.new(), failedRules: Array<FailedRule>.new(0), excluded: Array<String>.new(0), currentRule: nullptr, extraNumeric: false, failure: String.new("") };
     }
 
     frame destroy(this: *Validator) {
@@ -1231,6 +1276,9 @@ struct Validator {
         } else {
             parameters.push(String.new(""));
         }
+        number.clear();
+        number.appendInt(password.threshold);
+        parameters.push(String.new(number.toString()));
         target.rules.push(ValidationRule { name: String.new(PASSWORD_RULE_CLASS), key: String.new(PASSWORD_RULE_CLASS), canonical: String.new("password"), parameters: parameters, closure: -2 });
         this.changed();
         return this;
@@ -1278,6 +1326,23 @@ struct Validator {
             }
         }
         if (inner.passes()) {
+            local threshold: int = atoi(rule.parameters.getRef(4).data);
+            if (threshold < 0) {
+                return;
+            }
+            if (!this.hasUncompromisedCheck) {
+                throw "Password::uncompromised() needs Validator.useUncompromisedVerifier.";
+            }
+            local value: *JsonValue = this.value(name);
+            local text: StringBuilder = StringBuilder.new(32);
+            local textOwner: *StringBuilder = &text;
+            defer textOwner.destroy();
+            phpAppendString(&text, value);
+            local verify: Lambda<bool>(string, int) = this.uncompromisedCheck;
+            if (verify(text.toString(), threshold)) {
+                return;
+            }
+            this.failRuleObject(entry, rule, "password.uncompromised", "The given :attribute has appeared in a data leak. Please choose a different :attribute.");
             return;
         }
         local empty: Array<String> = Array<String>.new(0);
@@ -1555,6 +1620,17 @@ struct Validator {
     frame useCurrentPassword(this: *Validator, check: Lambda<bool>(string, string)) ret *Validator {
         this.passwordCheck = check;
         this.hasPasswordCheck = true;
+        this.changed();
+        return this;
+    }
+
+    # The UncompromisedVerifier Password::uncompromised() asks:
+    # `verify(password, threshold)` returns false for a password seen in
+    # more than `threshold` leaks (NotPwnedVerifier in bpl-laravel/http
+    # asks the Have I Been Pwned range API).
+    frame useUncompromisedVerifier(this: *Validator, verify: Lambda<bool>(string, int)) ret *Validator {
+        this.uncompromisedCheck = verify;
+        this.hasUncompromisedCheck = true;
         this.changed();
         return this;
     }

@@ -232,8 +232,9 @@ describes shipped APIs.
       rule objects are supported, as are multipart/form-data input and the
       file rules (file, image, mimes and mimetypes from sniffed content,
       extensions, kilobyte sizes, dimensions) with the `File` and
-      `Dimensions` builders. Other encodings, `email:dns`,
-      `Password::uncompromised()`, `Rule::` builders beyond in/notIn,
+      `Dimensions` builders, and `Password::uncompromised()` (through
+      NotPwnedVerifier) and `Password::defaults()`. Other encodings,
+      `email:dns`, `Rule::` builders beyond in/notIn,
       unique/exists, requiredIf/prohibitedIf/excludeIf, date and numeric,
       full PCRE, and full strtotime remain open.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,

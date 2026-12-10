@@ -906,6 +906,21 @@ adds Laravel's `Password` rule object. `max(size)` and
 - A custom message for the attribute and
   `Illuminate\Validation\Rules\Password` (or the attribute alone)
   replaces all of its messages.
+- `uncompromised(threshold)` runs after the other checks pass. It asks
+  the verifier given to `useUncompromisedVerifier(verify)`, and fails
+  with "The given :attribute has appeared in a data leak. Please choose
+  a different :attribute." when the password was seen in more than
+  `threshold` leaks. Without a verifier it throws.
+  - `NotPwnedVerifier.new(&http)` from `bpl-laravel/http` is Laravel's
+    verifier. Pass its bound `verify`.
+  - It requests `https://api.pwnedpasswords.com/range/<prefix>` with
+    `Add-Padding: true` and a 30 second timeout. The prefix is the first
+    five hex digits of the uppercase SHA-1.
+  - It compares the listed suffixes and counts. An empty password fails,
+    and an unreachable or failing service passes.
+- `Password.useDefaults(rule)` is `Password::defaults($rule)`.
+  `Password.defaults()` returns that rule or `Password.min(8)`, and
+  `forgetDefaults()` clears it.
 
 **Rule objects.** These rules are objects in Laravel, so each has its own
 `Validator` method (import `EnumRule` and `AnyOf` from
@@ -1011,8 +1026,7 @@ It runs Laravel's `getCount` and `getMultiCount` queries:
   `zone.tab` gives the canonical names and countries that PHP's
   `timezone_identifiers_list()` returns, so the PHP release's database
   may differ slightly.
-- **Not implemented:** encodings other than UTF-8, ASCII and ISO-8859-1,
-  `Password::uncompromised()` and `Password::defaults()`.
+- **Not implemented:** encodings other than UTF-8, ASCII and ISO-8859-1.
 
 ## SQLite sessions and flash data
 

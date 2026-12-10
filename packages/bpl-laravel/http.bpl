@@ -10,6 +10,7 @@ import [Base64] from "std/base64.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Entropy] from "std/entropy.bpl";
+import [Sha1] from "std/sha1.bpl";
 import free, malloc, memcpy, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern usleep(microseconds: uint) ret int;
@@ -28,6 +29,7 @@ export [HttpStub];
 export [PendingRequest];
 export [Pool];
 export [Http];
+export [NotPwnedVerifier];
 
 global DATA_TEXT: int = 0;
 global DATA_INT: int = 1;
@@ -2457,5 +2459,99 @@ struct Pool {
             return nullptr;
         }
         return entry.error.data;
+    }
+}
+
+# Illuminate\Validation\NotPwnedVerifier: the UncompromisedVerifier for
+# Password::uncompromised(). Pass the bound `verify` to
+# Validator.useUncompromisedVerifier.
+struct NotPwnedVerifier {
+    http: *Http,
+    timeoutSeconds: int,
+
+    # A verifier that sends its requests through `http` (borrowed) with
+    # Laravel's 30 second timeout.
+    frame new(http: *Http) ret NotPwnedVerifier {
+        return NotPwnedVerifier { http: http, timeoutSeconds: 30 };
+    }
+
+    # Asks https://api.pwnedpasswords.com/range/<first five hex digits of
+    # the uppercase SHA-1> with Add-Padding. The password is compromised
+    # when its suffix is listed with a count above `threshold`. An empty
+    # password fails; a failed or unsuccessful request passes, as
+    # Laravel's verifier treats an unreachable service.
+    frame verify(this: *NotPwnedVerifier, value: string, threshold: int) ret bool {
+        if ((value == nullptr) || (value[0] == 0)) {
+            return false;
+        }
+        local hex: string = Sha1.hex(value);
+        if (hex == nullptr) {
+            throw "SHA-1 allocation failed";
+        }
+        loop (local i: int = 0; i < 40; i = i + 1) {
+            if ((hex[i] >= 'a') && (hex[i] <= 'f')) {
+                hex[i] = cast<char>(hex[i] - 32);
+            }
+        }
+        local url: StringBuilder = StringBuilder.new(64);
+        local urlOwner: *StringBuilder = &url;
+        defer urlOwner.destroy();
+        url.append("https://api.pwnedpasswords.com/range/");
+        url.appendBytes(hex, 5);
+        local body: String = String.new("");
+        local bodyOwner: *String = &body;
+        defer bodyOwner.destroy();
+        try {
+            local request: PendingRequest = this.http.request();
+            local requestOwner: *PendingRequest = &request;
+            defer requestOwner.destroy();
+            request.withHeader("Add-Padding", "true").timeout(this.timeoutSeconds);
+            local response: ClientResponse = request.get(url.toString(), cast<*HttpData>(nullptr));
+            local responseOwner: *ClientResponse = &response;
+            defer responseOwner.destroy();
+            if (response.successful() && (response.body() != nullptr)) {
+                body.destroy();
+                body = String.new(response.body());
+            }
+        } catch (failure: string) {
+            if (strncmp(failure, "Attempted request to", 20) == 0) {
+                free(hex);
+                throw failure;
+            }
+        } catch {
+            # A connection failure leaves the body empty.
+        }
+        local compromised: bool = false;
+        local text: string = body.data;
+        local start: int = 0;
+        loop (!compromised) {
+            local end: int = start;
+            loop ((text[end] != 0) && (text[end] != '\n')) {
+                end = end + 1;
+            }
+            local colon: int = start;
+            loop ((colon < end) && (text[colon] != ':')) {
+                colon = colon + 1;
+            }
+            local first: int = start;
+            loop ((first < colon) && ((text[first] == ' ') || (text[first] == '\r') || (text[first] == '\t'))) {
+                first = first + 1;
+            }
+            if ((colon < end) && ((colon - first) == 35) && (strncmp(&text[first], &hex[5], 35) == 0)) {
+                local count: long = 0;
+                local at: int = colon + 1;
+                loop ((text[at] >= '0') && (text[at] <= '9')) {
+                    count = (count * 10) + cast<long>(text[at] - '0');
+                    at = at + 1;
+                }
+                compromised = count > cast<long>(threshold);
+            }
+            if (text[end] == 0) {
+                break;
+            }
+            start = end + 1;
+        }
+        free(hex);
+        return !compromised;
     }
 }
