@@ -342,7 +342,8 @@ describes shipped APIs.
       `make:migration`, `make:model` (`-m`), `make:controller`
       (`--resource`, `--api`), `make:request`, `make:middleware`, and
       `make:view`, `make:event`, `make:listener`, `make:command`,
-      `make:policy`, `make:rule`, `make:cast` and `make:component`
+      `make:policy`, `make:rule`, `make:cast`, `make:component`,
+      `make:enum`, `make:class`, `make:interface` and `make:exception`
       generate starter-layout files that build unchanged;
       `make:migration` regenerates the ordered migration registry, and
       `key:generate` sets the application key. The database and array

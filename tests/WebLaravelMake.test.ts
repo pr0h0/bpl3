@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -55,8 +56,18 @@ import [AsSlug] from "./app/casts/as_slug.bpl";
 import [SqlValue] from "bpl-laravel/sqlite";
 import * as alert from "./app/view/components/alert.bpl";
 import [Events] from "bpl-laravel/events";
+import [Status] from "./app/enums/status.bpl";
+import [Priority] from "./app/priority.bpl";
+import [Slugger] from "./app/slugger.bpl";
+import [Shape] from "./app/contracts/shape.bpl";
+import * as notFound from "./app/exceptions/not_found_exception.bpl";
+import * as plain from "./app/exceptions/plain_exception.bpl";
+import [Exceptions] from "bpl-laravel/exceptions";
 import [String] from "std/string.bpl";
 import printf from "std/c.bpl";
+
+struct Square: Shape {
+}
 
 frame accept(_input: *StorePostRequest, _req: *Request, _res: *Response) {
 }
@@ -171,6 +182,21 @@ frame main() ret int {
     printf("components=%s\n", rendered.data);
     rendered.destroy();
     componentViews.destroy();
+    local status: Status = Status.Example;
+    local priority: Priority = Priority.Example;
+    local slugger: Slugger = Slugger.new();
+    slugger.invoke();
+    local _square: Square = Square {};
+    try {
+        plain.raise();
+    } catch (message: string) {
+        printf("exception=%s %d %d %d\n", message, cast<int>(plain.matches(message)), cast<int>(notFound.matches("App\\Exceptions\\NotFoundException: gone")), cast<int>(notFound.matches("App\\Exceptions\\NotFoundExceptionX")));
+    }
+    local handler: Exceptions = Exceptions.new();
+    notFound.register(&handler);
+    printf("exception callbacks=%d %d report=%d %d\n", handler.reporters.len(), handler.renderers.len(), cast<int>(notFound.report("App\\Exceptions\\NotFoundException")), cast<int>(notFound.report("other")));
+    handler.destroy();
+    printf("enums=%d %d\n", cast<int>(status == Status.Example), cast<int>(priority == Priority.Example));
     db.close();
     return 0;
 }
@@ -285,6 +311,30 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "View [resources/views/components/badge.blade.html] created successfully.\n",
       );
       expect(run("make:component", "Alert").status).toBe(1);
+      // make:enum, make:interface: app/enums and app/contracts when they
+      // exist, else app/; make:class goes to app/.
+      expect(ok("make:enum", "Priority", "--int")).toBe(
+        "Enum [app/priority.bpl] created successfully.\n",
+      );
+      mkdirSync(join(app, "app", "enums"));
+      expect(ok("make:enum", "Status", "--string")).toBe(
+        "Enum [app/enums/status.bpl] created successfully.\n",
+      );
+      expect(run("make:enum", "Both", "--string", "--int").status).toBe(2);
+      expect(ok("make:class", "Slugger", "--invokable")).toBe(
+        "Class [app/slugger.bpl] created successfully.\n",
+      );
+      mkdirSync(join(app, "app", "contracts"));
+      expect(ok("make:interface", "Shape")).toBe(
+        "Interface [app/contracts/shape.bpl] created successfully.\n",
+      );
+      expect(
+        ok("make:exception", "NotFoundException", "--render", "--report"),
+      ).toBe(
+        "Exception [app/exceptions/not_found_exception.bpl] created successfully.\n",
+      );
+      ok("make:exception", "PlainException");
+      expect(run("make:exception", "Bad", "--other").status).toBe(2);
       expect(ok("make:observer", "CategoryObserver")).toBe(
         "Observer [app/observers/category_observer.bpl] created successfully.\n",
       );
@@ -414,6 +464,12 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "app", "view", "components", "alert.bpl"),
         join(app, "app", "notifications", "invoice_paid.bpl"),
         join(app, "app", "observers", "category_observer.bpl"),
+        join(app, "app", "priority.bpl"),
+        join(app, "app", "enums", "status.bpl"),
+        join(app, "app", "slugger.bpl"),
+        join(app, "app", "contracts", "shape.bpl"),
+        join(app, "app", "exceptions", "not_found_exception.bpl"),
+        join(app, "app", "exceptions", "plain_exception.bpl"),
       ];
       const format = spawnSync(
         "bun",
@@ -454,7 +510,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
           `© ${new Date().getUTCFullYear()} . All rights reserved.\n\n` +
           "lang=The email field is required.|The email field must not be greater than 5 characters.|These credentials do not match our records.\n" +
           "notification=Invoice Paid\nobserver=1\nlisteners=1\ncommands=0 0\npolicy=0\nrule=1\ncast=hello-world\n" +
-          "components=<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n|<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n\n",
+          "components=<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n|<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n\n" +
+          "exception=App\\Exceptions\\PlainException 1 1 0\n" +
+          "exception callbacks=1 1 report=0 1\n" +
+          "enums=1 1\n",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

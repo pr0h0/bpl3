@@ -3527,6 +3527,10 @@ starter layout under `basePath`:
 | `make:rule Uppercase`                                                    | `app/rules/uppercase.bpl`                                                         |
 | `make:cast AsSlug`                                                       | `app/casts/as_slug.bpl`                                                           |
 | `make:component Alert [--view]`                                          | `app/view/components/alert.bpl` and `resources/views/components/alert.blade.html` |
+| `make:enum Status [--string\|--int]`                                     | `app/enums/status.bpl` (or `app/enumerations/`, or `app/`)                        |
+| `make:class Slugger [--invokable]`                                       | `app/slugger.bpl`                                                                 |
+| `make:interface Shape`                                                   | `app/contracts/shape.bpl` (or `app/interfaces/`, or `app/`)                       |
+| `make:exception NotFoundException [--render] [--report]`                 | `app/exceptions/not_found_exception.bpl`                                          |
 | `lang:publish [--existing] [--force]`                                    | `lang/en/{auth,pagination,passwords,validation}.php`                              |
 
 Class names are StudlyCase and file names are their snake_case form.
@@ -3585,6 +3589,17 @@ The remaining generators follow Laravel's stubs:
   `register(views)` frame for `<x-alert>` and its view. `--view` writes
   only the view, an anonymous component. The view holds the stub's
   `<div>` with a fixed quotation in place of Laravel's random one.
+- `make:enum` writes an enum with one placeholder case, because BPL enums
+  need a case. `--string` and `--int` note that a backed enum's values
+  are listed with `EnumCast.backedBy`.
+- `make:class` writes a struct with a `new()` constructor; `--invokable`
+  adds `invoke()`. `make:interface` writes an empty `spec`.
+- `make:exception` writes `raise()`, which throws
+  `App\Exceptions\Name`, and `matches(message)`, which accepts that
+  message alone or followed by `: details`. `--report` adds a `report`
+  callback that stops the default logging, as a `report()` method does.
+  `--render` adds a `render` callback that falls back until it sends a
+  response. Either flag adds `register(exceptions)`.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in

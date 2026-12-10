@@ -21,6 +21,14 @@ global STUB_POLICY: string = "import [Authorization], [Gate] from \"bpl-laravel/
 global STUB_RULE: string = "import [JsonValue] from \"bpl-json\";\n\nexport validate;\n\n# Run the validation rule: return nullptr to pass, or the failure message,\n# which may use :attribute. Attach it with validator.ruleUsing(attribute,\n# validate).\nframe validate(_attribute: string, _value: *JsonValue) ret string {\n    return nullptr;\n}\n";
 global STUB_CAST: string = "import [CastsAttributes] from \"bpl-laravel/casts\";\nimport [SqlValue] from \"bpl-laravel/sqlite\";\nimport [Statement] from \"bpl-sqlite\";\nimport [String] from \"std/string.bpl\";\n\nexport [%N];\n\n# A custom cast (CastsAttributes): get() turns the stored column into the\n# attribute's value and set() turns the value back into the stored one.\n# Text that set() returns must outlive the write that borrows it.\nstruct %N: CastsAttributes<String> {\n    # Cast the given value.\n    frame get(this: *%N, row: *Statement, column: int) ret String {\n        return String.new(row.text(column));\n    }\n\n    # Prepare the given value for storage.\n    frame set(this: *%N, value: *String) ret SqlValue {\n        return SqlValue.Text(value.data);\n    }\n}\n";
 global STUB_COMPONENT: string = "import [Views] from \"bpl-laravel/view\";\n\nexport [%N];\nexport register;\n\n# The <x-%K> component's public properties, which its attributes fill.\nstruct %N {\n}\n\n# Registers <x-%K>, rendered by resources/views/components/%K.\nframe register(views: *Views) {\n    views.component<%N>(\"%K\", \"components.%K\", %N {});\n}\n";
+global STUB_ENUM: string = "export [%N];\n\n# The %N enum.\nenum %N {\n    # Replace this case with the enum's cases.\n    Example,\n}\n";
+global STUB_BACKED_ENUM: string = "export [%N];\n\n# The %N enum, backed by %S values: list one per case, in order, with\n# EnumCast<%N>.backedBy(\"...\") to store it.\nenum %N {\n    # Replace this case with the enum's cases.\n    Example,\n}\n";
+global STUB_CLASS: string = "export [%N];\n\nstruct %N {\n    # Create a new class instance.\n    frame new() ret %N {\n        return %N {};\n    }\n}\n";
+global STUB_INVOKABLE_CLASS: string = "export [%N];\n\nstruct %N {\n    # Create a new class instance.\n    frame new() ret %N {\n        return %N {};\n    }\n\n    # Invoke the class instance.\n    frame invoke(this: *%N) {\n    }\n}\n";
+global STUB_INTERFACE: string = "export [%N];\n\nspec %N {\n}\n";
+global STUB_EXCEPTION: string = "import strcmp, strncmp, strlen from \"std/c.bpl\";\n\nexport raise;\nexport matches;\n\n# The App\\Exceptions\\%N exception. Exceptions are thrown strings: the\n# message is the class name, optionally followed by \": \" and details.\nframe raise() {\n    throw \"App\\\\Exceptions\\\\%N\";\n}\n\n# Whether a thrown message is this exception.\nframe matches(message: string) ret bool {\n    local name: string = \"App\\\\Exceptions\\\\%N\";\n    local length: ulong = strlen(name);\n    return (message != nullptr) && ((strcmp(message, name) == 0) || ((strncmp(message, name, length) == 0) && (message[length] == ':')));\n}\n%I";
+global STUB_EXCEPTION_REPORT: string = "\n# Report the exception. Returning false stops the default logging, as a\n# report() method does.\nframe report(message: string) ret bool {\n    if (!matches(message)) {\n        return true;\n    }\n    return false;\n}\n";
+global STUB_EXCEPTION_RENDER: string = "\n# Render the exception into an HTTP response. Return true once the\n# response is sent; false falls back to the default rendering.\nframe render(_req: *Request, _res: *Response, _status: int, message: string) ret bool {\n    if (!matches(message)) {\n        return false;\n    }\n    return false;\n}\n";
 global STUB_COMPONENT_VIEW: string = "<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n";
 
 frame isUpper(ch: char) ret bool {
@@ -324,6 +332,10 @@ struct MakeCommands {
         console.register("make:rule", "Create a new validation rule <Name>", this.makeRule);
         console.register("make:cast", "Create a new custom Eloquent cast <Name>", this.makeCast);
         console.register("make:component", "Create a new view component <Name> [--view]", this.makeComponent);
+        console.register("make:enum", "Create a new enum <Name> [--string|--int]", this.makeEnum);
+        console.register("make:class", "Create a new class <Name> [--invokable]", this.makeClass);
+        console.register("make:interface", "Create a new interface (spec) <Name>", this.makeInterface);
+        console.register("make:exception", "Create a new custom exception <Name> [--render] [--report]", this.makeException);
         console.register("lang:publish", "Publish all language files that are available for customization [--existing] [--force]", this.langPublish);
     }
 
@@ -469,6 +481,129 @@ struct MakeCommands {
             return this.usage("make:cast <StudlyName>");
         }
         if (!this.generate("app/casts", "Cast", STUB_CAST, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # GeneratorCommand's default namespace for enums, classes and
+    # interfaces: `preferred` when the application has that directory,
+    # otherwise app/.
+    frame appDirectory(this: *MakeCommands, preferred: string, second: string) ret string {
+        local folder: StringBuilder = StringBuilder.new(64);
+        this.path(&folder, preferred);
+        local found: bool = FS.exists(folder.toString());
+        folder.clear();
+        this.path(&folder, second);
+        local foundSecond: bool = FS.exists(folder.toString());
+        folder.destroy();
+        if (found) {
+            return preferred;
+        }
+        if (foundSecond) {
+            return second;
+        }
+        return "app";
+    }
+
+    # Laravel's make:enum: an enum in app/enums/ (or app/enumerations/, or
+    # app/). --string and --int describe a backed enum, whose values
+    # EnumCast.backedBy lists.
+    frame makeEnum(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--string --int") || (hasFlag(argc, argv, 1, "--string") && hasFlag(argc, argv, 1, "--int"))) {
+            return this.usage("make:enum <StudlyName> [--string|--int]");
+        }
+        local template: string = STUB_ENUM;
+        local backing: string = "";
+        if (hasFlag(argc, argv, 1, "--string")) {
+            template = STUB_BACKED_ENUM;
+            backing = "string";
+        } else if (hasFlag(argc, argv, 1, "--int")) {
+            template = STUB_BACKED_ENUM;
+            backing = "integer";
+        }
+        if (!this.generate(this.appDirectory("app/enums", "app/enumerations"), "Enum", template, argv[0], "", backing, "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:class: a struct with a constructor in app/;
+    # --invokable adds invoke().
+    frame makeClass(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--invokable")) {
+            return this.usage("make:class <StudlyName> [--invokable]");
+        }
+        local template: string = STUB_CLASS;
+        if (hasFlag(argc, argv, 1, "--invokable")) {
+            template = STUB_INVOKABLE_CLASS;
+        }
+        if (!this.generate("app", "Class", template, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:interface: a spec in app/contracts/ (or
+    # app/interfaces/, or app/).
+    frame makeInterface(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc != 1) || !validStudly(argv[0])) {
+            return this.usage("make:interface <StudlyName>");
+        }
+        if (!this.generate(this.appDirectory("app/contracts", "app/interfaces"), "Interface", STUB_INTERFACE, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:exception in app/exceptions/: raise() and matches()
+    # for the thrown message, plus --report and --render callbacks and a
+    # register(exceptions) that installs them.
+    frame makeException(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--render --report")) {
+            return this.usage("make:exception <StudlyName> [--render] [--report]");
+        }
+        local report: bool = hasFlag(argc, argv, 1, "--report");
+        local render: bool = hasFlag(argc, argv, 1, "--render");
+        local extra: StringBuilder = StringBuilder.new(512);
+        local extraOwner: *StringBuilder = &extra;
+        defer extraOwner.destroy();
+        if (report) {
+            extra.append(STUB_EXCEPTION_REPORT);
+        }
+        if (render) {
+            extra.append(STUB_EXCEPTION_RENDER);
+        }
+        if (report || render) {
+            extra.append("\n# Installs the exception's callbacks on the handler.\nframe register(exceptions: *Exceptions) {\n");
+            if (report) {
+                extra.append("    exceptions.reportable(report);\n");
+            }
+            if (render) {
+                extra.append("    exceptions.renderable(render);\n");
+            }
+            extra.append("}\n");
+        }
+        local template: StringBuilder = StringBuilder.new(1024);
+        local templateOwner: *StringBuilder = &template;
+        defer templateOwner.destroy();
+        if (render) {
+            template.append("import [Request], [Response] from \"bpl-laravel\";\n");
+        }
+        if (report || render) {
+            template.append("import [Exceptions] from \"bpl-laravel/exceptions\";\n");
+        }
+        template.append(STUB_EXCEPTION);
+        if (report) {
+            template.append("export report;\n");
+        }
+        if (render) {
+            template.append("export render;\n");
+        }
+        if (report || render) {
+            template.append("export register;\n");
+        }
+        if (!this.generate("app/exceptions", "Exception", template.toString(), argv[0], "", "", extra.toString())) {
             return 1;
         }
         return 0;
