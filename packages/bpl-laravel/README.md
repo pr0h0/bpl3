@@ -211,7 +211,7 @@ keep a pointer to it.
 
 **Channels.**
 
-- Drivers: `single`, `daily`, `stack`, `errorlog`, and `monolog` with the
+- Drivers: `single`, `daily`, `stack`, `errorlog`, `syslog`, and `monolog` with the
   `StreamHandler` (`with.stream` set to a path, `php://stderr` or
   `php://stdout`) or `NullHandler`. Handler and processor names may be
   short or fully qualified.
@@ -221,7 +221,15 @@ keep a pointer to it.
 - A stack combines its channels' handlers, each with its own level.
 - `errorlog` writes to stderr with the extra line break PHP's CLI
   `error_log` adds.
-- `syslog` is not supported.
+- `syslog` sends each formatted record to `syslog(3)` as Monolog's
+  `SyslogHandler` does, with `LOG_PID`, the app name in kebab case as the
+  ident (`Str::snake(app.name, '-')`), and priorities from `LOG_DEBUG` to
+  `LOG_EMERG`. `facility` takes a `LOG_*` value or a name such as
+  `local0`, and defaults to `LOG_USER`. Another value fails with
+  Monolog's `Unknown facility value "x" given`, logged as an
+  `UnexpectedValueException` by the emergency logger.
+  `logs.useSyslog(sink)` replaces `syslog(3)` with a
+  `Func<void>(ident, facility, priority, message)` for tests.
 
 **Format.** Each record is Monolog's
 `[%datetime%] %channel%.%level_name%: %message% %context% %extra%` with

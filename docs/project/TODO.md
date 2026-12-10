@@ -185,10 +185,10 @@ describes shipped APIs.
       by the remaining components
       that take settings as arguments (database paths, session options).
       `bpl-laravel/log` has Laravel's LogManager and Log facade over
-      config/logging.php: single, daily (with rotation), stack, errorlog and
-      monolog stream/null channels, Monolog's line format, placeholders,
-      channel and shared context, MessageLogged listeners and the
-      emergency logger. Still open: syslog, Slack/Papertrail handlers,
+      config/logging.php: single, daily (with rotation), stack, errorlog,
+      syslog and monolog stream/null channels, Monolog's line format,
+      placeholders, channel and shared context, MessageLogged listeners
+      and the emergency logger. Still open: Slack/Papertrail handlers,
       custom drivers and `tap`, non-UTC timezones, and exception stack
       traces in context.
       `bpl-laravel/exceptions` has Laravel's exception handler: `abort`,

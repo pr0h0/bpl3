@@ -19,6 +19,9 @@ import free, malloc, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern time(t: *long) ret long;
 extern write(fd: int, data: string, length: long) ret long;
+extern openlog(ident: string, option: int, facility: int);
+extern syslog(priority: int, format: string, ...);
+extern closelog();
 
 export [Log];
 export [LogManager];
@@ -34,6 +37,14 @@ global LOG_HANDLER_DAILY: int = 2;
 global LOG_HANDLER_STDERR: int = 3;
 global LOG_HANDLER_STDOUT: int = 4;
 global LOG_HANDLER_ERRORLOG: int = 5;
+# Monolog's SyslogHandler: `path` holds the ident and `days` the facility.
+global LOG_HANDLER_SYSLOG: int = 6;
+global LOG_SYSLOG_NAMES: string[20] = ["auth", "authpriv", "cron", "daemon", "kern", "lpr", "mail", "news", "syslog", "user", "uucp", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7", ""];
+global LOG_SYSLOG_VALUES: int[20] = [32, 80, 72, 24, 0, 48, 16, 56, 40, 8, 64, 128, 136, 144, 152, 160, 168, 176, 184, -1];
+# Where syslog records go when LOG_SYSLOG_REPLACED: (ident, facility,
+# priority, message). Otherwise they go to syslog(3).
+global LOG_SYSLOG_REPLACED: bool = false;
+global LOG_SYSLOG_SINK: Func<void>(string, int, int, string);
 
 # The manager the Log facade uses: the bound one, else a default manager
 # for the working directory, created on first use.
@@ -42,8 +53,20 @@ global LOG_DEFAULT_MANAGER: *LogManager = nullptr;
 
 # The text of the last error logging threw, valid until the next one.
 global LOG_FAILURE: string = nullptr;
+# The PHP exception class of the last logRaise, for the emergency entry.
+global LOG_FAILURE_CLASS: string = "InvalidArgumentException";
+
+# Throws Monolog's UnexpectedValueException with `text`.
+frame logRaiseUnexpected(text: string) {
+    logRaiseClass("UnexpectedValueException", text);
+}
 
 frame logRaise(text: string) {
+    logRaiseClass("InvalidArgumentException", text);
+}
+
+frame logRaiseClass(className: string, text: string) {
+    LOG_FAILURE_CLASS = className;
     local length: long = strlen(text);
     local copy: string = cast<string>(malloc(length + 1));
     if (copy == nullptr) {
@@ -292,6 +315,77 @@ struct LogListener {
     run: Func<void>(*LogRecord),
 }
 
+# SyslogHandler::write: openlog($ident, LOG_PID, $facility) and
+# syslog($priority, $formatted). The log is closed again so the ident
+# need not outlive the record.
+frame logSyslog(ident: string, facility: int, priority: int, message: string) {
+    openlog(ident, 1, facility);
+    syslog(priority, "%s", message);
+    closelog();
+}
+
+frame logEqualsIgnoreCase(left: string, right: string) ret bool {
+    local i: int = 0;
+    loop ((left[i] != 0) && (right[i] != 0)) {
+        local a: char = left[i];
+        local b: char = right[i];
+        if ((a >= 'A') && (a <= 'Z')) {
+            a = cast<char>(a + 32);
+        }
+        if ((b >= 'A') && (b <= 'Z')) {
+            b = cast<char>(b + 32);
+        }
+        if (a != b) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return left[i] == right[i];
+}
+
+# Str::snake($name, '-'): words joined and lowercased, with a hyphen
+# before each inner uppercase letter.
+frame logSnakeIdent(out: *StringBuilder, name: string) {
+    local lower: bool = true;
+    loop (local i: int = 0; name[i] != 0; i = i + 1) {
+        if (!((name[i] >= 'a') && (name[i] <= 'z'))) {
+            lower = false;
+        }
+    }
+    if (lower) {
+        out.append(name);
+        return;
+    }
+    # ucwords, then drop whitespace.
+    local words: StringBuilder = StringBuilder.new(32);
+    local wordsOwner: *StringBuilder = &words;
+    defer wordsOwner.destroy();
+    local start: bool = true;
+    loop (local i: int = 0; name[i] != 0; i = i + 1) {
+        local ch: char = name[i];
+        if ((ch == ' ') || (ch == '\t') || (ch == '\n') || (ch == '\r') || (ch == cast<char>(11)) || (ch == cast<char>(12))) {
+            start = true;
+            continue;
+        }
+        if (start && (ch >= 'a') && (ch <= 'z')) {
+            ch = cast<char>(ch - 32);
+        }
+        start = false;
+        words.appendChar(ch);
+    }
+    local text: string = words.toString();
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        local ch: char = text[i];
+        if ((i > 0) && (ch >= 'A') && (ch <= 'Z')) {
+            out.appendChar('-');
+        }
+        if ((ch >= 'A') && (ch <= 'Z')) {
+            ch = cast<char>(ch + 32);
+        }
+        out.appendChar(ch);
+    }
+}
+
 # A resolved channel (Illuminate\Log\Logger over a Monolog logger).
 struct Logger {
     manager: *LogManager,
@@ -405,7 +499,7 @@ struct Logger {
                 this.format(&line, level, text, merged);
                 handled = true;
             }
-            this.manager.emit(handler, line.toString());
+            this.manager.emit(handler, line.toString(), level);
         }
         this.manager.dispatch(LOG_LEVEL_NAMES[level], text, merged);
     }
@@ -600,7 +694,14 @@ struct LogManager {
         local exception: StringBuilder = StringBuilder.new(96);
         local owner: *StringBuilder = &exception;
         defer owner.destroy();
-        exception.append("[object] (InvalidArgumentException(code: 0): ");
+        exception.append("[object] (");
+        # Only a logRaise failure knows its class.
+        if (message == LOG_FAILURE) {
+            exception.append(LOG_FAILURE_CLASS);
+        } else {
+            exception.append("InvalidArgumentException");
+        }
+        exception.append("(code: 0): ");
         exception.append(message);
         exception.appendChar(')');
         local context: *JsonValue = JsonValue.newObject();
@@ -668,6 +769,54 @@ struct LogManager {
             logger.addHandler(LOG_HANDLER_DAILY, path.toString(), level, days);
         } else if (strcmp(driver, "errorlog") == 0) {
             logger.addHandler(LOG_HANDLER_ERRORLOG, nullptr, level, 0);
+        } else if (strcmp(driver, "syslog") == 0) {
+            # LogManager::createSyslogDriver: the ident is the snake-cased
+            # app name and the facility defaults to LOG_USER.
+            local facility: int = 8;
+            local configured: *JsonValue = config.get("facility");
+            local numeric: long = 0;
+            if ((configured != nullptr) && (configured.kind == JsonKind.String) && !phpIsIntegerText(configured.text, &numeric)) {
+                facility = -1;
+                loop (local i: int = 0; (LOG_SYSLOG_NAMES[i][0] != 0) && (facility < 0); i = i + 1) {
+                    if (logEqualsIgnoreCase(configured.text, LOG_SYSLOG_NAMES[i])) {
+                        facility = LOG_SYSLOG_VALUES[i];
+                    }
+                }
+            } else if ((configured != nullptr) && (configured.kind != JsonKind.Null)) {
+                facility = logInteger(configured);
+                local known: bool = false;
+                loop (local i: int = 0; LOG_SYSLOG_VALUES[i] >= 0; i = i + 1) {
+                    if (LOG_SYSLOG_VALUES[i] == facility) {
+                        known = true;
+                    }
+                }
+                if (!known) {
+                    facility = -1;
+                }
+            }
+            if (facility < 0) {
+                local text: StringBuilder = StringBuilder.new(48);
+                local owner: *StringBuilder = &text;
+                defer owner.destroy();
+                text.append("Unknown facility value \"");
+                if (configured.kind == JsonKind.String) {
+                    text.append(configured.text);
+                } else {
+                    text.appendLong(cast<long>(logInteger(configured)));
+                }
+                text.append("\" given");
+                logRaiseUnexpected(text.toString());
+            }
+            local ident: StringBuilder = StringBuilder.new(32);
+            local identOwner: *StringBuilder = &ident;
+            defer identOwner.destroy();
+            local appName: *JsonValue = logPath(this.items, "app.name");
+            if ((appName != nullptr) && (appName.kind == JsonKind.String)) {
+                logSnakeIdent(&ident, appName.text);
+            } else {
+                ident.append("laravel");
+            }
+            logger.addHandler(LOG_HANDLER_SYSLOG, ident.toString(), level, facility);
         } else if (strcmp(driver, "monolog") == 0) {
             local handler: string = logString(config, "handler", "");
             local processors: *JsonValue = config.get("processors");
@@ -751,13 +900,23 @@ struct LogManager {
     }
 
     # Writes one formatted record through `handler`.
-    frame emit(this: *LogManager, handler: *LogHandler, line: string) {
+    frame emit(this: *LogManager, handler: *LogHandler, line: string, level: int) {
         if (handler.kind == LOG_HANDLER_STDERR) {
             write(2, line, strlen(line));
             return;
         }
         if (handler.kind == LOG_HANDLER_STDOUT) {
             write(1, line, strlen(line));
+            return;
+        }
+        if (handler.kind == LOG_HANDLER_SYSLOG) {
+            # Monolog's syslog priorities run from LOG_EMERG (0) for
+            # emergency to LOG_DEBUG (7).
+            if (LOG_SYSLOG_REPLACED) {
+                LOG_SYSLOG_SINK(handler.path.toString(), handler.days, 7 - level, line);
+            } else {
+                logSyslog(handler.path.toString(), handler.days, 7 - level, line);
+            }
             return;
         }
         if (handler.kind == LOG_HANDLER_ERRORLOG) {
@@ -820,6 +979,13 @@ struct LogManager {
     }
 
     # Log::listen: called with every MessageLogged event.
+    # Sends syslog records to `sink` (ident, facility, priority, message)
+    # instead of syslog(3), for tests.
+    frame useSyslog(this: *LogManager, sink: Func<void>(string, int, int, string)) {
+        LOG_SYSLOG_SINK = sink;
+        LOG_SYSLOG_REPLACED = true;
+    }
+
     frame listen(this: *LogManager, listener: Func<void>(*LogRecord)) {
         this.listeners.push(LogListener { run: listener });
     }

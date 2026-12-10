@@ -21,7 +21,8 @@ const skip =
 // with rotation, monolog stream and null handlers, errorlog), Monolog's line
 // format with Laravel's date format and inline line breaks, placeholder
 // replacement, channel and shared context merged as array_merge does,
-// MessageLogged listeners, the Log facade, and the emergency logger for
+// MessageLogged listeners, the syslog driver (ident from the app name,
+// facility names and LOG_USER, priorities, unknown facilities), the Log facade, and the emergency logger for
 // undefined channels, unsupported drivers, invalid levels and bad handlers.
 // The second run has no bound configuration and uses the env defaults.
 const source = String.raw`import [Config] from "bpl-laravel/config";
@@ -43,8 +44,17 @@ frame heard(record: *LogRecord) {
     printf("event %s: %s (%d context)\n", record.level, record.message, count);
 }
 
+frame syslogSink(ident: string, facility: int, priority: int, message: string) {
+    printf("syslog %s %d %d %s", ident, facility, priority, message);
+}
+
 frame define(config: *Config) {
     config.setString("app.env", "testing");
+    config.setString("app.name", "BPL Notes");
+    config.setString("logging.channels.sys.driver", "syslog");
+    config.setString("logging.channels.sys.facility", "Local0");
+    config.setString("logging.channels.badfacility.driver", "syslog");
+    config.setString("logging.channels.badfacility.facility", "nope");
     config.setString("logging.channels.audit.driver", "single");
     config.setString("logging.channels.audit.path", "storage/logs/audit.log");
     config.setString("logging.channels.audit.level", "warning");
@@ -116,6 +126,10 @@ frame main(argc: int, _argv: *string) ret int {
     logs.channel("out").alert("to stdout", nullptr);
     logs.channel("stderr").critical("to stderr", nullptr);
     logs.channel("errorlog").notice("to error_log", nullptr);
+    logs.useSyslog(syslogSink);
+    logs.channel("syslog").warning("to syslog", nullptr);
+    logs.channel("sys").debug("to local0", nullptr);
+    logs.channel("badfacility").info("after badfacility", nullptr);
     logs.channel("missing").info("after missing", nullptr);
     logs.channel("weird").info("after weird", nullptr);
     logs.channel("loud").info("after loud", nullptr);
@@ -138,7 +152,7 @@ frame main(argc: int, _argv: *string) ret int {
 `;
 
 const boundStdout =
-  '[2026-12-10 02:40:00] testing.ALERT: to stdout {"request":"abc"} \ndefault=stack\nevent info: User {id} ({name}) tags {tags} ok={ok} none={none} ratio={ratio} {missing} (8 context)\nevent debug: plain message (0 context)\nevent warning: {{id}} braces {id (8 context)\nevent notice: via log() (0 context)\nlog() threw Call to undefined method Monolog\\Logger::loud()\nevent error: with contexts (2 context)\nevent error: list context (4 context)\nevent error: after withoutContext (0 context)\nevent info: filtered out (1 context)\nevent warning: kept {user} (2 context)\nevent emergency: multi\nline (1 context)\nevent info: plain {id} (9 context)\nevent emergency: discarded (1 context)\nevent alert: to stdout (1 context)\nevent critical: to stderr (1 context)\nevent notice: to error_log (1 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after missing (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after weird (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after loud (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after badhandler (0 context)\nevent error: stacked (1 context)\nevent info: day one (1 context)\nevent info: day two (1 context)\nevent info: day three (1 context)\nevent info: facade {id} (8 context)\nevent error: facade audit (1 context)\n';
+  '[2026-12-10 02:40:00] testing.ALERT: to stdout {"request":"abc"} \ndefault=stack\nevent info: User {id} ({name}) tags {tags} ok={ok} none={none} ratio={ratio} {missing} (8 context)\nevent debug: plain message (0 context)\nevent warning: {{id}} braces {id (8 context)\nevent notice: via log() (0 context)\nlog() threw Call to undefined method Monolog\\Logger::loud()\nevent error: with contexts (2 context)\nevent error: list context (4 context)\nevent error: after withoutContext (0 context)\nevent info: filtered out (1 context)\nevent warning: kept {user} (2 context)\nevent emergency: multi\nline (1 context)\nevent info: plain {id} (9 context)\nevent emergency: discarded (1 context)\nevent alert: to stdout (1 context)\nevent critical: to stderr (1 context)\nevent notice: to error_log (1 context)\nsyslog b-p-l-notes 8 4 [2026-12-10 02:40:00] testing.WARNING: to syslog {"request":"abc"} \nevent warning: to syslog (1 context)\nsyslog b-p-l-notes 128 7 [2026-12-10 02:40:00] testing.DEBUG: to local0 {"request":"abc"} \nevent debug: to local0 (1 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after badfacility (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after missing (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after weird (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after loud (0 context)\nevent emergency: Unable to create configured logger. Using emergency logger. (1 context)\nevent info: after badhandler (0 context)\nevent error: stacked (1 context)\nevent info: day one (1 context)\nevent info: day two (1 context)\nevent info: day three (1 context)\nevent info: facade {id} (8 context)\nevent error: facade audit (1 context)\n';
 const boundStderr =
   '[2026-12-10 02:40:00] testing.CRITICAL: to stderr {"request":"abc"} \n[2026-12-10 02:40:00] testing.NOTICE: to error_log {"request":"abc"} \n\n';
 const boundFiles: Record<string, string> = {
@@ -150,7 +164,7 @@ const boundFiles: Record<string, string> = {
   "storage/logs/audit.log":
     '[2026-12-10 02:40:00] testing.WARNING: kept {user} {"request":"abc","user":1} \n[2026-12-10 02:40:00] testing.EMERGENCY: multi\nline {"request":"abc"} \n[2026-12-10 02:40:00] testing.ERROR: stacked {"request":"abc"} \n[2026-12-12 02:40:00] testing.ERROR: facade audit {"request":"abc"} \n',
   "storage/logs/laravel.log":
-    '[2026-12-10 02:40:00] testing.INFO: User 7 (Ada) tags array["a","b"] ok=1 none= ratio=2 {missing} {"id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n[2026-12-10 02:40:00] testing.DEBUG: plain message  \n[2026-12-10 02:40:00] testing.WARNING: {7} braces {id {"id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n[2026-12-10 02:40:00] testing.NOTICE: via log()  \n[2026-12-10 02:40:00] testing.ERROR: with contexts {"request":"abc","user":1} \n[2026-12-10 02:40:00] testing.ERROR: list context {"request":"abc","user":1,"0":1,"1":2} \n[2026-12-10 02:40:00] testing.ERROR: after withoutContext  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): Log [missing] is not defined.)"} \n[2026-12-10 02:40:00] testing.INFO: after missing  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): Driver [weird] is not supported.)"} \n[2026-12-10 02:40:00] testing.INFO: after weird  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): Invalid log level.)"} \n[2026-12-10 02:40:00] testing.INFO: after loud  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): FancyHandler must be an instance of Monolog\\\\Handler\\\\HandlerInterface)"} \n[2026-12-10 02:40:00] testing.INFO: after badhandler  \n[2026-12-12 02:40:00] testing.INFO: facade 7 {"id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n',
+    '[2026-12-10 02:40:00] testing.INFO: User 7 (Ada) tags array["a","b"] ok=1 none= ratio=2 {missing} {"id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n[2026-12-10 02:40:00] testing.DEBUG: plain message  \n[2026-12-10 02:40:00] testing.WARNING: {7} braces {id {"id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n[2026-12-10 02:40:00] testing.NOTICE: via log()  \n[2026-12-10 02:40:00] testing.ERROR: with contexts {"request":"abc","user":1} \n[2026-12-10 02:40:00] testing.ERROR: list context {"request":"abc","user":1,"0":1,"1":2} \n[2026-12-10 02:40:00] testing.ERROR: after withoutContext  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (UnexpectedValueException(code: 0): Unknown facility value \\"nope\\" given)"} \n[2026-12-10 02:40:00] testing.INFO: after badfacility  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): Log [missing] is not defined.)"} \n[2026-12-10 02:40:00] testing.INFO: after missing  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): Driver [weird] is not supported.)"} \n[2026-12-10 02:40:00] testing.INFO: after weird  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): Invalid log level.)"} \n[2026-12-10 02:40:00] testing.INFO: after loud  \n[2026-12-10 02:40:00] testing.EMERGENCY: Unable to create configured logger. Using emergency logger. {"exception":"[object] (InvalidArgumentException(code: 0): FancyHandler must be an instance of Monolog\\\\Handler\\\\HandlerInterface)"} \n[2026-12-10 02:40:00] testing.INFO: after badhandler  \n[2026-12-12 02:40:00] testing.INFO: facade 7 {"id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n',
   "storage/logs/plain.log":
     '[2026-12-10 02:40:00] testing.INFO: plain {id} {"request":"abc","id":7,"name":"Ada","tags":["a","b"],"url":"http://x/y","ratio":2.0,"ok":true,"none":null,"text":"line1\nline2 \u00fcn\u00ef"} \n[2026-12-10 02:40:00] testing.ERROR: stacked {"request":"abc"} \n',
 };
