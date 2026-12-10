@@ -2253,8 +2253,8 @@ value)`, `@yield('name', default)`, and layout sections ending in
 null pointers are `null`. Displaying a struct or array is an error.
 Like Blade, a directive or component tag consumes the newline that follows
 it. Syntax and runtime errors throw, and `views.lastError` holds the view
-name, line, and message. `@php`, `@aware`, the `@component` directive,
-and class-based components are not supported and are reported as errors.
+name, line, and message. `@php`, the `@component` directive, and
+class-based components are not supported and are reported as errors.
 
 ### Components
 
@@ -2300,6 +2300,18 @@ renders `components/alert.blade.html`, `<x-forms.input>` renders
   `<x-slot name="name">` fills `$name`. Slots are trimmed, rendered
   markup that `{{ }}` writes unescaped; `isEmpty()`, `isNotEmpty()`, and
   `hasActualContent()` test them.
+- `@aware(['color' => 'gray'])` lets a child component read data from its
+  parents, as Laravel's `getConsumableComponentData` does:
+  - The attribute passed to the child itself wins.
+  - Otherwise the value passed to the nearest enclosing component
+    applies. Slot content renders inside its component, so
+    `<x-menu color="purple"><x-menu.item/></x-menu>` gives the item
+    `purple`.
+  - Otherwise the default applies, or null for an unkeyed name.
+  - A parent's `@props` default that was not passed is not visible.
+  - `@aware` does not remove names from `$attributes`. List them in
+    `@props` for that.
+- Class-based components are not supported.
 
 ## Mail
 

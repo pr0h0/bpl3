@@ -247,8 +247,9 @@ describes shipped APIs.
       conditions are implemented, as are `@for`, `@while`, `@auth`/`@guest`
       with registered guards, and `@can`/`@cannot`/`@canany` with typed
       abilities. `Route::view` routes render a view with optional data and
-      status, passing route parameters as view variables. Class-based
-      components and `@aware` remain open.
+      status, passing route parameters as view variables. `@aware` reads
+      data passed to enclosing components. Class-based components remain
+      open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input

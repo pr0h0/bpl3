@@ -898,6 +898,8 @@ global NODE_CLASS: int = 24;
 global NODE_FLAG: int = 25;
 # @for (`keyName` is the variable) and @while (no variable).
 global NODE_FOR: int = 26;
+# @aware: `expr` is the array of names and defaults.
+global NODE_AWARE: int = 27;
 
 # Iterations allowed for one @for or @while, standing in for PHP's
 # execution time limit.
@@ -1453,6 +1455,16 @@ struct TemplateParser {
             this.append(props);
             props.expr = parseExpression(this.source, argsStart, argsEnd);
             checkNameArray(props.expr, "Blade @props expects an array of names and defaults");
+            return;
+        }
+        if (strcmp(n, "aware") == 0) {
+            if (!hasArgs) {
+                throw "Blade directive expects arguments";
+            }
+            local aware: *Node = newNode(NODE_AWARE, line);
+            this.append(aware);
+            aware.expr = parseExpression(this.source, argsStart, argsEnd);
+            checkNameArray(aware.expr, "Blade @aware expects an array of names and defaults");
             return;
         }
         if ((strcmp(n, "push") == 0) || (strcmp(n, "prepend") == 0) || (strcmp(n, "pushOnce") == 0) || (strcmp(n, "prependOnce") == 0)) {
@@ -2015,15 +2027,7 @@ struct TemplateParser {
                 return true;
             }
         }
-        # Directives Laravel provides that this engine does not, so they are
-        # reported instead of being copied into the page.
-        local unsupported: string[1] = ["aware"];
-        loop (local j: int = 0; j < 1; j = j + 1) {
-            if (strcmp(unsupported[j], name) == 0) {
-                return true;
-            }
-        }
-        return false;
+        return strcmp(name, "aware") == 0;
     }
 
     frame parse(this: *TemplateParser) {
@@ -2253,6 +2257,9 @@ struct RenderContext {
     onces: Array<ulong>,
     # Route::view: route parameters are view variables after the data.
     routeVariables: bool,
+    # The attribute bags passed to the components being rendered, outermost
+    # first, for @aware.
+    componentBags: Array<int>,
 
     frame destroy(this: *RenderContext) {
         this.scope.destroy();
@@ -2269,6 +2276,7 @@ struct RenderContext {
         }
         this.stacks.destroy();
         this.onces.destroy();
+        this.componentBags.destroy();
         loop (local i: int = 0; i < this.sections.len(); i = i + 1) {
             this.sections.getRef(i).content.destroy();
         }
@@ -2987,6 +2995,8 @@ struct RenderContext {
             this.renderFor(node, out);
         } else if (kind == NODE_CLASS) {
             this.renderClass(node, out);
+        } else if (kind == NODE_AWARE) {
+            this.applyAware(node);
         } else if (kind == NODE_FLAG) {
             if (truthy(this.evaluate(node.expr))) {
                 out.append(node.text.data);
@@ -3221,6 +3231,41 @@ struct RenderContext {
         return rest;
     }
 
+    # @aware: each name takes the attribute passed to this component, else
+    # the one passed to the nearest enclosing component, else its default.
+    # Defaults from an ancestor's @props are not passed data.
+    frame applyAware(this: *RenderContext, node: *Node) {
+        local entries: *Expr = node.expr;
+        loop (local j: int = 0; j < entries.args.len(); j = j + 1) {
+            local fallback: *Expr = nullptr;
+            local name: string = nullptr;
+            if (entries.keys.get(j) != nullptr) {
+                name = entries.keys.get(j).literal.text;
+                fallback = entries.args.get(j);
+            } else {
+                name = entries.args.get(j).literal.text;
+            }
+            local found: bool = false;
+            local level: int = this.componentBags.len() - 1;
+            loop ((level >= 0) && !found) {
+                local bag: int = this.componentBags.get(level);
+                local index: int = this.bagFind(bag, name, true);
+                if (index >= 0) {
+                    this.scope.push(Binding { name: name, value: this.bags.getRef(bag).raw.get(index) });
+                    found = true;
+                }
+                level = level - 1;
+            }
+            if (!found) {
+                if (fallback != nullptr) {
+                    this.scope.push(Binding { name: name, value: this.evaluate(fallback) });
+                } else {
+                    this.scope.push(Binding { name: name, value: nullValue() });
+                }
+            }
+        }
+    }
+
     # Renders an anonymous component from resources/views/components. The
     # component sees only its attributes, props, slots and $attributes.
     frame renderComponent(this: *RenderContext, node: *Node, out: *StringBuilder) {
@@ -3239,6 +3284,9 @@ struct RenderContext {
             }
             this.bagAdd(bag, attribute.text.data, raw, safe);
         }
+        # The slot content renders inside this component, as Blade compiles
+        # it between startComponent and endComponent.
+        this.componentBags.push(bag);
         local slots: Array<Binding> = Array<Binding>.new(4);
         local slotsOwner: *Array<Binding> = &slots;
         defer slotsOwner.destroy();
@@ -3305,6 +3353,7 @@ struct RenderContext {
         this.enterTemplate();
         this.renderNodes(&template.nodes, out);
         this.depth = this.depth - 1;
+        this.componentBags.pop();
         this.template = savedTemplate;
         this.root = savedRoot;
         this.rootInfo = savedRootInfo;
@@ -4204,7 +4253,7 @@ struct Views {
 
     frame renderWith(this: *Views, request: *Request, name: string, data: ulong, info: *TypeInfo, routeVariables: bool) ret String {
         local template: *Template = this.load(name);
-        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2), routeVariables: routeVariables };
+        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2), routeVariables: routeVariables, componentBags: Array<int>.new(2) };
         local contextOwner: *RenderContext = &context;
         defer contextOwner.destroy();
         local out: StringBuilder = StringBuilder.new(1024);
