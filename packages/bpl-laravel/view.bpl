@@ -2,24 +2,27 @@ import [Request], [Response], [Routes], [RouteInfo], [RouteGroup], [RouteDefinit
 import session, csrfToken, oldInput from "./session.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
 import [ViewRecorder] from "./src/view_recorder.bpl";
+import phpIsNumericText, phpNumberText from "./src/php_value.bpl";
 import [TypeInfo], [FieldInfo], {TYPE_KIND_PRIMITIVE}, {TYPE_KIND_STRUCT}, {TYPE_KIND_ARRAY}, {TYPE_KIND_POINTER}, {TYPE_KIND_ENUM} from "std/reflection.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import malloc, free, strcmp, strlen, strncmp from "std/c.bpl";
+import malloc, free, memcpy, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern __bpl_read_file(path: string, data: *string, length: *int) ret int;
 extern snprintf(out: string, size: long, format: string, ...) ret int;
 
 export [Views];
+export [ComponentRegistration];
 
 # ---------------------------------------------------------------------------
 # Values
 # ---------------------------------------------------------------------------
 
 global VALUE_NULL: int = 0;
+global COMPONENT_PROPERTY_ERROR: char[192];
 global VALUE_BOOL: int = 1;
 global VALUE_INT: int = 2;
 global VALUE_FLOAT: int = 3;
@@ -3268,8 +3271,91 @@ struct RenderContext {
 
     # Renders an anonymous component from resources/views/components. The
     # component sees only its attributes, props, slots and $attributes.
+    # Assigns an attribute to a class component's property the way PHP
+    # coerces a constructor argument: numeric strings for numbers, PHP
+    # truthiness for booleans, and matching types for structs and pointers.
+    frame storeField(this: *RenderContext, address: ulong, info: *TypeInfo, value: Value, name: string) {
+        local kind: int = value.kind;
+        if (info.kind == TYPE_KIND_PRIMITIVE) {
+            if (named(info, "string")) {
+                if ((kind == VALUE_REF) || (kind == VALUE_BAG) || (kind == VALUE_LOOP)) {
+                    this.failProperty(name);
+                }
+                local text: Value = this.stringify(value);
+                *cast<*string>(address) = text.text;
+                return;
+            }
+            if (named(info, "bool")) {
+                *cast<*bool>(address) = truthy(value);
+                return;
+            }
+            if ((kind == VALUE_STRING) && phpIsNumericText(value.text)) {
+                local number: double = phpNumberText(value.text);
+                value = floatValue(number);
+                if ((number == cast<double>(cast<long>(number))) && !named(info, "float") && !named(info, "double") && !named(info, "f64") && !named(info, "f32")) {
+                    value = intValue(cast<long>(number));
+                }
+                kind = value.kind;
+            }
+            if ((kind != VALUE_INT) && (kind != VALUE_FLOAT) && (kind != VALUE_BOOL)) {
+                this.failProperty(name);
+            }
+            local whole: long = value.number;
+            local real: double = cast<double>(value.number);
+            if (kind == VALUE_FLOAT) {
+                whole = cast<long>(value.real);
+                real = value.real;
+            }
+            if (named(info, "float") || named(info, "double") || named(info, "f64")) {
+                *cast<*double>(address) = real;
+            } else if (named(info, "f32")) {
+                *cast<*f32>(address) = cast<f32>(real);
+            } else if (named(info, "long") || named(info, "i64") || named(info, "ulong") || named(info, "u64")) {
+                *cast<*long>(address) = whole;
+            } else if (named(info, "int") || named(info, "i32") || named(info, "uint") || named(info, "u32")) {
+                *cast<*int>(address) = cast<int>(whole);
+            } else if (named(info, "short") || named(info, "i16") || named(info, "ushort") || named(info, "u16")) {
+                *cast<*i16>(address) = cast<i16>(whole);
+            } else if (named(info, "char") || named(info, "i8") || named(info, "uchar") || named(info, "u8")) {
+                *cast<*i8>(address) = cast<i8>(whole);
+            } else {
+                this.failProperty(name);
+            }
+            return;
+        }
+        if (info.kind == TYPE_KIND_POINTER) {
+            if (kind == VALUE_NULL) {
+                *cast<*ulong>(address) = 0;
+                return;
+            }
+            if ((kind == VALUE_REF) && sameType(value.info, info.element_type)) {
+                *cast<*ulong>(address) = value.address;
+                return;
+            }
+            this.failProperty(name);
+        }
+        if ((kind == VALUE_REF) && sameType(value.info, info)) {
+            memcpy(cast<*void>(address), cast<*void>(value.address), info.size);
+            return;
+        }
+        this.failProperty(name);
+    }
+
+    # The message outlives the render (thrown strings must), so it is kept
+    # in a module buffer.
+    frame failProperty(this: *RenderContext, name: string) {
+        snprintf(cast<string>(&COMPONENT_PROPERTY_ERROR[0]), 192, "Cannot assign the attribute to component property %s", name);
+        this.fail(cast<string>(&COMPONENT_PROPERTY_ERROR[0]));
+    }
+
     frame renderComponent(this: *RenderContext, node: *Node, out: *StringBuilder) {
-        local template: *Template = this.componentTemplate(node);
+        local klass: *ComponentClass = this.views.componentClass(node.text.data);
+        local template: *Template = nullptr;
+        if (klass != nullptr) {
+            template = this.views.load(klass.view.data);
+        } else {
+            template = this.componentTemplate(node);
+        }
         if (template.parent.data != nullptr) {
             this.fail("A component view cannot use @extends");
         }
@@ -3328,6 +3414,58 @@ struct RenderContext {
         this.root = 0;
         this.rootInfo = nullptr;
         this.template = template;
+        # A class component's instance: the defaults, then the attributes
+        # named like its fields; the rest stay in $attributes.
+        local instance: *void = nullptr;
+        local instanceOwner: **void = &instance;
+        defer {
+            free(instanceOwner[0]);
+        }
+        if (klass != nullptr) {
+            instance = malloc(klass.size);
+            if (instance == nullptr) {
+                this.fail("Cannot allocate a view component");
+            }
+            memcpy(instance, klass.defaults, klass.size);
+            local taken: Array<bool> = Array<bool>.new(4);
+            local takenOwner: *Array<bool> = &taken;
+            defer takenOwner.destroy();
+            loop (local t: int = 0; t < this.bagSize(bag); t = t + 1) {
+                taken.push(false);
+            }
+            loop (local f: int = 0; f < klass.info.num_fields; f = f + 1) {
+                local field: *FieldInfo = &klass.info.fields[f];
+                local found: int = this.bagFind(bag, field.name, true);
+                if (found >= 0) {
+                    taken.set(found, true);
+                    this.storeField(cast<ulong>(instance) + field.offset, field.type_info, this.bags.getRef(bag).raw.get(found), field.name);
+                }
+            }
+            local rest: int = this.newBag();
+            loop (local r: int = 0; r < taken.len(); r = r + 1) {
+                if (!taken.get(r)) {
+                    local source: *AttributeBag = this.bags.getRef(bag);
+                    this.bagAdd(rest, source.names.get(r), source.raw.get(r), source.safe.get(r));
+                }
+            }
+            bag = rest;
+            local mount: Lambda<void>(ulong) = klass.mount;
+            mount(cast<ulong>(instance));
+            local shouldRender: Lambda<bool>(ulong) = klass.shouldRender;
+            if (!shouldRender(cast<ulong>(instance))) {
+                this.componentBags.pop();
+                this.template = savedTemplate;
+                this.root = savedRoot;
+                this.rootInfo = savedRootInfo;
+                this.switches = savedSwitches;
+                this.repeats = savedRepeats;
+                this.loopBase = savedLoopBase;
+                this.scopeBase = savedScopeBase;
+                return;
+            }
+            this.root = cast<ulong>(instance);
+            this.rootInfo = klass.info;
+        }
         local props: *Node = nullptr;
         loop (local k: int = 0; (k < template.nodes.len()) && (props == nullptr); k = k + 1) {
             if (template.nodes.get(k).kind == NODE_PROPS) {
@@ -3337,8 +3475,9 @@ struct RenderContext {
         if (props != nullptr) {
             this.line = props.line;
             bag = this.applyProps(props, bag);
-        } else {
-            # Without @props every attribute is also a variable.
+        } else if (klass == nullptr) {
+            # Without @props every attribute of an anonymous component is
+            # also a variable.
             loop (local a: int = 0; a < this.bagSize(bag); a = a + 1) {
                 local variable: string = this.keepName(this.bagName(bag, a));
                 if (variable != nullptr) {
@@ -3921,6 +4060,63 @@ struct AbilityAdapter<T> {
     }
 }
 
+# The mount and shouldRender hooks of a class-based component, adapted to
+# the reflected instance address.
+struct ComponentHooks<T> {
+    mountHook: Option<Lambda<void>(*T)>,
+    renderHook: Option<Lambda<bool>(*T)>,
+
+    frame mount(this: *ComponentHooks<T>, address: ulong) {
+        if (this.mountHook.isSome()) {
+            local hook: Lambda<void>(*T) = this.mountHook.unwrap();
+            hook(cast<*T>(address));
+        }
+    }
+
+    frame shouldRender(this: *ComponentHooks<T>, address: ulong) ret bool {
+        if (this.renderHook.isSome()) {
+            local hook: Lambda<bool>(*T) = this.renderHook.unwrap();
+            return hook(cast<*T>(address));
+        }
+        return true;
+    }
+
+    frame release(this: *ComponentHooks<T>) {
+        free(cast<*void>(this));
+    }
+}
+
+# A class-based component registered with Views.component; owned by its
+# Views.
+struct ComponentClass {
+    tag: String,
+    view: String,
+    info: *TypeInfo,
+    size: ulong,
+    defaults: *void,
+    mount: Lambda<void>(ulong),
+    shouldRender: Lambda<bool>(ulong),
+    release: Lambda<void>(),
+}
+
+# What Views.component returns: sets the component's hooks.
+struct ComponentRegistration<T> {
+    hooks: *ComponentHooks<T>,
+
+    # Runs after the attributes fill the properties, as the body of the
+    # class's constructor would (derived properties, validation).
+    frame mount(this: ComponentRegistration<T>, hook: Lambda<void>(*T)) ret ComponentRegistration<T> {
+        this.hooks.mountHook = Option<Lambda<void>(*T)>.Some(hook);
+        return this;
+    }
+
+    # Component::shouldRender(): false renders nothing.
+    frame shouldRender(this: ComponentRegistration<T>, hook: Lambda<bool>(*T)) ret ComponentRegistration<T> {
+        this.hooks.renderHook = Option<Lambda<bool>(*T)>.Some(hook);
+        return this;
+    }
+}
+
 frame sameType(left: *TypeInfo, right: *TypeInfo) ret bool {
     if ((left == nullptr) || (right == nullptr)) {
         return left == right;
@@ -3960,12 +4156,13 @@ struct Views {
     translator: *Translator,
     recorder: *ViewRecorder,
     viewRoutes: Array<*ViewRoute>,
+    classes: Array<ComponentClass>,
 
     frame new(root: string) ret Views {
         if ((root == nullptr) || (root[0] == 0)) {
             throw "Missing views directory";
         }
-        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr, viewRoutes: Array<*ViewRoute>.new(0) };
+        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr, viewRoutes: Array<*ViewRoute>.new(0), classes: Array<ComponentClass>.new(0) };
     }
 
     # Records each view rendered for a request (respond, renderFor) with
@@ -4001,6 +4198,53 @@ struct Views {
             free(cast<*void>(route));
         }
         this.viewRoutes.destroy();
+        loop (local i: int = 0; i < this.classes.len(); i = i + 1) {
+            local klass: *ComponentClass = this.classes.getRef(i);
+            klass.tag.destroy();
+            klass.view.destroy();
+            free(klass.defaults);
+            local release: Lambda<void>() = klass.release;
+            release();
+        }
+        this.classes.destroy();
+    }
+
+    # A class-based component (Blade::component('alert', Alert::class)):
+    # <x-tag> renders `view` with a copy of `defaults` whose fields are
+    # filled from the attributes of the same name (kebab-case attributes
+    # fill camelCase fields), as constructor arguments are. The fields are
+    # the view's variables; the other attributes are $attributes. String
+    # fields borrow the rendered attribute text for the render.
+    frame component<T>(this: *Views, tag: string, view: string, defaults: T) ret ComponentRegistration<T> {
+        local info: *TypeInfo = typeof<T>();
+        if ((tag == nullptr) || (tag[0] == 0) || (view == nullptr) || (view[0] == 0) || (info.kind != TYPE_KIND_STRUCT)) {
+            throw "A class-based component needs a tag, a view and a struct";
+        }
+        loop (local i: int = 0; i < this.classes.len(); i = i + 1) {
+            if (strcmp(this.classes.getRef(i).tag.data, tag) == 0) {
+                throw "A class-based component with this tag is already registered";
+            }
+        }
+        local hooks: *ComponentHooks<T> = cast<*ComponentHooks<T>>(malloc(sizeof<ComponentHooks<T>>()));
+        local copy: *T = cast<*T>(malloc(sizeof<T>()));
+        if ((hooks == nullptr) || (copy == nullptr)) {
+            free(cast<*void>(hooks));
+            free(cast<*void>(copy));
+            throw "Cannot allocate a view component";
+        }
+        *hooks = ComponentHooks<T> { mountHook: Option<Lambda<void>(*T)>.None, renderHook: Option<Lambda<bool>(*T)>.None };
+        *copy = defaults;
+        this.classes.push(ComponentClass { tag: String.new(tag), view: String.new(view), info: info, size: sizeof<T>(), defaults: cast<*void>(copy), mount: hooks.mount, shouldRender: hooks.shouldRender, release: hooks.release });
+        return ComponentRegistration<T> { hooks: hooks };
+    }
+
+    frame componentClass(this: *Views, tag: string) ret *ComponentClass {
+        loop (local i: int = 0; i < this.classes.len(); i = i + 1) {
+            if (strcmp(this.classes.getRef(i).tag.data, tag) == 0) {
+                return this.classes.getRef(i);
+            }
+        }
+        return nullptr;
     }
 
     # Lets @auth('name') and @guest('name') check a guard, such as a bound

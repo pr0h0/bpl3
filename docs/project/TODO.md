@@ -254,8 +254,10 @@ describes shipped APIs.
       with registered guards, and `@can`/`@cannot`/`@canany` with typed
       abilities. `Route::view` routes render a view with optional data and
       status, passing route parameters as view variables. `@aware` reads
-      data passed to enclosing components. Class-based components remain
-      open.
+      data passed to enclosing components. Class-based components are
+      structs registered with Views.component (attributes fill fields with
+      PHP coercion, mount and shouldRender hooks); component methods
+      callable from views remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input

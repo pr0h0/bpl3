@@ -2448,7 +2448,41 @@ renders `components/alert.blade.html`, `<x-forms.input>` renders
   - A parent's `@props` default that was not passed is not visible.
   - `@aware` does not remove names from `$attributes`. List them in
     `@props` for that.
-- Class-based components are not supported.
+
+Class-based components (`Blade::component('alert', Alert::class)`) are
+structs. The struct's fields are the class's public constructor properties
+and become the view's variables:
+
+```bpl
+struct Alert {
+    kind: string,
+    message: string,
+    level: int,
+    dismissible: bool,
+    icon: string,
+}
+
+frame mountAlert(alert: *Alert) {
+    alert.icon = "i";
+}
+
+views.component<Alert>("alert", "components.alert", Alert { kind: "info", message: "", level: 1, dismissible: false, icon: "" }).mount(mountAlert);
+```
+
+- `<x-alert kind="error" level="3" dismissible class="mb-4">` starts from a
+  copy of the defaults value. Each attribute named like a field (kebab-case
+  fills camelCase) is assigned the way PHP coerces a constructor argument:
+  numeric strings for numbers, truthiness for `bool`, and `:user="$user"`
+  for a `*User` or `User` field.
+- A value that cannot be assigned fails with `Cannot assign the attribute
+to component property <name>`. The remaining attributes are `$attributes`.
+  Unlike anonymous components, they do not become variables.
+- `mount(hook)` runs after the properties are filled, as the constructor
+  body would, for derived properties.
+- `shouldRender(hook)` returning false renders nothing.
+- String fields borrow the attribute text for the render.
+- Reserved words such as `type` cannot be field names, and methods are not
+  callable from the view.
 
 ## Mail
 
