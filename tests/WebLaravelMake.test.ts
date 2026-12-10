@@ -32,6 +32,9 @@ import [ModelQuery], [ModelCollection] from "bpl-laravel/sqlite";
 import [Factory] from "bpl-laravel/factory";
 import * as categoryFactory from "./database/factories/category_factory.bpl";
 import * as orderShipped from "./app/mail/order_shipped.bpl";
+import * as welcomeMail from "./app/mail/welcome_mail.bpl";
+import [Views] from "bpl-laravel/view";
+import [MailMarkdown] from "bpl-laravel/mail_markdown";
 import * as invoicePaid from "./app/notifications/invoice_paid.bpl";
 import [CategoryObserver] from "./app/observers/category_observer.bpl";
 import [ModelEvents] from "bpl-laravel/sqlite";
@@ -65,6 +68,14 @@ frame main() ret int {
     mailer.assertSent("OrderShipped");
     printf("mail=%s\n", mailer.sent().get(0).getSubject());
     mail.destroy();
+    local views: Views = Views.new("resources/views");
+    local markdown: MailMarkdown = MailMarkdown.new(&views);
+    local welcome: MailMessage = MailMessage.new();
+    welcomeMail.build(&welcome, &markdown);
+    printf("markdown=%s|%s\n", welcome.getSubject(), welcome.getText());
+    welcome.destroy();
+    markdown.destroy();
+    views.destroy();
     local notifier: Notifier = Notifier.new(&mailer, &db);
     local user: Notifiable = Notifiable.new("App\\Models\\User", 1, "taylor@example.com", nullptr);
     local notification: Notification = invoicePaid.create();
@@ -179,6 +190,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(ok("make:mail", "OrderShipped")).toBe(
         "Mail [app/mail/order_shipped.bpl] created successfully.\n",
       );
+      expect(ok("make:mail", "WelcomeMail", "--markdown=mail.welcome")).toBe(
+        "View [resources/views/mail/welcome.blade.html] created successfully.\nMail [app/mail/welcome_mail.bpl] created successfully.\n",
+      );
+      expect(run("make:mail", "Other", "--markdown=../x").status).toBe(2);
       expect(ok("make:seeder", "CategorySeeder")).toBe(
         "Seeder [database/seeders/category_seeder.bpl] created successfully.\n",
       );
@@ -255,6 +270,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "database", "seeders", "category_seeder.bpl"),
         join(app, "database", "factories", "category_factory.bpl"),
         join(app, "app", "mail", "order_shipped.bpl"),
+        join(app, "app", "mail", "welcome_mail.bpl"),
         join(app, "app", "notifications", "invoice_paid.bpl"),
         join(app, "app", "observers", "category_observer.bpl"),
       ];
@@ -285,12 +301,17 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       );
       expect(probeBuild.status, probeBuild.stdout + probeBuild.stderr).toBe(0);
       const probeRun = spawnSync(join(app, "probe"), [], {
+        cwd: app,
         encoding: "utf8",
         timeout: 10_000,
       });
       expect(probeRun.status, probeRun.stderr).toBe(0);
       expect(probeRun.stdout).toBe(
-        "categories=1\nfactory=2 count=3\nmail=Order Shipped\nnotification=Invoice Paid\nobserver=1\n",
+        // The probe loads no config, so app.name renders empty.
+        "categories=1\nfactory=2 count=3\nmail=Order Shipped\n" +
+          "markdown=Welcome Mail|:\n\n# Introduction\n\nThe body of your message.\n\nButton Text: \n\nThanks,\n\n" +
+          `© ${new Date().getUTCFullYear()} . All rights reserved.\n\n` +
+          "notification=Invoice Paid\nobserver=1\n",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

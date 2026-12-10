@@ -452,7 +452,7 @@ other 9
         "errors.component => errors.component:1: Unknown Blade component",
         "errors.isolated => components.leak:1: Undefined view variable",
         "errors.closing => errors.closing:2: Mismatched Blade component closing tag",
-        "errors.slot => errors.slot:1: <x-slot> must be directly inside a component",
+        "errors.slot => errors.slot:1: <x-slot> must be inside a component",
         "errors.case => errors.case:3: Unexpected content before the first @case",
         "errors.array => errors.array:1: Array literals are only supported as directive and attribute method arguments",
         "errors.props => errors.props:1: Blade @props expects an array of names and defaults",

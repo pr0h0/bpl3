@@ -3,6 +3,10 @@ import session, csrfToken, oldInput from "./session.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
 import [ViewRecorder] from "./src/view_recorder.bpl";
 import phpIsNumericText, phpNumberText from "./src/php_value.bpl";
+import configLookup from "./src/config_store.bpl";
+import [JsonKind], [JsonValue] from "bpl-json";
+import [Markdown], [MarkdownOptions] from "bpl-markdown";
+import [DateTime] from "std/date.bpl";
 import [TypeInfo], [FieldInfo], {TYPE_KIND_PRIMITIVE}, {TYPE_KIND_STRUCT}, {TYPE_KIND_ARRAY}, {TYPE_KIND_POINTER}, {TYPE_KIND_ENUM} from "std/reflection.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
@@ -785,7 +789,38 @@ struct ExprParser {
             }
             return variable;
         }
+        if ((ch == '\\') && identifierStart(this.at(1))) {
+            this.position = this.position + 1;
+        }
         local name: String = this.identifier();
+        # Qualified names and static calls: Illuminate\Mail\Markdown::parse(...).
+        if (((this.peek() == '\\') && identifierStart(this.at(1))) || ((this.peek() == ':') && (this.at(1) == ':'))) {
+            local qualified: StringBuilder = StringBuilder.new(48);
+            qualified.append(name.data);
+            name.destroy();
+            loop ((this.peek() == '\\') && identifierStart(this.at(1))) {
+                this.position = this.position + 1;
+                qualified.appendChar('\\');
+                local segment: String = this.identifier();
+                qualified.append(segment.data);
+                segment.destroy();
+            }
+            if ((this.peek() == ':') && (this.at(1) == ':')) {
+                this.position = this.position + 2;
+                qualified.append("::");
+                local member: String = String.new(nullptr);
+                try {
+                    member = this.identifier();
+                } catch (message: string) {
+                    qualified.destroy();
+                    throw message;
+                }
+                qualified.append(member.data);
+                member.destroy();
+            }
+            name = String.new(qualified.toString());
+            qualified.destroy();
+        }
         if ((strcmp(name.data, "true") == 0) || (strcmp(name.data, "false") == 0) || (strcmp(name.data, "null") == 0)) {
             local literal: *Expr = newExpr(EXPR_LITERAL);
             if (strcmp(name.data, "null") != 0) {
@@ -1069,11 +1104,175 @@ frame literalArgument(text: string, start: int, end: int) ret String {
     return copyRange(text, first + 1, last - 1);
 }
 
+# trim()'s default characters.
+frame viewIsTrimmed(ch: char) ret bool {
+    return (ch == ' ') || (ch == '\t') || (ch == '\n') || (ch == '\r') || (ch == cast<char>(11)) || (ch == cast<char>(0));
+}
+
+# strip_tags($text): drops tags, comments and PHP blocks, keeping text.
+frame viewStripTags(out: *StringBuilder, text: string) {
+    local i: int = 0;
+    loop (text[i] != 0) {
+        if ((text[i] == '<') && (strncmp(&text[i], "<!--", 4) == 0)) {
+            local end: int = findToken(text, i + 4, "-->");
+            if (end < 0) {
+                return;
+            }
+            i = end + 3;
+            continue;
+        }
+        if (text[i] == '<') {
+            local next: char = text[i + 1];
+            if (identifierStart(next) || (next == '/') || (next == '!') || (next == '?')) {
+                local quote: char = cast<char>(0);
+                i = i + 1;
+                loop ((text[i] != 0) && ((quote != 0) || (text[i] != '>'))) {
+                    if (quote != 0) {
+                        if (text[i] == quote) {
+                            quote = cast<char>(0);
+                        }
+                    } else if ((text[i] == '"') || (text[i] == '\'')) {
+                        quote = text[i];
+                    }
+                    i = i + 1;
+                }
+                if (text[i] == '>') {
+                    i = i + 1;
+                }
+                continue;
+            }
+        }
+        out.appendChar(text[i]);
+        i = i + 1;
+    }
+}
+
+frame viewTwoDigits(out: *StringBuilder, value: int) {
+    if (value < 10) {
+        out.appendChar('0');
+    }
+    out.appendInt(value);
+}
+
+extern time(out: *long) ret long;
+
+frame viewNow() ret long {
+    return time(nullptr);
+}
+
+# PHP's date($format, $timestamp) in UTC for the common format
+# characters; a backslash escapes the next one.
+frame viewPhpDate(out: *StringBuilder, format: string, timestamp: long) {
+    local date: DateTime = DateTime.fromTimestamp(timestamp);
+    local days: string[7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    local months: string[12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    local dayNumber: long = timestamp / cast<long>(86400);
+    if ((timestamp % cast<long>(86400)) < 0) {
+        dayNumber = dayNumber - 1;
+    }
+    local weekday: int = cast<int>((dayNumber + 4) % 7);
+    if (weekday < 0) {
+        weekday = weekday + 7;
+    }
+    loop (local i: int = 0; format[i] != 0; i = i + 1) {
+        local ch: char = format[i];
+        if ((ch == '\\') && (format[i + 1] != 0)) {
+            i = i + 1;
+            out.appendChar(format[i]);
+        } else if (ch == 'd') {
+            viewTwoDigits(out, date.day);
+        } else if (ch == 'j') {
+            out.appendInt(date.day);
+        } else if (ch == 'D') {
+            local day: string = days[weekday];
+            out.appendChar(day[0]);
+            out.appendChar(day[1]);
+            out.appendChar(day[2]);
+        } else if (ch == 'l') {
+            out.append(days[weekday]);
+        } else if (ch == 'N') {
+            if (weekday == 0) {
+                out.appendInt(7);
+            } else {
+                out.appendInt(weekday);
+            }
+        } else if (ch == 'w') {
+            out.appendInt(weekday);
+        } else if (ch == 'F') {
+            out.append(months[date.month - 1]);
+        } else if (ch == 'M') {
+            local month: string = months[date.month - 1];
+            out.appendChar(month[0]);
+            out.appendChar(month[1]);
+            out.appendChar(month[2]);
+        } else if (ch == 'm') {
+            viewTwoDigits(out, date.month);
+        } else if (ch == 'n') {
+            out.appendInt(date.month);
+        } else if (ch == 'Y') {
+            out.appendInt(date.year);
+        } else if (ch == 'y') {
+            viewTwoDigits(out, date.year % 100);
+        } else if (ch == 'H') {
+            viewTwoDigits(out, date.hour);
+        } else if (ch == 'G') {
+            out.appendInt(date.hour);
+        } else if ((ch == 'h') || (ch == 'g')) {
+            local hour: int = date.hour % 12;
+            if (hour == 0) {
+                hour = 12;
+            }
+            if (ch == 'h') {
+                viewTwoDigits(out, hour);
+            } else {
+                out.appendInt(hour);
+            }
+        } else if ((ch == 'a') || (ch == 'A')) {
+            if (date.hour < 12) {
+                if (ch == 'a') {
+                    out.append("am");
+                } else {
+                    out.append("AM");
+                }
+            } else if (ch == 'a') {
+                out.append("pm");
+            } else {
+                out.append("PM");
+            }
+        } else if (ch == 'i') {
+            viewTwoDigits(out, date.minute);
+        } else if (ch == 's') {
+            viewTwoDigits(out, date.second);
+        } else if (ch == 'U') {
+            out.appendLong(timestamp);
+        } else {
+            out.appendChar(ch);
+        }
+    }
+}
+
 frame checkViewName(name: string) {
     if ((name == nullptr) || (name[0] == 0) || (name[0] == '.')) {
         throw "Invalid view name";
     }
     local i: int = 0;
+    # An optional namespace: "mail::message".
+    local separator: int = findToken(name, 0, "::");
+    if (separator == 0) {
+        throw "Invalid view name";
+    }
+    if (separator > 0) {
+        loop (i < separator) {
+            if (!identifierPart(name[i]) && (name[i] != '-')) {
+                throw "Invalid view name";
+            }
+            i = i + 1;
+        }
+        i = separator + 2;
+        if ((name[i] == 0) || (name[i] == '.')) {
+            throw "Invalid view name";
+        }
+    }
     loop (name[i] != 0) {
         local ch: char = name[i];
         if (ch == '.') {
@@ -1947,8 +2146,17 @@ struct TemplateParser {
         }
         local node: *Node = nullptr;
         if (slot) {
-            if ((this.stack.len() == 0) || (this.stack.get(this.stack.len() - 1).kind != NODE_COMPONENT)) {
-                throw "<x-slot> must be directly inside a component";
+            # The slot belongs to the nearest enclosing component; Blade
+            # directives such as @isset may stand between them.
+            local owner: int = this.stack.len() - 1;
+            loop ((owner >= 0) && (this.stack.get(owner).kind != NODE_COMPONENT)) {
+                if (this.stack.get(owner).kind == NODE_SLOT) {
+                    throw "<x-slot> cannot be inside another slot";
+                }
+                owner = owner - 1;
+            }
+            if (owner < 0) {
+                throw "<x-slot> must be inside a component";
             }
             node = newNode(NODE_SLOT, this.line);
             this.append(node);
@@ -1956,7 +2164,10 @@ struct TemplateParser {
                 node.text = String.new(&name.data[5]);
             }
         } else {
-            if (findToken(name.data, 0, ":") >= 0) {
+            # Only a namespace prefix may use colons: <x-mail::button>.
+            local separator: int = findToken(name.data, 0, "::");
+            local colon: int = findToken(name.data, 0, ":");
+            if ((colon >= 0) && ((separator <= 0) || (colon != separator) || (findToken(name.data, separator + 2, ":") >= 0) || (name.data[separator + 2] == 0))) {
                 throw "Unsupported Blade component name";
             }
             node = newNode(NODE_COMPONENT, this.line);
@@ -2263,6 +2474,10 @@ struct RenderContext {
     # The attribute bags passed to the components being rendered, outermost
     # first, for @aware.
     componentBags: Array<int>,
+    # The named slots of the component whose content is rendering; an
+    # <x-slot> anywhere in that content (inside @if, @isset, loops) binds
+    # there.
+    slotTarget: *Array<Binding>,
 
     frame destroy(this: *RenderContext) {
         this.scope.destroy();
@@ -2762,8 +2977,169 @@ struct RenderContext {
             }
             return this.keep(this.views.routeUrl(route.text, expr.args.len() == 2, parameter.text));
         }
+        local helper: Value = this.stringHelper(expr);
+        if (helper.kind != VALUE_LOOP) {
+            return helper;
+        }
         this.fail("Unknown view helper");
         return nullValue();
+    }
+
+    # The text of a helper argument.
+    frame textArgument(this: *RenderContext, expr: *Expr, index: int) ret string {
+        local value: Value = this.stringify(this.evaluate(expr.args.get(index)));
+        if (value.text == nullptr) {
+            return "";
+        }
+        return value.text;
+    }
+
+    # config(), date(), the string helpers views call, and the Markdown
+    # converters. A VALUE_LOOP kind means the name is not one of them.
+    frame stringHelper(this: *RenderContext, expr: *Expr) ret Value {
+        local name: string = expr.name.data;
+        if (strcmp(name, "config") == 0) {
+            this.argumentCount(expr, 1, 2);
+            local found: *JsonValue = configLookup(this.textArgument(expr, 0));
+            if (found == nullptr) {
+                if (expr.args.len() > 1) {
+                    return this.evaluate(expr.args.get(1));
+                }
+                return nullValue();
+            }
+            if (found.kind == JsonKind.String) {
+                return this.keep(String.new(found.text));
+            }
+            if (found.kind == JsonKind.Bool) {
+                return boolValue(found.boolean);
+            }
+            if (found.kind == JsonKind.Number) {
+                if (found.exact) {
+                    return intValue(found.integer);
+                }
+                return floatValue(found.number);
+            }
+            if (found.kind == JsonKind.Null) {
+                return nullValue();
+            }
+            this.fail("config() in a view returns only scalar values");
+        }
+        if (strcmp(name, "date") == 0) {
+            this.argumentCount(expr, 1, 2);
+            local clock: Func<long>() = this.views.clock;
+            local timestamp: long = clock();
+            if (expr.args.len() > 1) {
+                local given: Value = this.evaluate(expr.args.get(1));
+                if (given.kind != VALUE_INT) {
+                    this.fail("date() expects an integer timestamp");
+                }
+                timestamp = given.number;
+            }
+            local formatted: StringBuilder = StringBuilder.new(32);
+            viewPhpDate(&formatted, this.textArgument(expr, 0), timestamp);
+            local result: Value = this.keep(String.new(formatted.toString()));
+            formatted.destroy();
+            return result;
+        }
+        if ((strcmp(name, "trim") == 0) || (strcmp(name, "rtrim") == 0) || (strcmp(name, "ltrim") == 0)) {
+            this.argumentCount(expr, 1, 1);
+            local text: string = this.textArgument(expr, 0);
+            local first: int = 0;
+            local last: int = cast<int>(strlen(text));
+            if (name[0] != 'r') {
+                loop ((first < last) && viewIsTrimmed(text[first])) {
+                    first = first + 1;
+                }
+            }
+            if (name[0] != 'l') {
+                loop ((last > first) && viewIsTrimmed(text[last - 1])) {
+                    last = last - 1;
+                }
+            }
+            return this.keep(copyRange(text, first, last));
+        }
+        if (strcmp(name, "strip_tags") == 0) {
+            this.argumentCount(expr, 1, 1);
+            local stripped: StringBuilder = StringBuilder.new(64);
+            local strippedOwner: *StringBuilder = &stripped;
+            defer strippedOwner.destroy();
+            viewStripTags(&stripped, this.textArgument(expr, 0));
+            return this.keep(String.new(stripped.toString()));
+        }
+        if (strcmp(name, "str_replace") == 0) {
+            this.argumentCount(expr, 3, 3);
+            local search: string = this.textArgument(expr, 0);
+            local replace: string = this.textArgument(expr, 1);
+            local subject: string = this.textArgument(expr, 2);
+            local replaced: StringBuilder = StringBuilder.new(64);
+            local replacedOwner: *StringBuilder = &replaced;
+            defer replacedOwner.destroy();
+            local width: int = cast<int>(strlen(search));
+            local i: int = 0;
+            loop (subject[i] != 0) {
+                if ((width > 0) && (strncmp(&subject[i], search, cast<long>(width)) == 0)) {
+                    replaced.append(replace);
+                    i = i + width;
+                } else {
+                    replaced.appendChar(subject[i]);
+                    i = i + 1;
+                }
+            }
+            return this.keep(String.new(replaced.toString()));
+        }
+        if ((strcmp(name, "strtolower") == 0) || (strcmp(name, "strtoupper") == 0) || (strcmp(name, "ucfirst") == 0)) {
+            this.argumentCount(expr, 1, 1);
+            local changed: String = String.new(this.textArgument(expr, 0));
+            loop (local i: int = 0; changed.data[i] != 0; i = i + 1) {
+                local ch: char = changed.data[i];
+                if ((name[5] == 'l') && (ch >= 'A') && (ch <= 'Z')) {
+                    changed.data[i] = cast<char>(ch + 32);
+                } else if ((name[5] != 'l') && (ch >= 'a') && (ch <= 'z')) {
+                    changed.data[i] = cast<char>(ch - 32);
+                }
+                if (name[0] == 'u') {
+                    break;
+                }
+            }
+            return this.keep(changed);
+        }
+        if (strcmp(name, "nl2br") == 0) {
+            this.argumentCount(expr, 1, 1);
+            local text: string = this.textArgument(expr, 0);
+            local broken: StringBuilder = StringBuilder.new(64);
+            local brokenOwner: *StringBuilder = &broken;
+            defer brokenOwner.destroy();
+            loop (local i: int = 0; text[i] != 0; i = i + 1) {
+                if ((text[i] == '\r') || (text[i] == '\n')) {
+                    broken.append("<br />");
+                    broken.appendChar(text[i]);
+                    if ((text[i] == '\r') && (text[i + 1] == '\n')) {
+                        i = i + 1;
+                        broken.appendChar('\n');
+                    }
+                } else {
+                    broken.appendChar(text[i]);
+                }
+            }
+            return this.keep(String.new(broken.toString()));
+        }
+        # Illuminate\Mail\Markdown::parse: league/commonmark's core set and
+        # tables with raw HTML allowed. Str::markdown adds GFM's
+        # strikethrough.
+        local mail: bool = (strcmp(name, "Illuminate\\Mail\\Markdown::parse") == 0) || (strcmp(name, "Markdown::parse") == 0);
+        local str: bool = (strcmp(name, "Illuminate\\Support\\Str::markdown") == 0) || (strcmp(name, "Str::markdown") == 0);
+        if (mail || str) {
+            this.argumentCount(expr, 1, 1);
+            local options: MarkdownOptions = MarkdownOptions.defaults();
+            options.allow_html = true;
+            options.strikethrough = str;
+            local rendered: String = Markdown.render(this.textArgument(expr, 0), &options);
+            this.temps.push(rendered);
+            return htmlValue(this.temps.getRef(this.temps.len() - 1).data);
+        }
+        local unknown: Value = nullValue();
+        unknown.kind = VALUE_LOOP;
+        return unknown;
     }
 
     # __('key', ['name' => $value]) and trans_choice('key', $count, [...]).
@@ -2774,6 +3150,11 @@ struct RenderContext {
         }
         this.argumentCount(expr, first, first + 1);
         if (this.views.translator == nullptr) {
+            # Without language files, __('key') is the key, as Laravel's
+            # translator returns it.
+            if (!choice && (expr.args.len() == 1)) {
+                return this.stringify(this.evaluate(expr.args.get(0)));
+            }
             this.fail("Translation helpers require Views.useTranslator()");
         }
         local key: Value = this.stringify(this.evaluate(expr.args.get(0)));
@@ -2954,9 +3335,32 @@ struct RenderContext {
         }
     }
 
+    # An <x-slot>: its rendered content binds to the enclosing component.
+    frame renderSlot(this: *RenderContext, node: *Node) {
+        local target: *Array<Binding> = this.slotTarget;
+        if (target == nullptr) {
+            this.fail("<x-slot> must be inside a component");
+        }
+        local slot: StringBuilder = StringBuilder.new(64);
+        local slotOwner: *StringBuilder = &slot;
+        defer slotOwner.destroy();
+        this.renderNodes(&node.children, &slot);
+        this.slotTarget = target;
+        local value: Value = this.html(slot.toString());
+        local slotName: string = this.keepName(node.text.data);
+        if (slotName == nullptr) {
+            this.fail("Invalid Blade slot name");
+        }
+        target.push(Binding { name: slotName, value: value });
+    }
+
     frame renderNode(this: *RenderContext, node: *Node, out: *StringBuilder) {
         this.line = node.line;
         local kind: int = node.kind;
+        if (kind == NODE_SLOT) {
+            this.renderSlot(node);
+            return;
+        }
         if (kind == NODE_TEXT) {
             out.append(node.text.data);
         } else if (kind == NODE_ECHO) {
@@ -3160,6 +3564,34 @@ struct RenderContext {
     frame componentTemplate(this: *RenderContext, node: *Node) ret *Template {
         if (node.keyName.data != nullptr) {
             return this.views.load(node.keyName.data);
+        }
+        # <x-mail::button> is the view mail::button (resolved through the
+        # namespace on every render, so replaceNamespace switches it);
+        # other namespaces use ns::components.name.
+        local separator: int = findToken(node.text.data, 0, "::");
+        if (separator > 0) {
+            local direct: *Template = nullptr;
+            if (startsAt(node.text.data, 0, "mail::")) {
+                direct = this.views.find(node.text.data);
+                if (direct != nullptr) {
+                    node.keyName = String.new(node.text.data);
+                    return direct;
+                }
+            }
+            local guessed: StringBuilder = StringBuilder.new(48);
+            local guessedOwner: *StringBuilder = &guessed;
+            defer guessedOwner.destroy();
+            loop (local k: int = 0; k < separator; k = k + 1) {
+                guessed.appendChar(node.text.data[k]);
+            }
+            guessed.append("::components.");
+            guessed.append(&node.text.data[separator + 2]);
+            direct = this.views.find(guessed.toString());
+            if (direct == nullptr) {
+                this.fail("Unknown Blade component");
+            }
+            node.keyName = String.new(guessed.toString());
+            return direct;
         }
         # <x-card> uses components/card, then components/card/index, then
         # components/card/card.
@@ -3379,25 +3811,16 @@ struct RenderContext {
         local content: StringBuilder = StringBuilder.new(128);
         local contentOwner: *StringBuilder = &content;
         defer contentOwner.destroy();
+        local savedSlotTarget: *Array<Binding> = this.slotTarget;
+        this.slotTarget = &slots;
         loop (local j: int = 0; j < node.children.len(); j = j + 1) {
-            local child: *Node = node.children.get(j);
-            if (child.kind == NODE_SLOT) {
-                local slot: StringBuilder = StringBuilder.new(64);
-                this.renderNodes(&child.children, &slot);
-                local value: Value = this.html(slot.toString());
-                slot.destroy();
-                local slotName: string = this.keepName(child.text.data);
-                if (slotName == nullptr) {
-                    this.fail("Invalid Blade slot name");
-                }
-                slots.push(Binding { name: slotName, value: value });
-            } else {
-                this.renderNode(child, &content);
-            }
+            this.renderNode(node.children.get(j), &content);
             if (this.jump != 0) {
+                this.slotTarget = savedSlotTarget;
                 this.fail("@break and @continue cannot leave a component");
             }
         }
+        this.slotTarget = savedSlotTarget;
         slots.push(Binding { name: "slot", value: this.html(content.toString()) });
         local savedScope: int = this.scope.len();
         local savedScopeBase: int = this.scopeBase;
@@ -3797,8 +4220,31 @@ struct RenderContext {
     }
 
     frame method(this: *RenderContext, expr: *Expr) ret Value {
-        local target: Value = this.evaluate(expr.left);
         local name: string = expr.name.data;
+        # app()->getLocale(), app()->currentLocale() and
+        # app()->environment().
+        if ((expr.left.kind == EXPR_CALL) && (strcmp(expr.left.name.data, "app") == 0) && (expr.left.args.len() == 0)) {
+            this.argumentCount(expr, 0, 0);
+            if ((strcmp(name, "getLocale") == 0) || (strcmp(name, "currentLocale") == 0)) {
+                if (this.views.translator != nullptr) {
+                    return stringValue(this.views.translator.getLocale());
+                }
+                local configured: *JsonValue = configLookup("app.locale");
+                if ((configured != nullptr) && (configured.kind == JsonKind.String)) {
+                    return this.keep(String.new(configured.text));
+                }
+                return stringValue("en");
+            }
+            if (strcmp(name, "environment") == 0) {
+                local environment: *JsonValue = configLookup("app.env");
+                if ((environment != nullptr) && (environment.kind == JsonKind.String)) {
+                    return this.keep(String.new(environment.text));
+                }
+                return stringValue("production");
+            }
+            this.fail("Unknown app() method in a view");
+        }
+        local target: Value = this.evaluate(expr.left);
         if (target.kind == VALUE_NULL) {
             return nullValue();
         }
@@ -4146,6 +4592,17 @@ struct ViewRoute {
     }
 }
 
+struct ViewSource {
+    name: String,
+    source: String,
+}
+
+struct ViewNamespace {
+    name: String,
+    # Comma-separated view-name prefixes.
+    prefixes: String,
+}
+
 struct Views {
     root: String,
     templates: Array<*Template>,
@@ -4157,12 +4614,121 @@ struct Views {
     recorder: *ViewRecorder,
     viewRoutes: Array<*ViewRoute>,
     classes: Array<ComponentClass>,
+    # View namespaces (View::addNamespace): "ns::name" tries each prefix
+    # in order as "<prefix>.name".
+    namespaces: Array<ViewNamespace>,
+    # The time date() formats in views.
+    clock: Func<long>(),
+    # Templates registered from source (addTemplate).
+    sources: Array<ViewSource>,
 
     frame new(root: string) ret Views {
         if ((root == nullptr) || (root[0] == 0)) {
             throw "Missing views directory";
         }
-        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr, viewRoutes: Array<*ViewRoute>.new(0), classes: Array<ComponentClass>.new(0) };
+        return Views { root: String.new(root), templates: Array<*Template>.new(4), routes: nullptr, lastError: String.new(nullptr), guards: Array<ViewGuard>.new(2), abilities: Array<ViewAbility>.new(4), translator: nullptr, recorder: nullptr, viewRoutes: Array<*ViewRoute>.new(0), classes: Array<ComponentClass>.new(0), namespaces: Array<ViewNamespace>.new(0), clock: viewNow, sources: Array<ViewSource>.new(0) };
+    }
+
+    # View::addNamespace($namespace, $hints): "ns::name" also looks for
+    # "<prefix>.name" for each prefix in the comma-separated `prefixes`,
+    # after the namespace's existing hints.
+    frame addNamespace(this: *Views, namespace: string, prefixes: string) {
+        local index: int = this.namespaceIndex(namespace);
+        if (index < 0) {
+            this.namespaces.push(ViewNamespace { name: String.new(namespace), prefixes: String.new(prefixes) });
+            return;
+        }
+        local entry: *ViewNamespace = this.namespaces.getRef(index);
+        local joined: StringBuilder = StringBuilder.new(64);
+        joined.append(entry.prefixes.data);
+        joined.appendChar(',');
+        joined.append(prefixes);
+        entry.prefixes.destroy();
+        entry.prefixes = String.new(joined.toString());
+        joined.destroy();
+    }
+
+    # View::replaceNamespace: the namespace's hints become `prefixes`.
+    frame replaceNamespace(this: *Views, namespace: string, prefixes: string) {
+        local index: int = this.namespaceIndex(namespace);
+        if (index < 0) {
+            this.addNamespace(namespace, prefixes);
+            return;
+        }
+        local entry: *ViewNamespace = this.namespaces.getRef(index);
+        entry.prefixes.destroy();
+        entry.prefixes = String.new(prefixes);
+    }
+
+    frame namespaceIndex(this: *Views, namespace: string) ret int {
+        loop (local i: int = 0; i < this.namespaces.len(); i = i + 1) {
+            if (strcmp(this.namespaces.getRef(i).name.data, namespace) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    # Registers a template from source under `name`, as a package view
+    # that needs no file; a view file of the same name is not read. The
+    # source is copied and parsed when the view is first used.
+    frame addTemplate(this: *Views, name: string, source: string) {
+        checkViewName(name);
+        loop (local i: int = 0; i < this.templates.len(); i = i + 1) {
+            local cached: *Template = this.templates.get(i);
+            if (strcmp(cached.name.data, name) == 0) {
+                cached.destroy();
+                free(cast<*void>(cached));
+                this.templates.removeAt(i);
+                break;
+            }
+        }
+        loop (local i: int = 0; i < this.sources.len(); i = i + 1) {
+            local entry: *ViewSource = this.sources.getRef(i);
+            if (strcmp(entry.name.data, name) == 0) {
+                entry.source.destroy();
+                entry.source = String.new(source);
+                return;
+            }
+        }
+        this.sources.push(ViewSource { name: String.new(name), source: String.new(source) });
+    }
+
+    # Resolves "ns::name" through the namespace hints, or nullptr.
+    frame findNamespaced(this: *Views, name: string, separator: int) ret *Template {
+        local namespace: String = copyRange(name, 0, separator);
+        local namespaceOwner: *String = &namespace;
+        defer namespaceOwner.destroy();
+        local index: int = this.namespaceIndex(namespace.data);
+        if (index < 0) {
+            this.record(nullptr, 0, "No hint path defined for the view namespace");
+            throw "No hint path defined for the view namespace";
+        }
+        local prefixes: string = this.namespaces.getRef(index).prefixes.data;
+        local start: int = 0;
+        loop (local i: int = 0; ; i = i + 1) {
+            if ((prefixes[i] == ',') || (prefixes[i] == 0)) {
+                if (i > start) {
+                    local candidate: StringBuilder = StringBuilder.new(64);
+                    local candidateOwner: *StringBuilder = &candidate;
+                    defer candidateOwner.destroy();
+                    loop (local k: int = start; k < i; k = k + 1) {
+                        candidate.appendChar(prefixes[k]);
+                    }
+                    candidate.appendChar('.');
+                    candidate.append(&name[separator + 2]);
+                    local found: *Template = this.find(candidate.toString());
+                    if (found != nullptr) {
+                        return found;
+                    }
+                }
+                start = i + 1;
+                if (prefixes[i] == 0) {
+                    break;
+                }
+            }
+        }
+        return nullptr;
     }
 
     # Records each view rendered for a request (respond, renderFor) with
@@ -4181,6 +4747,16 @@ struct Views {
     frame destroy(this: *Views) {
         this.flush();
         this.templates.destroy();
+        loop (local i: int = 0; i < this.sources.len(); i = i + 1) {
+            this.sources.getRef(i).name.destroy();
+            this.sources.getRef(i).source.destroy();
+        }
+        this.sources.destroy();
+        loop (local i: int = 0; i < this.namespaces.len(); i = i + 1) {
+            this.namespaces.getRef(i).name.destroy();
+            this.namespaces.getRef(i).prefixes.destroy();
+        }
+        this.namespaces.destroy();
         this.root.destroy();
         this.lastError.destroy();
         this.guards.destroy();
@@ -4408,6 +4984,12 @@ struct Views {
 
     # Like load, but returns nullptr when the view file does not exist.
     frame find(this: *Views, name: string) ret *Template {
+        if (name != nullptr) {
+            local separator: int = findToken(name, 0, "::");
+            if (separator > 0) {
+                return this.findNamespaced(name, separator);
+            }
+        }
         try {
             checkViewName(name);
         } catch (message: string) {
@@ -4420,6 +5002,14 @@ struct Views {
                 return cached;
             }
         }
+        loop (local i: int = 0; i < this.sources.len(); i = i + 1) {
+            local entry: *ViewSource = this.sources.getRef(i);
+            if (strcmp(entry.name.data, name) == 0) {
+                local registered: *Template = this.parseTemplate(name, entry.source.data);
+                this.templates.push(registered);
+                return registered;
+            }
+        }
         local path: String = this.path(name);
         local pathOwner: *String = &path;
         defer pathOwner.destroy();
@@ -4428,9 +5018,22 @@ struct Views {
         if (__bpl_read_file(path.data, &source, &length) != 0) {
             return nullptr;
         }
+        local template: *Template = nullptr;
+        try {
+            template = this.parseTemplate(name, source);
+        } catch (message: string) {
+            free(cast<*void>(source));
+            throw message;
+        }
+        free(cast<*void>(source));
+        this.templates.push(template);
+        return template;
+    }
+
+    # Parses `source` (borrowed) into a new template named `name`.
+    frame parseTemplate(this: *Views, name: string, source: string) ret *Template {
         local template: *Template = cast<*Template>(malloc(sizeof<Template>()));
         if (template == nullptr) {
-            free(cast<*void>(source));
             throw "Cannot allocate view";
         }
         template.name = String.new(name);
@@ -4445,13 +5048,10 @@ struct Views {
             parser.text.destroy();
             template.destroy();
             free(cast<*void>(template));
-            free(cast<*void>(source));
             throw message;
         }
         parser.stack.destroy();
         parser.text.destroy();
-        free(cast<*void>(source));
-        this.templates.push(template);
         return template;
     }
 
@@ -4497,7 +5097,7 @@ struct Views {
 
     frame renderWith(this: *Views, request: *Request, name: string, data: ulong, info: *TypeInfo, routeVariables: bool) ret String {
         local template: *Template = this.load(name);
-        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2), routeVariables: routeVariables, componentBags: Array<int>.new(2) };
+        local context: RenderContext = RenderContext { views: this, request: request, root: data, rootInfo: info, scope: Array<Binding>.new(4), loops: Array<LoopState>.new(2), sections: Array<SectionContent>.new(2), temps: Array<String>.new(8), jump: 0, depth: 0, template: template, line: 0, scopeBase: 0, loopBase: 0, switches: 0, repeats: 0, bags: Array<AttributeBag>.new(2), stacks: Array<StackEntry>.new(2), onces: Array<ulong>.new(2), routeVariables: routeVariables, componentBags: Array<int>.new(2), slotTarget: nullptr };
         local contextOwner: *RenderContext = &context;
         defer contextOwner.destroy();
         local out: StringBuilder = StringBuilder.new(1024);

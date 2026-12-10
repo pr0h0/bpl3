@@ -3,10 +3,10 @@
   "name": "bpl-markdown",
   "version": "0.1.0",
   "archiveFile": "bpl-markdown-0.1.0.tgz",
-  "archiveSha256": "3c1c63082f84dd116224fb317fd04cdca4e19a196ad23f361c346a621500a3ce",
+  "archiveSha256": "23cf0d7e8c7f7938340aa02e9f0e8f0c3b50bb338cebff3c2c99aaa17709e902",
   "packageHash": "08c5b8bfdf7751755845d6f35945b809b37529575fa1653a3982422672d55cba",
-  "sizeBytes": 13880,
-  "createdAt": "2026-12-10T06:09:45.140Z",
+  "sizeBytes": 13885,
+  "createdAt": "2026-12-10T06:32:34.022Z",
   "manifest": {
     "name": "bpl-markdown",
     "version": "0.1.0",

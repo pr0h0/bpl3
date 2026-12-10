@@ -10,7 +10,8 @@
     "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz",
     "bpl-json": "file:../bpl-json/bpl-json-0.1.0.tgz",
     "bpl-tls": "file:../bpl-tls/bpl-tls-0.1.0.tgz",
-    "bpl-http-client": "file:../bpl-http-client/bpl-http-client-0.1.0.tgz"
+    "bpl-http-client": "file:../bpl-http-client/bpl-http-client-0.1.0.tgz",
+    "bpl-markdown": "file:../bpl-markdown/bpl-markdown-0.1.0.tgz"
   },
   "exports": [
     "index.bpl",
@@ -28,6 +29,7 @@
     "schedule.bpl",
     "translation.bpl",
     "mail.bpl",
+    "mail_markdown.bpl",
     "notifications.bpl",
     "storage.bpl",
     "http.bpl",

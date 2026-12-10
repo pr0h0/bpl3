@@ -2467,8 +2467,26 @@ value)`, `@yield('name', default)`, and layout sections ending in
 null pointers are `null`. Displaying a struct or array is an error.
 Like Blade, a directive or component tag consumes the newline that follows
 it. Syntax and runtime errors throw, and `views.lastError` holds the view
-name, line, and message. `@php`, the `@component` directive, and
-class-based components are not supported and are reported as errors.
+name, line, and message. `@php` and the `@component` directive are not
+supported and are reported as errors.
+
+These PHP helpers are available in expressions: `config('key',
+default)`, which reads the loaded configuration; `date(format)` with PHP's
+format letters, using `views.clock` (a `Func<long>()` returning Unix
+seconds) for the time; `trim`, `ltrim`, `rtrim`, `strip_tags`,
+`str_replace`, `strtolower`, `strtoupper`, `ucfirst`, and `nl2br`;
+`Illuminate\Mail\Markdown::parse` and `Str::markdown`, which return
+rendered Markdown (`Str::markdown` escapes nothing and adds
+strikethrough); and `app()->getLocale()`, `app()->currentLocale()`, and
+`app()->environment()`. Without a translator, `__('key')` returns the key.
+
+`views.addNamespace("mail", "vendor.mail.html,components.mail")` makes
+`mail::button` look for `vendor.mail.html.button`, then
+`components.mail.button`, as `View::addNamespace` does with its hint paths;
+`replaceNamespace` replaces the list. `<x-mail::button>` renders the view
+`mail::button`. `views.addTemplate(name, source)` registers a view from
+source, for packages that ship their views; it takes precedence over a
+file of the same name and survives `flush()`.
 
 ### Components
 
@@ -2511,7 +2529,9 @@ renders `components/alert.blade.html`, `<x-forms.input>` renders
   `class([...])` merges conditional classes, and `get`, `has`, `only`,
   and `except` read or filter the bag.
 - `$slot` holds the tag's content and `<x-slot:name>` or
-  `<x-slot name="name">` fills `$name`. Slots are trimmed, rendered
+  `<x-slot name="name">` fills `$name`. A named slot may sit inside
+  directives such as `@isset` or `@if` within the component tag, but not
+  inside another slot. Slots are trimmed, rendered
   markup that `{{ }}` writes unescaped; `isEmpty()`, `isNotEmpty()`, and
   `hasActualContent()` test them.
 - `@aware(['color' => 'gray'])` lets a child component read data from its
@@ -2608,8 +2628,58 @@ when the message has no body, no recipient, or no sender.
 `hasReplyTo`, `hasFrom`, `hasSubject`, and `hasAttachment` inspect them.
 `assertSent(name)`, `assertSentTimes(name, n)`, `assertNotSent(name)`,
 `assertNothingSent()`, and `assertSentCount(n)` throw Laravel's messages,
-matching the name passed to `mailable`. Markdown mail is not implemented
-yet.
+matching the name passed to `mailable`.
+
+### Markdown mail
+
+`MailMarkdown` from `bpl-laravel/mail_markdown` renders Laravel's Markdown
+mailables. `MailMarkdown.new(&views)` registers Laravel 13's mail
+components (`message`, `layout`, `header`, `footer`, `button`, `panel`,
+`table`, `subcopy`) and the default theme as package views, and points the
+`mail::` view namespace at them. The view is ordinary Blade:
+
+```blade
+<x-mail::message>
+# Order Shipped
+
+Your order has shipped.
+
+<x-mail::button :url="$url" color="success">
+View Order
+</x-mail::button>
+
+Thanks,<br>
+{{ config('app.name') }}
+</x-mail::message>
+```
+
+`markdown.build<T>(&message, "mail.orders.shipped", &data)` sets the
+message's HTML and text parts, as a mailable's `content(markdown: ...)`
+does. `render<T>` and `renderText<T>` return either part as an owned
+`String`:
+
+- The HTML part renders with the HTML components, which parse their slots
+  as CommonMark with tables and raw HTML (`Markdown::parse`). The theme's
+  CSS is then inlined into `style` attributes, following
+  CssToInlineStyles: rules apply in specificity order, `!important` wins,
+  and the element's own `style` comes last. Type, `*`, class, id and
+  attribute selectors, `:not()`, `:first-child`, `:last-child`,
+  `:only-child`, `:first-of-type`, `:last-of-type`, and the descendant and
+  child combinators are supported. Other selectors and `@media` blocks
+  are skipped.
+- The text part renders with the text components, collapses runs of line
+  breaks into one blank line, and decodes HTML entities.
+
+`theme(name)` picks the view `mail.<name>` when it exists, else
+`mail::themes.<name>`. As after `php artisan vendor:publish
+--tag=laravel-mail`, `resources/views/vendor/mail/html/<component>` and
+`.../text/<component>` override a component, and
+`resources/views/vendor/mail/html/themes/<name>` a theme. Published files
+use the `.blade.html` extension.
+
+Unlike Laravel, markup outside `style` attributes is kept as written rather
+than re-serialized by DOMDocument, so the HTML can differ in attribute
+quoting and entity encoding.
 
 ### Failover and round-robin mailers
 
@@ -3228,7 +3298,7 @@ starter layout under `basePath`:
 | `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
 | `make:factory PostFactory [--model=Post]`            | `database/factories/post_factory.bpl`                                  |
 | `make:observer PostObserver [--model=Post]`          | `app/observers/post_observer.bpl`                                      |
-| `make:mail OrderShipped`                             | `app/mail/order_shipped.bpl`                                           |
+| `make:mail OrderShipped [--markdown=mail.shipped]`   | `app/mail/order_shipped.bpl`, plus the Markdown view                   |
 | `make:notification InvoicePaid`                      | `app/notifications/invoice_paid.bpl`                                   |
 | `make:notifications-table`                           | a `create_notifications_table` migration for the database channel      |
 | `make:queue-table`                                   | a `create_jobs_table` migration for the database queue                 |
@@ -3258,7 +3328,11 @@ rewrites `database/seeders.bpl`, whose `defineSeeders(seeders)` the starter
 passes to `MigrationCommands.seeders`. `make:factory` writes a
 `definition` and a `factory(&repository)` frame for the model named by
 `--model` or by the class name without `Factory`. `make:mail` writes a `build(message)` frame that names the mailable and
-sets its subject from the class name ("Order Shipped"). `make:notification`
+sets its subject from the class name ("Order Shipped"). With
+`--markdown=mail.shipped` it also writes Laravel's Markdown mail stub to
+`resources/views/mail/shipped.blade.html`, a content struct for the view's
+`$url`, and a `build(message, markdown)` frame that renders it with
+`MailMarkdown`. `make:notification`
 writes a `create()` frame with the stub's mail channel, lines, and action.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites

@@ -672,9 +672,17 @@ struct MakeCommands {
     # Laravel's make:mail: app/mail/<snake>.bpl with a build frame that
     # names the mailable and sets its default subject, the class name as a
     # headline ("OrderShipped" becomes "Order Shipped").
+    # Laravel's make:mail: app/mail/<snake>.bpl with a build frame that
+    # names the mailable and sets its subject. --markdown=<view> also writes
+    # the view with Laravel's Markdown stub, which build renders through
+    # MailMarkdown.
     frame makeMail(this: *MakeCommands, argc: int, argv: *string) ret int {
-        if ((argc != 1) || !validStudly(argv[0])) {
-            return this.usage("make:mail <StudlyName>");
+        local view: string = nullptr;
+        if ((argc == 2) && (strncmp(argv[1], "--markdown=", 11) == 0)) {
+            view = &argv[1][11];
+        }
+        if (((argc != 1) && (view == nullptr)) || (argc < 1) || !validStudly(argv[0]) || ((view != nullptr) && !validViewName(view))) {
+            return this.usage("make:mail <StudlyName> [--markdown=view.name]");
         }
         local name: string = argv[0];
         local file: StringBuilder = StringBuilder.new(32);
@@ -686,15 +694,35 @@ struct MakeCommands {
         local outOwner: *StringBuilder = &out;
         defer outOwner.destroy();
         line(&out, "import [MailMessage] from \"bpl-laravel/mail\";");
+        if (view != nullptr) {
+            line(&out, "import [MailMarkdown] from \"bpl-laravel/mail_markdown\";");
+        }
         line(&out, "");
         line(&out, "export build;");
         line(&out, "");
-        out.append("# The ");
-        out.append(name);
-        line(&out, " mailable. Add the recipients and content, such as");
-        line(&out, "# message.recipient(address, name).html(views.render(...)), then send it");
-        line(&out, "# with mailer.send(message).");
-        line(&out, "frame build(message: *MailMessage) {");
+        if (view != nullptr) {
+            out.append("# The data the ");
+            out.append(view);
+            line(&out, " view reads.");
+            out.append("struct ");
+            out.append(name);
+            line(&out, "Content {");
+            line(&out, "    url: string,");
+            line(&out, "}");
+            line(&out, "");
+            out.append("# The ");
+            out.append(name);
+            line(&out, " mailable. Add the recipients, then send it with");
+            line(&out, "# mailer.send(message).");
+            line(&out, "frame build(message: *MailMessage, markdown: *MailMarkdown) {");
+        } else {
+            out.append("# The ");
+            out.append(name);
+            line(&out, " mailable. Add the recipients and content, such as");
+            line(&out, "# message.recipient(address, name).html(views.render(...)), then send it");
+            line(&out, "# with mailer.send(message).");
+            line(&out, "frame build(message: *MailMessage) {");
+        }
         out.append("    message.mailable(\"");
         out.append(name);
         out.append("\").subject(\"");
@@ -705,7 +733,50 @@ struct MakeCommands {
             out.appendChar(name[i]);
         }
         line(&out, "\");");
+        if (view != nullptr) {
+            out.append("    local content: ");
+            out.append(name);
+            out.append("Content = ");
+            out.append(name);
+            line(&out, "Content { url: \"\" };");
+            out.append("    markdown.build<");
+            out.append(name);
+            out.append("Content>(message, \"");
+            out.append(view);
+            line(&out, "\", &content);");
+        }
         line(&out, "}");
+        if (view != nullptr) {
+            local viewFile: StringBuilder = StringBuilder.new(48);
+            local viewFileOwner: *StringBuilder = &viewFile;
+            defer viewFileOwner.destroy();
+            loop (local i: int = 0; view[i] != 0; i = i + 1) {
+                if (view[i] == '.') {
+                    viewFile.appendChar('/');
+                } else {
+                    viewFile.appendChar(view[i]);
+                }
+            }
+            viewFile.append(".blade.html");
+            local stub: StringBuilder = StringBuilder.new(256);
+            local stubOwner: *StringBuilder = &stub;
+            defer stubOwner.destroy();
+            line(&stub, "<x-mail::message>");
+            line(&stub, "# Introduction");
+            line(&stub, "");
+            line(&stub, "The body of your message.");
+            line(&stub, "");
+            line(&stub, "<x-mail::button :url=\"$url\">");
+            line(&stub, "Button Text");
+            line(&stub, "</x-mail::button>");
+            line(&stub, "");
+            line(&stub, "Thanks,<br>");
+            line(&stub, "{{ config('app.name') }}");
+            line(&stub, "</x-mail::message>");
+            if (!this.create("resources/views", &viewFile, &stub, "View")) {
+                return 1;
+            }
+        }
         if (!this.create("app/mail", &file, &out, "Mail")) {
             return 1;
         }

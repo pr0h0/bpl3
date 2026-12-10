@@ -264,8 +264,11 @@ describes shipped APIs.
       status, passing route parameters as view variables. `@aware` reads
       data passed to enclosing components. Class-based components are
       structs registered with Views.component (attributes fill fields with
-      PHP coercion, mount and shouldRender hooks); component methods
-      callable from views remain open.
+      PHP coercion, mount and shouldRender hooks). View namespaces
+      (`ns::name`, addNamespace/replaceNamespace), source-registered
+      package views, named slots inside directives, and the `config`,
+      `date`, string and Markdown helpers are implemented; component
+      methods callable from views remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input
@@ -369,7 +372,10 @@ describes shipped APIs.
       queue assertions), and so can notifications (SendQueuedNotifications
       per channel). The failover and roundrobin mailers follow Symfony's
       transports (retry_after, "All transports failed.",
-      MAIL_MAILER=failover). Markdown mail, SES/Postmark transports and
+      MAIL_MAILER=failover). Markdown mail renders Laravel 13's mail
+      components and default theme, with CssToInlineStyles-style CSS
+      inlining and `make:mail --markdown`; markdown notifications,
+      DOMDocument re-serialization, SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its
