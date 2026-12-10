@@ -265,6 +265,16 @@ struct Config {
         config.set("cache.default", configEnvValue("CACHE_STORE", JsonValue.newString("database")));
         config.set("cache.prefix", configEnvValue("CACHE_PREFIX", nullptr));
         config.set("filesystems.default", configEnvValue("FILESYSTEM_DISK", JsonValue.newString("local")));
+        # config/hashing.php.
+        config.set("hashing.driver", configEnvValue("HASH_DRIVER", JsonValue.newString("bcrypt")));
+        config.set("hashing.bcrypt.rounds", configEnvValue("BCRYPT_ROUNDS", JsonValue.newInt(12)));
+        config.set("hashing.bcrypt.verify", configEnvValue("HASH_VERIFY", JsonValue.newBool(true)));
+        config.set("hashing.bcrypt.limit", configEnvValue("BCRYPT_LIMIT", nullptr));
+        config.set("hashing.argon.memory", configEnvValue("ARGON_MEMORY", JsonValue.newInt(65536)));
+        config.set("hashing.argon.threads", configEnvValue("ARGON_THREADS", JsonValue.newInt(1)));
+        config.set("hashing.argon.time", configEnvValue("ARGON_TIME", JsonValue.newInt(4)));
+        config.set("hashing.argon.verify", configEnvValue("HASH_VERIFY", JsonValue.newBool(true)));
+        config.setBool("hashing.rehash_on_login", true);
         config.set("mail.default", configEnvValue("MAIL_MAILER", JsonValue.newString("log")));
         config.set("mail.mailers.smtp.scheme", configEnvValue("MAIL_SCHEME", JsonValue.newString("smtp")));
         config.set("mail.mailers.smtp.host", configEnvValue("MAIL_HOST", JsonValue.newString("127.0.0.1")));

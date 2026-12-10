@@ -283,6 +283,9 @@ describes shipped APIs.
       XSRF-TOKEN cookie and accepts the X-XSRF-TOKEN header.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.
+      `bpl-laravel/hashing` has the Hash facade and BcryptHasher (PHP's
+      `$2y$` bcrypt through libcrypt, info/needsRehash/verify/limit); the
+      argon drivers remain open.
       Typed gates support named abilities, default denials, explicit guest
       abilities, and before and after hooks. Bound model policies support
       route checks and custom denial statuses. Remember-me cookies

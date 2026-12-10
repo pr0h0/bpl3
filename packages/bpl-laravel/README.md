@@ -74,7 +74,7 @@ environment file is not loaded. Otherwise `.env` is loaded as
 configuration files under the application's. The defaults are `app.name`,
 `app.env`, `app.debug`, `app.url`, `app.key`, `app.cipher`,
 `app.previous_keys`, `cache.default`, `cache.prefix`,
-`filesystems.default`, `mail.default`, `mail.from.*`,
+`filesystems.default`, `hashing.*`, `mail.default`, `mail.from.*`,
 `mail.mailers.smtp.*` and `mail.mailers.log.path`, each from the variable
 the framework read before, plus `logging.*` as `config/logging.php` sets
 it (see Logging). The loaded repository is bound as the one
@@ -405,6 +405,42 @@ routes.appendMiddleware(store.handle);
 - **Restrictions:** a decrypted value must consist of cookie octets, which
   bpl-express requires. The middleware borrows the encrypter and the
   excepted names, and must outlive the application.
+
+## Hashing
+
+`Hash` and `Hasher` from `bpl-laravel/hashing` are Laravel's Hash facade
+and `BcryptHasher`. Hashes are the `$2y$` strings PHP's `password_hash`
+writes, computed with libcrypt (`libcrypt.so.1`, loaded on first use), so
+a Laravel database's passwords verify unchanged.
+
+```bpl
+local hashed: String = Hash.make("secret");
+if (Hash.check("secret", hashed.data) && Hash.needsRehash(hashed.data)) {
+    # Store a new Hash.make() of the password.
+}
+```
+
+- The facade reads `hashing.driver`, `hashing.bcrypt.rounds` (12),
+  `hashing.bcrypt.verify` (true), and `hashing.bcrypt.limit` from the
+  bound configuration, or `HASH_DRIVER`, `BCRYPT_ROUNDS`, `HASH_VERIFY`,
+  and `BCRYPT_LIMIT`. `Hasher.fromConfig()` returns that hasher, and
+  `Hasher.bcrypt(rounds)` one with the given cost, no algorithm check
+  and no limit.
+- `make` hashes with a random salt. A value longer than the limit throws
+  `Value is too long to hash. Value must be less than N bytes.`, and a
+  cost outside 4 to 31 throws `Bcrypt hashing not supported.`
+- `check` returns false for an empty hash. With verify on, a hash that is
+  not bcrypt throws `This password does not use the Bcrypt algorithm.`
+  Otherwise it runs `password_verify`, which accepts any `crypt(3)`
+  scheme and compares in constant time. `Hash.verify` is
+  `password_verify` itself.
+- `info` is `password_get_info`: `algo` `"2y"`, `algoName` `"bcrypt"` and
+  the cost for a 60-character `$2y$` hash, otherwise a null `algo` and
+  `"unknown"`. `isHashed`, `needsRehash`, `verifyConfiguration`, and
+  `setRounds` follow Laravel.
+- The `argon` and `argon2id` drivers need libargon2, which is not used, so
+  they throw `Argon2 hashing not supported.` Other drivers throw
+  `Driver [x] not supported.`
 
 ## Application and routing
 

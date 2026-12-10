@@ -22,6 +22,7 @@
     "database.bpl",
     "view.bpl",
     "encryption.bpl",
+    "hashing.bpl",
     "cache.bpl",
     "events.bpl",
     "queue.bpl",
