@@ -19,7 +19,8 @@
     "bpl-cron": "file:../bpl-cron/bpl-cron-0.1.0.tgz",
     "bpl-mime": "file:../bpl-mime/bpl-mime-0.1.0.tgz",
     "bpl-smtp": "file:../bpl-smtp/bpl-smtp-0.1.0.tgz",
-    "bpl-css-inliner": "file:../bpl-css-inliner/bpl-css-inliner-0.1.0.tgz"
+    "bpl-css-inliner": "file:../bpl-css-inliner/bpl-css-inliner-0.1.0.tgz",
+    "bpl-faker": "file:../bpl-faker/bpl-faker-0.1.0.tgz"
   },
   "exports": [
     "index.bpl",

@@ -1,0 +1,7 @@
+{
+  "name": "bpl-faker",
+  "version": "0.1.0",
+  "description": "Seedable fake data (names, text, emails, UUIDs, patterns, dates) in the style of FakerPHP",
+  "main": "index.bpl",
+  "license": "MIT"
+}

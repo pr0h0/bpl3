@@ -2554,7 +2554,8 @@ and stores its id, and `afterCreating(callback)` runs on each model. A
 factory borrows the factories passed to `has` and `for`; destroy each one
 after use.
 
-`Faker` follows Laravel's `fake()` with an en_US subset: `name`,
+`Faker` comes from the standalone `bpl-faker` package (re-exported
+here) and follows Laravel's `fake()` with an en_US subset: `name`,
 `firstName`, `lastName`, `word`, `words(n)`, `sentence(n)`, `paragraph(n)`,
 `text(max)`, `slug(n)`, `email`, `safeEmail`, `userName`, `phoneNumber`,
 `uuid`, `numerify("###")`, `lexify("???")`, `bothify`,

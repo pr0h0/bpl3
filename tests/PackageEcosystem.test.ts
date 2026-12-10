@@ -16,6 +16,7 @@ const README_PACKAGES = [
   "bpl-mime",
   "bpl-smtp",
   "bpl-css-inliner",
+  "bpl-faker",
   "bpl-cache",
   "bpl-csv",
   "bpl-express",
@@ -84,6 +85,7 @@ test("new package archives install with their dependencies and run outside the c
       "bpl-mime",
       "bpl-smtp",
       "bpl-css-inliner",
+      "bpl-faker",
     ]) {
       const install = spawnSync(
         "bun",
@@ -115,6 +117,7 @@ import [CronExpression] from "bpl-cron";
 import [MimeMessage] from "bpl-mime";
 import [SmtpClient] from "bpl-smtp";
 import [CssInliner] from "bpl-css-inliner";
+import [Faker] from "bpl-faker";
 import [App], [Request] from "bpl-express";
 import [String] from "std/string.bpl";
 extern strcmp(a: string, b: string) ret int;
@@ -182,6 +185,9 @@ frame main() ret int {
     local inlined: String = CssInliner.inline("<p>x</p>", "p { margin: 0 }");
     if (strcmp(inlined.data, "<p style=\"margin: 0;\">x</p>") != 0) { return 13; }
     inlined.destroy();
+    local faker: Faker = Faker.seeded(7);
+    if (strstr(faker.safeEmail(), "@example.") == nullptr) { return 14; }
+    faker.destroy();
     return 0;
 }`,
     );

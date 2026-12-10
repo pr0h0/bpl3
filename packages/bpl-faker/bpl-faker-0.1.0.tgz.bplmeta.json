@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-faker",
+  "version": "0.1.0",
+  "archiveFile": "bpl-faker-0.1.0.tgz",
+  "archiveSha256": "6d5916ae39b9dccaf5d95b3d8886f0ad2dc6971b445ac341e9225b3dc8d93278",
+  "packageHash": "d6d1d0d7d0baa78bf48030355a16d20ae1ee64535caf866b793821bfffb93d29",
+  "sizeBytes": 5134,
+  "createdAt": "2026-12-10T16:07:32.922Z",
+  "manifest": {
+    "name": "bpl-faker",
+    "version": "0.1.0",
+    "description": "Seedable fake data (names, text, emails, UUIDs, patterns, dates) in the style of FakerPHP",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}
