@@ -15,10 +15,12 @@ const skip =
 // sizes in kilobytes with the .file messages, dimensions with bounds and
 // ratios for PNG, GIF, JPEG, BMP and WebP, and multipart/form-data
 // requests through Validator.fromRequest (photos[] lists, empty file
-// inputs as null, trimmed fields).
+// inputs as null, trimmed fields). The File and Dimensions builders render
+// Laravel's rule order, kilobyte suffixes and replaced constraints.
 const source = String.raw`import [Application], [Request], [Response], [RouteGroup] from "bpl-laravel";
 import [TestClient], [TestResponse] from "bpl-laravel/testing";
-import [Validator] from "bpl-laravel/validation";
+import [Validator], [Rule], [FileRule], [DimensionsRule] from "bpl-laravel/validation";
+import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import printf, malloc, free, strlen from "std/c.bpl";
@@ -118,6 +120,48 @@ frame main() ret int {
     errors.destroy();
     plain.destroy();
 
+    local types: Array<string> = Array<string>.new(3);
+    types.push("pdf");
+    types.push("text/plain");
+    types.push("image/*");
+    local extensions: Array<string> = Array<string>.new(2);
+    extensions.push("TXT");
+    extensions.push("Md");
+    local document: FileRule = Rule.file();
+    document.types(&types).extensions(&extensions).maxSize(" 2MB ");
+    printf("file rule: %s\n", document.toString());
+    check("file rule needs every type rule", "doc", "notes.md", TEXT, document.toString());
+    document.minSize("1kb");
+    printf("file rule between: %s\n", document.toString());
+    check("file rule too small", "doc", "notes.md", TEXT, document.toString());
+    document.exactly(0.5);
+    printf("file rule exactly: %s\n", document.toString());
+    document.destroy();
+    local avatar: FileRule = Rule.imageFile(false);
+    local bounds: DimensionsRule = Rule.dimensions();
+    bounds.minWidth(5.0).maxWidth(800.0).ratio(2.0).minWidth(8.0);
+    avatar.max(1024.0).dimensions(&bounds).rules("required");
+    printf("image rule: %s\n", avatar.toString());
+    check("image rule passes", "avatar", "me.png", PNG, avatar.toString());
+    bounds.destroy();
+    avatar.destroy();
+    local svg: FileRule = Rule.imageFile(true);
+    local between: DimensionsRule = Rule.dimensions();
+    between.ratioBetween(1.5, 2.5).width(10.0);
+    svg.dimensions(&between);
+    printf("svg rule: %s\n", svg.toString());
+    between.destroy();
+    svg.destroy();
+    types.destroy();
+    extensions.destroy();
+    local bad: FileRule = Rule.file();
+    try {
+        bad.maxSize("10 megabytes");
+    } catch (message: string) {
+        printf("bad size: %s\n", message);
+    }
+    bad.destroy();
+
     local app: Application = Application.new();
     local appOwner: *Application = &app;
     defer appOwner.destroy();
@@ -153,7 +197,7 @@ frame main() ret int {
 `;
 
 const expected =
-  'png image: pass\npng dimensions: pass\npng too small: {"avatar":["The avatar field has invalid image dimensions."]}\npng ratio: {"avatar":["The avatar field has invalid image dimensions."]}\npng min ratio: {"avatar":["The avatar field has invalid image dimensions."]}\npng max ratio: pass\ngif dimensions: pass\njpeg dimensions: pass\nbmp dimensions: pass\nwebp dimensions: pass\nsvg is not an image: {"avatar":["The avatar field must be an image."]}\nsvg allowed: pass\ntext is not an image: {"avatar":["The avatar field must be an image.","The avatar field must be a file of type: png, gif."]}\ntext mimes: pass\nmp3 is mpga: {"song":["The song field must be a file of type: mp3."]}\nmp3 mimetype: pass\nphp blocked: {"doc":["The doc field must be a file of type: txt.","The doc field must have one of the following extensions: txt, php ."]}\nphp allowed: pass\nsize kilobytes: {"doc":["The doc field must not be greater than 0.01 kilobytes."]}\nsize message: {"doc":["The doc field must be 1 kilobytes.","The doc field must be between 2 and 3 kilobytes.","The doc field must be greater than 1 kilobytes.","The doc field must be less than or equal to 0.001 kilobytes."]}\nnot a string: {"doc":["The doc field must be a string.","The doc field must be an integer.","The selected doc is invalid."]}\npresence: {"doc":["The doc field is prohibited."]}\ntext dimensions: {"doc":["The doc field has invalid image dimensions."]}\nstring value: {"doc":["The doc field must be a file.","The doc field must be an image.","The doc field must be a file of type: png.","The doc field must have one of the following extensions: png.","The doc field has invalid image dimensions."]}\nupload 422 {"message":"The script field must have one of the following extensions: txt.","errors":{"script":["The script field must have one of the following extensions: txt."]}}\nupload 200 {"title":"Trip","avatar":"me.gif","photos":["a.txt"]}\n';
+  'png image: pass\npng dimensions: pass\npng too small: {"avatar":["The avatar field has invalid image dimensions."]}\npng ratio: {"avatar":["The avatar field has invalid image dimensions."]}\npng min ratio: {"avatar":["The avatar field has invalid image dimensions."]}\npng max ratio: pass\ngif dimensions: pass\njpeg dimensions: pass\nbmp dimensions: pass\nwebp dimensions: pass\nsvg is not an image: {"avatar":["The avatar field must be an image."]}\nsvg allowed: pass\ntext is not an image: {"avatar":["The avatar field must be an image.","The avatar field must be a file of type: png, gif."]}\ntext mimes: pass\nmp3 is mpga: {"song":["The song field must be a file of type: mp3."]}\nmp3 mimetype: pass\nphp blocked: {"doc":["The doc field must be a file of type: txt.","The doc field must have one of the following extensions: txt, php ."]}\nphp allowed: pass\nsize kilobytes: {"doc":["The doc field must not be greater than 0.01 kilobytes."]}\nsize message: {"doc":["The doc field must be 1 kilobytes.","The doc field must be between 2 and 3 kilobytes.","The doc field must be greater than 1 kilobytes.","The doc field must be less than or equal to 0.001 kilobytes."]}\nnot a string: {"doc":["The doc field must be a string.","The doc field must be an integer.","The selected doc is invalid."]}\npresence: {"doc":["The doc field is prohibited."]}\ntext dimensions: {"doc":["The doc field has invalid image dimensions."]}\nstring value: {"doc":["The doc field must be a file.","The doc field must be an image.","The doc field must be a file of type: png.","The doc field must have one of the following extensions: png.","The doc field has invalid image dimensions."]}\nfile rule: file|mimetypes:text/plain,image/*|mimes:pdf|extensions:txt,md|max:2000\nfile rule needs every type rule: {"doc":["The doc field must be a file of type: pdf."]}\nfile rule between: file|mimetypes:text/plain,image/*|mimes:pdf|extensions:txt,md|between:1,2000\nfile rule too small: {"doc":["The doc field must be a file of type: pdf.","The doc field must be between 1 and 2000 kilobytes."]}\nfile rule exactly: file|mimetypes:text/plain,image/*|mimes:pdf|extensions:txt,md|size:0.5\nimage rule: file|max:1024|image|dimensions:min_width=8,max_width=800,ratio=2|required\nimage rule passes: pass\nsvg rule: file|image:allow_svg|dimensions:min_ratio=1.5,max_ratio=2.5,width=10\nbad size: Invalid file size suffix.\nupload 422 {"message":"The script field must have one of the following extensions: txt.","errors":{"script":["The script field must have one of the following extensions: txt."]}}\nupload 200 {"title":"Trip","avatar":"me.gif","photos":["a.txt"]}\n';
 
 test.skipIf(skip)(
   "file, image, mimes, extensions, sizes and dimensions follow Laravel",

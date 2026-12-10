@@ -231,8 +231,8 @@ describes shipped APIs.
       enum variant names), `AnyOf` and `Can` (through a gate callback)
       rule objects are supported, as are multipart/form-data input and the
       file rules (file, image, mimes and mimetypes from sniffed content,
-      extensions, kilobyte sizes, dimensions). The `File` rule builder,
-      other encodings, `email:dns`,
+      extensions, kilobyte sizes, dimensions) with the `File` and
+      `Dimensions` builders. Other encodings, `email:dns`,
       `Password::uncompromised()`, `Rule::` builders beyond in/notIn,
       unique/exists, requiredIf/prohibitedIf/excludeIf, date and numeric,
       full PCRE, and full strtotime remain open.

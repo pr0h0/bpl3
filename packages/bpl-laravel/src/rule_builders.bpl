@@ -1,9 +1,9 @@
 import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import phpAppendFloat from "./php_value.bpl";
+import phpAppendFloat, phpNumberText from "./php_value.bpl";
 import [TypeInfo], {TYPE_KIND_ENUM} from "std/reflection.bpl";
-import strcmp from "std/c.bpl";
+import strcmp, strncmp from "std/c.bpl";
 
 export [Rule];
 export [DatabaseRule];
@@ -11,6 +11,8 @@ export [DateRule];
 export [NumericRule];
 export [EnumRule];
 export [AnyOf];
+export [FileRule];
+export [DimensionsRule];
 
 # Appends `value` as a double-quoted str_getcsv field, doubling quotes.
 frame appendQuoted(out: *StringBuilder, value: string) {
@@ -126,6 +128,30 @@ struct Rule {
             rule.cases.push(String.new(info.fields[i].name));
         }
         return rule;
+    }
+
+    # File::default() as File::types([])...: "file" plus the fluent type,
+    # extension and size rules. Pass toString() to Validator.rule.
+    frame file() ret FileRule {
+        return FileRule { typeList: Array<String>.new(0), extensionList: Array<String>.new(0), head: Array<String>.new(1), extra: Array<String>.new(0), minimum: -1.0, maximum: -1.0, rendered: String.new("") };
+    }
+
+    # File::image($allowSvg): a file rule that starts with "image" (or
+    # "image:allow_svg").
+    frame imageFile(allowSvg: bool) ret FileRule {
+        local rule: FileRule = Rule.file();
+        if (allowSvg) {
+            rule.head.push(String.new("image:allow_svg"));
+        } else {
+            rule.head.push(String.new("image"));
+        }
+        return rule;
+    }
+
+    # Rule::dimensions(): "dimensions:" with the constraints in the order
+    # they were set.
+    frame dimensions() ret DimensionsRule {
+        return DimensionsRule { constraints: Array<String>.new(4), rendered: String.new("") };
     }
 
     # Rule::anyOf($rules): passes when the value passes any alternative.
@@ -596,6 +622,316 @@ struct NumericRule {
         loop (local i: int = 0; i < this.constraints.len(); i = i + 1) {
             if (i > 0) {
                 text.appendChar('|');
+            }
+            text.append(this.constraints.getRef(i).data);
+        }
+        this.rendered.destroy();
+        this.rendered = String.new(text.toString());
+        return this.rendered.data;
+    }
+}
+
+# Illuminate\Validation\Rules\File: "file", mimetypes and mimes from
+# types(), extensions, the size rule (min, max, between or size, in
+# kilobytes), then any rules added with rules().
+struct FileRule {
+    typeList: Array<String>,
+    extensionList: Array<String>,
+    head: Array<String>,
+    extra: Array<String>,
+    minimum: double,
+    maximum: double,
+    rendered: String,
+
+    frame destroy(this: *FileRule) {
+        releaseRuleStrings(&this.typeList);
+        releaseRuleStrings(&this.extensionList);
+        releaseRuleStrings(&this.head);
+        releaseRuleStrings(&this.extra);
+        this.rendered.destroy();
+    }
+
+    # types($mimetypes): entries with "/" become mimetypes, others mimes.
+    frame types(this: *FileRule, values: *Array<string>) ret *FileRule {
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            this.typeList.push(String.new(values.get(i)));
+        }
+        return this;
+    }
+
+    # extensions($extensions), lowercased.
+    frame extensions(this: *FileRule, values: *Array<string>) ret *FileRule {
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            local lowered: StringBuilder = StringBuilder.new(16);
+            local text: string = values.get(i);
+            loop (local k: int = 0; text[k] != 0; k = k + 1) {
+                local ch: char = text[k];
+                if ((ch >= 'A') && (ch <= 'Z')) {
+                    ch = cast<char>(ch + 32);
+                }
+                lowered.appendChar(ch);
+            }
+            this.extensionList.push(String.new(lowered.toString()));
+            lowered.destroy();
+        }
+        return this;
+    }
+
+    frame min(this: *FileRule, kilobytes: double) ret *FileRule {
+        this.minimum = kilobytes;
+        return this;
+    }
+
+    frame max(this: *FileRule, kilobytes: double) ret *FileRule {
+        this.maximum = kilobytes;
+        return this;
+    }
+
+    frame between(this: *FileRule, minimum: double, maximum: double) ret *FileRule {
+        this.minimum = minimum;
+        this.maximum = maximum;
+        return this;
+    }
+
+    # size($size): exactly this many kilobytes.
+    frame exactly(this: *FileRule, kilobytes: double) ret *FileRule {
+        this.minimum = kilobytes;
+        this.maximum = kilobytes;
+        return this;
+    }
+
+    # min('1mb'), max('10mb') and the like: "kb", "mb", "gb" and "tb"
+    # suffixes in powers of 1000, rounded. Other text throws.
+    frame minSize(this: *FileRule, size: string) ret *FileRule {
+        this.minimum = fileKilobytes(size);
+        return this;
+    }
+
+    frame maxSize(this: *FileRule, size: string) ret *FileRule {
+        this.maximum = fileKilobytes(size);
+        return this;
+    }
+
+    # dimensions(Rule::dimensions()...): adds its rule text.
+    frame dimensions(this: *FileRule, rule: *DimensionsRule) ret *FileRule {
+        this.extra.push(String.new(rule.toString()));
+        return this;
+    }
+
+    # rules($rules): more "|"-separated rules, appended last.
+    frame rules(this: *FileRule, text: string) ret *FileRule {
+        this.extra.push(String.new(text));
+        return this;
+    }
+
+    # The rules joined with "|". Borrowed until the rule changes or is
+    # destroyed.
+    frame toString(this: *FileRule) ret string {
+        local text: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &text;
+        defer owner.destroy();
+        text.append("file");
+        local mimetypes: StringBuilder = StringBuilder.new(32);
+        local mimetypesOwner: *StringBuilder = &mimetypes;
+        defer mimetypesOwner.destroy();
+        local mimes: StringBuilder = StringBuilder.new(32);
+        local mimesOwner: *StringBuilder = &mimes;
+        defer mimesOwner.destroy();
+        loop (local i: int = 0; i < this.typeList.len(); i = i + 1) {
+            local value: string = this.typeList.getRef(i).data;
+            local slash: bool = false;
+            loop (local k: int = 0; value[k] != 0; k = k + 1) {
+                if (value[k] == '/') {
+                    slash = true;
+                }
+            }
+            local target: *StringBuilder = &mimes;
+            if (slash) {
+                target = &mimetypes;
+            }
+            if (target.len() > 0) {
+                target.appendChar(',');
+            }
+            target.append(value);
+        }
+        if (mimetypes.len() > 0) {
+            text.append("|mimetypes:");
+            text.append(mimetypes.toString());
+        }
+        if (mimes.len() > 0) {
+            text.append("|mimes:");
+            text.append(mimes.toString());
+        }
+        if (this.extensionList.len() > 0) {
+            text.append("|extensions:");
+            loop (local i: int = 0; i < this.extensionList.len(); i = i + 1) {
+                if (i > 0) {
+                    text.appendChar(',');
+                }
+                text.append(this.extensionList.getRef(i).data);
+            }
+        }
+        local hasMinimum: bool = this.minimum >= 0.0;
+        local hasMaximum: bool = this.maximum >= 0.0;
+        if (hasMinimum && !hasMaximum) {
+            text.append("|min:");
+            phpAppendFloat(&text, this.minimum);
+        } else if (hasMaximum && !hasMinimum) {
+            text.append("|max:");
+            phpAppendFloat(&text, this.maximum);
+        } else if (hasMinimum && (this.minimum != this.maximum)) {
+            text.append("|between:");
+            phpAppendFloat(&text, this.minimum);
+            text.appendChar(',');
+            phpAppendFloat(&text, this.maximum);
+        } else if (hasMinimum) {
+            text.append("|size:");
+            phpAppendFloat(&text, this.minimum);
+        }
+        loop (local i: int = 0; i < this.head.len(); i = i + 1) {
+            text.appendChar('|');
+            text.append(this.head.getRef(i).data);
+        }
+        loop (local i: int = 0; i < this.extra.len(); i = i + 1) {
+            text.appendChar('|');
+            text.append(this.extra.getRef(i).data);
+        }
+        this.rendered.destroy();
+        this.rendered = String.new(text.toString());
+        return this.rendered.data;
+    }
+}
+
+# File::toKilobytes(): a number with a kb, mb, gb or tb suffix.
+frame fileKilobytes(size: string) ret double {
+    local lowered: StringBuilder = StringBuilder.new(16);
+    local owner: *StringBuilder = &lowered;
+    defer owner.destroy();
+    local start: int = 0;
+    loop ((size[start] == ' ') || (size[start] == '\t') || (size[start] == '\n')) {
+        start = start + 1;
+    }
+    loop (local i: int = start; size[i] != 0; i = i + 1) {
+        local ch: char = size[i];
+        if ((ch >= 'A') && (ch <= 'Z')) {
+            ch = cast<char>(ch + 32);
+        }
+        lowered.appendChar(ch);
+    }
+    loop ((lowered.len() > 0) && ((lowered.toString()[lowered.len() - 1] == ' ') || (lowered.toString()[lowered.len() - 1] == '\t') || (lowered.toString()[lowered.len() - 1] == '\n'))) {
+        lowered.truncate(lowered.len() - 1);
+    }
+    local text: string = lowered.toString();
+    local length: int = lowered.len();
+    local factor: double = 0.0;
+    if (length >= 2) {
+        local suffix: string = &text[length - 2];
+        if (strcmp(suffix, "kb") == 0) {
+            factor = 1.0;
+        } else if (strcmp(suffix, "mb") == 0) {
+            factor = 1000.0;
+        } else if (strcmp(suffix, "gb") == 0) {
+            factor = 1000000.0;
+        } else if (strcmp(suffix, "tb") == 0) {
+            factor = 1000000000.0;
+        }
+    }
+    if (factor == 0.0) {
+        throw "Invalid file size suffix.";
+    }
+    local value: double = phpNumberText(text) * factor;
+    local rounded: double = cast<double>(cast<long>(value + 0.5));
+    if (value < 0.0) {
+        rounded = cast<double>(cast<long>(value - 0.5));
+    }
+    return rounded;
+}
+
+# Illuminate\Validation\Rules\Dimensions.
+struct DimensionsRule {
+    constraints: Array<String>,
+    rendered: String,
+
+    frame destroy(this: *DimensionsRule) {
+        releaseRuleStrings(&this.constraints);
+        this.rendered.destroy();
+    }
+
+    # Sets `key` to `value`, replacing an earlier setting in place.
+    frame put(this: *DimensionsRule, key: string, value: double) ret *DimensionsRule {
+        local text: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &text;
+        defer owner.destroy();
+        text.append(key);
+        text.appendChar('=');
+        phpAppendFloat(&text, value);
+        local length: long = 0;
+        loop (key[length] != 0) {
+            length = length + 1;
+        }
+        loop (local i: int = 0; i < this.constraints.len(); i = i + 1) {
+            local existing: string = this.constraints.getRef(i).data;
+            if ((strncmp(existing, key, length) == 0) && (existing[length] == '=')) {
+                this.constraints.getRef(i).destroy();
+                *this.constraints.getRef(i) = String.new(text.toString());
+                return this;
+            }
+        }
+        this.constraints.push(String.new(text.toString()));
+        return this;
+    }
+
+    frame width(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("width", value);
+    }
+
+    frame height(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("height", value);
+    }
+
+    frame minWidth(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("min_width", value);
+    }
+
+    frame minHeight(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("min_height", value);
+    }
+
+    frame maxWidth(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("max_width", value);
+    }
+
+    frame maxHeight(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("max_height", value);
+    }
+
+    frame ratio(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("ratio", value);
+    }
+
+    frame minRatio(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("min_ratio", value);
+    }
+
+    frame maxRatio(this: *DimensionsRule, value: double) ret *DimensionsRule {
+        return this.put("max_ratio", value);
+    }
+
+    # ratioBetween($min, $max): min_ratio and max_ratio.
+    frame ratioBetween(this: *DimensionsRule, minimum: double, maximum: double) ret *DimensionsRule {
+        this.put("min_ratio", minimum);
+        return this.put("max_ratio", maximum);
+    }
+
+    # __toString(). Borrowed until the rule changes or is destroyed.
+    frame toString(this: *DimensionsRule) ret string {
+        local text: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &text;
+        defer owner.destroy();
+        text.append("dimensions:");
+        loop (local i: int = 0; i < this.constraints.len(); i = i + 1) {
+            if (i > 0) {
+                text.appendChar(',');
             }
             text.append(this.constraints.getRef(i).data);
         }

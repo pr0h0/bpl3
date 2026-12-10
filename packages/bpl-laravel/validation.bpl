@@ -30,7 +30,7 @@ import requestInput, parseQueryString, registerValue, mergeReplace, isMultipart 
 import [UploadedFile], guessExtension, imageSize, fileLower from "./src/uploaded_files.bpl";
 import [Multipart], [MultipartPart] from "bpl-web-middleware";
 import timezoneGroup, timezoneListed from "./src/timezones.bpl";
-import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf] from "./src/rule_builders.bpl";
+import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf], [FileRule], [DimensionsRule] from "./src/rule_builders.bpl";
 
 export [Validator];
 export [MessageBag];
@@ -43,6 +43,8 @@ export [NumericRule];
 export [EnumRule];
 export [AnyOf];
 export [UploadedFile];
+export [FileRule];
+export [DimensionsRule];
 export requestInput;
 export parseQueryString;
 

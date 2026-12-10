@@ -766,8 +766,22 @@ placeholder at the file's path, so `validated()` reports that name.
   uploaded file as present. Other built-in rules such as `string` fail
   for a file, and the file rules fail for anything that is not a file.
   Extensions receive the placeholder.
+- **Builders:** `Rule.file()` (`File::types()`) and `Rule.imageFile(allowSvg)`
+  (`File::image()`) render Laravel's rule order with `toString()`:
+  - `file`, then `mimetypes` for `types()` entries that contain `/` and
+    `mimes` for the rest. A file must pass both when both are listed, as
+    in Laravel.
+  - Then `extensions` (lowercased) and one size rule: `min`, `max`,
+    `between`, or `size` from `exactly`.
+  - Then `image` and any `dimensions(&rule)` or `rules(text)` in order.
+  - `minSize("1mb")` and `maxSize("10mb")` take `kb`, `mb`, `gb` and `tb`
+    suffixes in powers of 1000, rounded. Any other text throws "Invalid
+    file size suffix.".
+  - `Rule.dimensions()` sets `width`, `height`, `minWidth`, `maxWidth`,
+    `minHeight`, `maxHeight`, `ratio`, `minRatio`, `maxRatio` and
+    `ratioBetween`. Setting one again replaces it in place.
 - **Not supported:** `uploaded` failures (a parsed body has no upload
-  errors), `File::types()` builders, and `email:dns`.
+  errors), `File::defaults()`, and `email:dns`.
 
 **Rules.**
 
@@ -997,8 +1011,7 @@ It runs Laravel's `getCount` and `getMultiCount` queries:
   `zone.tab` gives the canonical names and countries that PHP's
   `timezone_identifiers_list()` returns, so the PHP release's database
   may differ slightly.
-- **Not implemented:** the `File` rule builder (`File::image()->max()`),
-  encodings other than UTF-8, ASCII and ISO-8859-1,
+- **Not implemented:** encodings other than UTF-8, ASCII and ISO-8859-1,
   `Password::uncompromised()` and `Password::defaults()`.
 
 ## SQLite sessions and flash data
