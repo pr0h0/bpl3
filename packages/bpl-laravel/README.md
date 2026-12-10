@@ -723,7 +723,8 @@ frame store(req: *Request, res: *Response) {
 
 **Input.** `Validator.fromRequest(req)` reads `$request->all()`. That is the
 JSON body when the Content-Type is JSON. Otherwise it is the URL-encoded
-body, except on GET and HEAD. Query keys the body does not set are added.
+or `multipart/form-data` body, except on GET and HEAD. Query keys the body
+does not set are added.
 Form and query strings are decoded as `parse_str()` does: `tags[]=a`
 appends, `user[name]=x` nests, and `.` or a space in a base name becomes
 `_`. The default `TrimStrings` and `ConvertEmptyStringsToNull` middleware
@@ -731,6 +732,42 @@ then apply. `password`, `password_confirmation` and `current_password` are
 not trimmed. `Validator.make(&json)` copies a `JsonValue`, and
 `Validator.fromJson(text)` parses text. `requestInput(req)` and
 `parseQueryString(text)` are exported on their own.
+
+**Uploaded files.** `fromRequest` adds the files of a multipart body
+under their field names, using the same bracket rules: `photos[]` becomes
+`photos.0`, `photos.1`. A file input left empty is null.
+`withFile(attribute, clientName, clientType, &data, size)` adds one by
+hand, like `UploadedFile::fake()`. The data holds the client name as a
+placeholder at the file's path, so `validated()` reports that name.
+
+- **Type rules:** `file` passes for uploaded files.
+  - `mimes:jpg,png` compares the extension Symfony guesses from the
+    content's sniffed MIME type, so MP3 audio is `mpga`. `jpg` and `jpeg`
+    count as each other.
+  - `mimetypes:image/png,text/*` compares the sniffed type, with family
+    wildcards.
+  - `image` is `mimes:jpg,jpeg,png,gif,bmp,webp`, plus `svg` with
+    `image:allow_svg`.
+  - `extensions:pdf` checks the client file name's extension.
+  - These rules reject a client extension of `php`, `phtml`, `phar` and
+    the like unless `php` is listed.
+  - The sniffing follows finfo for common formats: JPEG, PNG, GIF, BMP,
+    WebP, TIFF, ICO, HEIC, MP4, QuickTime, PDF, ZIP, gzip, 7z, RAR, MP3,
+    Ogg, WebM, WAV, SVG, XML, HTML, RTF and plain text. Other content is
+    `application/octet-stream`.
+- **Sizes:** `size`, `min`, `max`, `between`, `gt`, `gte`, `lt` and `lte`
+  measure files in kilobytes and use the `.file` messages.
+- **`dimensions`:** checks `width`, `height`, `min_width`, `max_width`,
+  `min_height`, `max_height`, `ratio`, `min_ratio` and `max_ratio`.
+  - Sizes are read from PNG, GIF, JPEG, BMP and WebP headers, as
+    `getimagesize()` does.
+  - SVG always passes, and other files fail.
+- **Other rules:** presence, prohibition and exclusion rules see an
+  uploaded file as present. Other built-in rules such as `string` fail
+  for a file, and the file rules fail for anything that is not a file.
+  Extensions receive the placeholder.
+- **Not supported:** `uploaded` failures (a parsed body has no upload
+  errors), `File::types()` builders, and `email:dns`.
 
 **Rules.**
 
@@ -960,9 +997,9 @@ It runs Laravel's `getCount` and `getMultiCount` queries:
   `zone.tab` gives the canonical names and countries that PHP's
   `timezone_identifiers_list()` returns, so the PHP release's database
   may differ slightly.
-- **Not implemented:** file and image rules, encodings other than UTF-8,
-  ASCII and ISO-8859-1, `Password::uncompromised()` and
-  `Password::defaults()`.
+- **Not implemented:** the `File` rule builder (`File::image()->max()`),
+  encodings other than UTF-8, ASCII and ISO-8859-1,
+  `Password::uncompromised()` and `Password::defaults()`.
 
 ## SQLite sessions and flash data
 

@@ -4,11 +4,15 @@
 
 import [Request], [HttpMethod] from "bpl-express";
 import [Json], [JsonValue], [JsonKind] from "bpl-json";
+import [Multipart], [MultipartPart] from "bpl-web-middleware";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, malloc, free, snprintf from "std/c.bpl";
 
 export parseQueryString;
 export requestInput;
+export registerValue;
+export mergeReplace;
+export isMultipart;
 
 # A malloc'd NUL-terminated copy of `length` bytes, as bpl-json strings use.
 frame copyBytes(text: string, length: long) ret string {
@@ -104,6 +108,13 @@ frame childObject(node: *JsonValue, key: string) ret *JsonValue {
 # php_register_variable_ex(): stores `value` under a name such as
 # "user[tags][]", converting " " and "." in the base name to "_".
 frame registerVariable(root: *JsonValue, name: string, value: string) {
+    registerValue(root, name, JsonValue.newString(value), cast<*StringBuilder>(nullptr));
+}
+
+# registerVariable for any owned `item`, appending the dotted path it was
+# stored under to `path` when that is not nullptr. An empty base name
+# stores nothing and destroys `item`.
+frame registerValue(root: *JsonValue, name: string, item: *JsonValue, path: *StringBuilder) {
     local at: int = 0;
     loop (name[at] == ' ') {
         at = at + 1;
@@ -131,7 +142,11 @@ frame registerVariable(root: *JsonValue, name: string, value: string) {
         }
     }
     if (base.len() == 0) {
+        item.destroy();
         return;
+    }
+    if (path != nullptr) {
+        path.append(base.toString());
     }
     local node: *JsonValue = root;
     local key: StringBuilder = StringBuilder.new(32);
@@ -153,9 +168,13 @@ frame registerVariable(root: *JsonValue, name: string, value: string) {
         } else {
             key.appendBytes(&name[at + 1], cast<long>(close - at - 1));
         }
+        if (path != nullptr) {
+            path.appendChar('.');
+            path.append(key.toString());
+        }
         at = close + 1;
     }
-    node.set(key.toString(), JsonValue.newString(value));
+    node.set(key.toString(), item);
 }
 
 # parse_str(): decodes "a=1&b[]=2&b[]=3&c[x]=4" into a new object the
@@ -279,6 +298,27 @@ frame neverTrim(key: string) ret bool {
     return (strcmp(key, "password") == 0) || (strcmp(key, "password_confirmation") == 0) || (strcmp(key, "current_password") == 0);
 }
 
+# Whether `req` carries a multipart/form-data body PHP would parse.
+frame isMultipart(req: *Request) ret bool {
+    local method: HttpMethod = req.realMethod();
+    return (method != HttpMethod.GET) && (method != HttpMethod.HEAD) && headerContains(req, "content-type", "multipart/form-data") && (req.body != nullptr);
+}
+
+# array_replace_recursive($target, $source) for objects: nested objects
+# merge and other members replace. Copies what it takes from `source`.
+frame mergeReplace(target: *JsonValue, source: *JsonValue) {
+    loop (local i: int = 0; i < source.keys.len(); i = i + 1) {
+        local key: string = source.keys.get(i);
+        local item: *JsonValue = source.items.get(i);
+        local current: *JsonValue = target.get(key);
+        if ((current != nullptr) && (current.kind == JsonKind.Object) && (item.kind == JsonKind.Object)) {
+            mergeReplace(current, item);
+        } else {
+            target.set(key, item.clone());
+        }
+    }
+}
+
 # TrimStrings then ConvertEmptyStringsToNull over every nested string,
 # keyed by its dotted path as the middleware sees it.
 frame cleanValue(value: *JsonValue, key: *StringBuilder) {
@@ -354,6 +394,23 @@ frame requestInput(req: *Request) ret *JsonValue {
         local copy: string = copyBytes(req.body, req.body_length);
         input = parseQueryString(copy);
         free(cast<*void>(copy));
+    } else if (isMultipart(req)) {
+        # multipart/form-data fields; file parts reach the validator
+        # through Validator.fromRequest.
+        input = JsonValue.newObject();
+        try {
+            local form: Multipart = Multipart.fromRequest(req);
+            local formOwner: *Multipart = &form;
+            defer formOwner.destroy();
+            loop (local i: int = 0; i < form.count(); i = i + 1) {
+                local part: *MultipartPart = form.get(i);
+                if (part.filename == nullptr) {
+                    registerVariable(input, part.name, part.data);
+                }
+            }
+        } catch {
+            # A malformed body gives no fields, as PHP's parser does.
+        }
     }
     if (input == nullptr) {
         input = JsonValue.newObject();

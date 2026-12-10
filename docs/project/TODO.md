@@ -229,7 +229,10 @@ describes shipped APIs.
       `current_password` (through an application check) and `encoding`
       (UTF-8, ASCII, ISO-8859-1) rules and the `Password`, `Enum` (BPL
       enum variant names), `AnyOf` and `Can` (through a gate callback)
-      rule objects are supported. File rules, other encodings, `email:dns`,
+      rule objects are supported, as are multipart/form-data input and the
+      file rules (file, image, mimes and mimetypes from sniffed content,
+      extensions, kilobyte sizes, dimensions). The `File` rule builder,
+      other encodings, `email:dns`,
       `Password::uncompromised()`, `Rule::` builders beyond in/notIn,
       unique/exists, requiredIf/prohibitedIf/excludeIf, date and numeric,
       full PCRE, and full strtotime remain open.

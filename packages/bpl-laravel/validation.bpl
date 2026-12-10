@@ -26,7 +26,9 @@ import phpIsNull, phpIsArray, phpIsList, phpIsString, phpIsBool, phpIsNumber, ph
 import utf8Length, lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
 import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
 import defaultValidationMessage, appendStudly, appendSnake, appendUpper, appendUcfirst from "./src/validation_messages.bpl";
-import requestInput, parseQueryString from "./src/request_input.bpl";
+import requestInput, parseQueryString, registerValue, mergeReplace, isMultipart from "./src/request_input.bpl";
+import [UploadedFile], guessExtension, imageSize, fileLower from "./src/uploaded_files.bpl";
+import [Multipart], [MultipartPart] from "bpl-web-middleware";
 import timezoneGroup, timezoneListed from "./src/timezones.bpl";
 import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf] from "./src/rule_builders.bpl";
 
@@ -40,6 +42,7 @@ export [DateRule];
 export [NumericRule];
 export [EnumRule];
 export [AnyOf];
+export [UploadedFile];
 export requestInput;
 export parseQueryString;
 
@@ -48,6 +51,11 @@ global DEPENDENT_RULES: string = "after,afterorequal,before,beforeorequal,confir
 global EXCLUDE_RULES: string = "exclude,excludeif,excludeunless,excludewith,excludewithout";
 global SIZE_RULES: string = "size,between,min,max,gt,lt,gte,lte";
 global NUMERIC_RULES: string = "numeric,integer,decimal";
+global FILE_RULES: string = "file,image,mimes,mimetypes,extensions,dimensions";
+# Rules that see an uploaded file as its placeholder value: presence,
+# prohibition and exclusion rules, and the size rules (in kilobytes).
+global FILE_PASSTHROUGH_RULES: string = "prohibited,prohibitedif,prohibitedifaccepted,prohibitedifdeclined,prohibitedunless,prohibits,exclude,excludeif,excludeunless,excludewith,excludewithout,size,between,min,max,gt,gte,lt,lte";
+global PHP_EXTENSIONS: string = "php,php3,php4,php5,php7,php8,phtml,phar";
 global POSITION_WORDS: string[10] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 
 # Whether `name` is an entry of the comma-separated `list`.
@@ -769,6 +777,72 @@ struct Password {
     }
 }
 
+# The placeholder an uploaded file leaves in the data.
+frame filePlaceholder(clientName: string) ret string {
+    if ((clientName == nullptr) || (clientName[0] == 0)) {
+        return "file";
+    }
+    return clientName;
+}
+
+frame stringListHas(values: *Array<String>, name: string) ret bool {
+    loop (local i: int = 0; i < values.len(); i = i + 1) {
+        if (strcmp(values.getRef(i).data, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# trim(strtolower($text)). The caller destroys the builder.
+frame lowerTrimmed(text: string) ret StringBuilder {
+    local out: StringBuilder = StringBuilder.new(16);
+    local start: int = 0;
+    loop ((text[start] == ' ') || (text[start] == '\t') || (text[start] == '\n') || (text[start] == '\r')) {
+        start = start + 1;
+    }
+    local end: int = cast<int>(strlen(text));
+    loop ((end > start) && ((text[end - 1] == ' ') || (text[end - 1] == '\t') || (text[end - 1] == '\n') || (text[end - 1] == '\r'))) {
+        end = end - 1;
+    }
+    loop (local i: int = start; i < end; i = i + 1) {
+        out.appendChar(fileLower(text[i]));
+    }
+    return out;
+}
+
+frame maxDouble(left: double, right: double) ret double {
+    if (left > right) {
+        return left;
+    }
+    return right;
+}
+
+# sscanf($ratio, '%f/%d') with missing or zero parts read as 1, as
+# array_replace([1, 1], array_filter(...)) gives.
+frame ratioOf(text: string) ret double {
+    local numerator: double = phpNumberText(text);
+    if (numerator == 0.0) {
+        numerator = 1.0;
+    }
+    local denominator: double = 1.0;
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        if (text[i] == '/') {
+            local value: long = 0;
+            local at: int = i + 1;
+            loop ((text[at] >= '0') && (text[at] <= '9')) {
+                value = (value * 10) + cast<long>(text[at] - '0');
+                at = at + 1;
+            }
+            if (value != 0) {
+                denominator = cast<double>(value);
+            }
+            break;
+        }
+    }
+    return numerator / denominator;
+}
+
 frame noPasswordCheck(_guard: string, _value: string) ret bool {
     return false;
 }
@@ -895,6 +969,9 @@ struct Validator {
     # Rule::can: (ability, arguments, value) -> Gate::allows.
     gate: Lambda<bool>(string, *Array<String>, *JsonValue),
     hasGate: bool,
+    # Uploaded files by dotted attribute path; the data holds a placeholder
+    # (the client file name) at each path.
+    files: Array<UploadedFile>,
     translator: *Translator,
     stopFirst: bool,
     evaluated: bool,
@@ -928,20 +1005,59 @@ struct Validator {
         return Validator.adopt(parsed);
     }
 
-    # A validator over $request->all(): see requestInput.
+    # A validator over $request->all(): see requestInput. The files of a
+    # multipart/form-data body are added as uploaded files under their
+    # field names ("photos[]" becomes photos.0, photos.1, ...); a file
+    # input left empty is null.
     frame fromRequest(req: *Request) ret Validator {
-        return Validator.adopt(requestInput(req));
+        local validator: Validator = Validator.adopt(requestInput(req));
+        if (!isMultipart(req)) {
+            return validator;
+        }
+        local filesRoot: *JsonValue = JsonValue.newObject();
+        local path: StringBuilder = StringBuilder.new(32);
+        local pathOwner: *StringBuilder = &path;
+        defer pathOwner.destroy();
+        try {
+            local form: Multipart = Multipart.fromRequest(req);
+            local formOwner: *Multipart = &form;
+            defer formOwner.destroy();
+            loop (local i: int = 0; i < form.count(); i = i + 1) {
+                local part: *MultipartPart = form.get(i);
+                if (part.filename == nullptr) {
+                    continue;
+                }
+                path.clear();
+                if ((part.filename[0] == 0) && (part.size == 0)) {
+                    registerValue(filesRoot, part.name, JsonValue.newNull(), &path);
+                    continue;
+                }
+                registerValue(filesRoot, part.name, JsonValue.newString(filePlaceholder(part.filename)), &path);
+                if (path.len() > 0) {
+                    validator.files.push(UploadedFile.create(path.toString(), part.filename, part.content_type, part.data, part.size));
+                }
+            }
+        } catch {
+            # A malformed body has no files.
+        }
+        mergeReplace(validator.data, filesRoot);
+        filesRoot.destroy();
+        return validator;
     }
 
     frame adopt(data: *JsonValue) ret Validator {
         local unset: Lambda<long>(*PresenceQuery) = noPresenceVerifier;
         local noCheck: Lambda<bool>(string, string) = noPasswordCheck;
         local noGate: Lambda<bool>(string, *Array<String>, *JsonValue) = noValidationGate;
-        return Validator { data: data, attributeRules: Array<AttributeRules>.new(0), expanded: Array<ExpandedAttribute>.new(0), customMessages: Array<TextPair>.new(0), fallbackMessages: Array<TextPair>.new(0), customAttributes: Array<TextPair>.new(0), customValues: Array<ValueName>.new(0), extensions: Array<ValidationExtension>.new(0), closures: Array<ValidationClosure>.new(0), afterHooks: Array<ValidationAfterHook>.new(0), verifier: PresenceVerifier { count: unset }, hasVerifier: false, passwordCheck: noCheck, hasPasswordCheck: false, gate: noGate, hasGate: false, translator: nullptr, stopFirst: false, evaluated: false, passed: false, messages: MessageBag.new(), failedRules: Array<FailedRule>.new(0), excluded: Array<String>.new(0), currentRule: nullptr, extraNumeric: false, failure: String.new("") };
+        return Validator { data: data, attributeRules: Array<AttributeRules>.new(0), expanded: Array<ExpandedAttribute>.new(0), customMessages: Array<TextPair>.new(0), fallbackMessages: Array<TextPair>.new(0), customAttributes: Array<TextPair>.new(0), customValues: Array<ValueName>.new(0), extensions: Array<ValidationExtension>.new(0), closures: Array<ValidationClosure>.new(0), afterHooks: Array<ValidationAfterHook>.new(0), verifier: PresenceVerifier { count: unset }, hasVerifier: false, passwordCheck: noCheck, hasPasswordCheck: false, gate: noGate, hasGate: false, files: Array<UploadedFile>.new(0), translator: nullptr, stopFirst: false, evaluated: false, passed: false, messages: MessageBag.new(), failedRules: Array<FailedRule>.new(0), excluded: Array<String>.new(0), currentRule: nullptr, extraNumeric: false, failure: String.new("") };
     }
 
     frame destroy(this: *Validator) {
         this.data.destroy();
+        loop (local i: int = 0; i < this.files.len(); i = i + 1) {
+            this.files.getRef(i).destroy();
+        }
+        this.files.destroy();
         loop (local i: int = 0; i < this.attributeRules.len(); i = i + 1) {
             this.attributeRules.getRef(i).destroy();
         }
@@ -1247,6 +1363,187 @@ struct Validator {
         this.hasVerifier = true;
         this.changed();
         return this;
+    }
+
+    # UploadedFile::fake()-style: an uploaded file at the dotted
+    # `attribute` with the client's name and type and a copy of `size`
+    # bytes of content.
+    frame withFile(this: *Validator, attribute: string, clientName: string, clientType: string, data: string, size: long) ret *Validator {
+        this.files.push(UploadedFile.create(attribute, clientName, clientType, data, size));
+        setPath(this.data, attribute, JsonValue.newString(filePlaceholder(clientName)));
+        this.changed();
+        return this;
+    }
+
+    # The uploaded file at `name`, or nullptr. The last one added wins.
+    frame fileFor(this: *Validator, name: string) ret *UploadedFile {
+        local i: int = this.files.len() - 1;
+        loop (i >= 0) {
+            if (strcmp(this.files.getRef(i).name.data, name) == 0) {
+                return this.files.getRef(i);
+            }
+            i = i - 1;
+        }
+        return nullptr;
+    }
+
+    # shouldBlockPhpUpload(): a PHP client extension, unless the rule
+    # lists "php".
+    frame blocksPhpUpload(this: *Validator, file: *UploadedFile, parameters: *Array<String>) ret bool {
+        if (stringListHas(parameters, "php")) {
+            return false;
+        }
+        local extension: StringBuilder = lowerTrimmed(file.clientExtension());
+        local owner: *StringBuilder = &extension;
+        defer owner.destroy();
+        return inRuleList(PHP_EXTENSIONS, extension.toString());
+    }
+
+    # validateMimes(): the extension guessed from the sniffed type is
+    # listed (jpg and jpeg count as each other).
+    frame fileMimes(this: *Validator, file: *UploadedFile, parameters: *Array<String>) ret bool {
+        if (this.blocksPhpUpload(file, parameters)) {
+            return false;
+        }
+        local guessed: string = guessExtension(file.mimeType());
+        if (guessed == nullptr) {
+            return false;
+        }
+        if (stringListHas(parameters, guessed)) {
+            return true;
+        }
+        local jpeg: bool = stringListHas(parameters, "jpg") || stringListHas(parameters, "jpeg");
+        return jpeg && ((strcmp(guessed, "jpg") == 0) || (strcmp(guessed, "jpeg") == 0));
+    }
+
+    frame checkFile(this: *Validator, file: *UploadedFile, kind: string, parameters: *Array<String>) ret bool {
+        if (strcmp(kind, "file") == 0) {
+            return true;
+        }
+        if (strcmp(kind, "mimes") == 0) {
+            return this.fileMimes(file, parameters);
+        }
+        if (strcmp(kind, "image") == 0) {
+            local mimes: Array<String> = Array<String>.new(7);
+            local mimesOwner: *Array<String> = &mimes;
+            defer releaseStrings(mimesOwner);
+            local allowed: string[7] = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg"];
+            local count: int = 6;
+            if (stringListHas(parameters, "allow_svg")) {
+                count = 7;
+            }
+            loop (local i: int = 0; i < count; i = i + 1) {
+                mimes.push(String.new(allowed[i]));
+            }
+            return this.fileMimes(file, &mimes);
+        }
+        if (strcmp(kind, "mimetypes") == 0) {
+            if (this.blocksPhpUpload(file, parameters)) {
+                return false;
+            }
+            local mime: string = file.mimeType();
+            if (stringListHas(parameters, mime)) {
+                return true;
+            }
+            local family: StringBuilder = StringBuilder.new(32);
+            local familyOwner: *StringBuilder = &family;
+            defer familyOwner.destroy();
+            loop (local i: int = 0; (mime[i] != 0) && (mime[i] != '/'); i = i + 1) {
+                family.appendChar(mime[i]);
+            }
+            family.append("/*");
+            return stringListHas(parameters, family.toString());
+        }
+        if (strcmp(kind, "extensions") == 0) {
+            this.need(parameters, 1, "extensions");
+            if (this.blocksPhpUpload(file, parameters)) {
+                return false;
+            }
+            local extension: StringBuilder = StringBuilder.new(16);
+            local extensionOwner: *StringBuilder = &extension;
+            defer extensionOwner.destroy();
+            local raw: string = file.clientExtension();
+            loop (local i: int = 0; raw[i] != 0; i = i + 1) {
+                extension.appendChar(fileLower(raw[i]));
+            }
+            return stringListHas(parameters, extension.toString());
+        }
+        return this.fileDimensions(file, parameters);
+    }
+
+    # validateDimensions(): SVG passes; other files need getimagesize()
+    # dimensions within width, height, min_/max_ bounds and the ratio,
+    # min_ratio and max_ratio limits.
+    frame fileDimensions(this: *Validator, file: *UploadedFile, parameters: *Array<String>) ret bool {
+        if (strcmp(file.mimeType(), "image/svg+xml") == 0) {
+            return true;
+        }
+        local width: long = 0;
+        local height: long = 0;
+        if (!imageSize(file.data, file.size, &width, &height) || (height == 0)) {
+            return false;
+        }
+        local w: double = cast<double>(width);
+        local h: double = cast<double>(height);
+        loop (local i: int = 0; i < parameters.len(); i = i + 1) {
+            local text: string = parameters.getRef(i).data;
+            local equals: int = 0;
+            loop ((text[equals] != 0) && (text[equals] != '=')) {
+                equals = equals + 1;
+            }
+            if (text[equals] == 0) {
+                continue;
+            }
+            local keyText: StringBuilder = StringBuilder.new(16);
+            local keyOwner: *StringBuilder = &keyText;
+            defer keyOwner.destroy();
+            keyText.appendBytes(text, cast<long>(equals));
+            local name: string = keyText.toString();
+            local value: string = &text[equals + 1];
+            if (strcmp(name, "width") == 0) {
+                if (phpNumberText(value) != w) {
+                    return false;
+                }
+            } else if (strcmp(name, "height") == 0) {
+                if (phpNumberText(value) != h) {
+                    return false;
+                }
+            } else if (strcmp(name, "min_width") == 0) {
+                if (phpNumberText(value) > w) {
+                    return false;
+                }
+            } else if (strcmp(name, "max_width") == 0) {
+                if (phpNumberText(value) < w) {
+                    return false;
+                }
+            } else if (strcmp(name, "min_height") == 0) {
+                if (phpNumberText(value) > h) {
+                    return false;
+                }
+            } else if (strcmp(name, "max_height") == 0) {
+                if (phpNumberText(value) < h) {
+                    return false;
+                }
+            } else if (strcmp(name, "ratio") == 0) {
+                local precision: double = 1.0 / (maxDouble((w + h) / 2.0, h) + 1.0);
+                local difference: double = ratioOf(value) - (w / h);
+                if (difference < 0.0) {
+                    difference = 0.0 - difference;
+                }
+                if (difference > precision) {
+                    return false;
+                }
+            } else if (strcmp(name, "min_ratio") == 0) {
+                if ((w / h) > ratioOf(value)) {
+                    return false;
+                }
+            } else if (strcmp(name, "max_ratio") == 0) {
+                if ((w / h) < ratioOf(value)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     # current_password[:guard]: `check(guard, value)` reports whether the
@@ -1653,6 +1950,9 @@ struct Validator {
         if (this.hasRule(entry, "array") || this.hasRule(entry, "list")) {
             return "array";
         }
+        if (this.fileFor(entry.name.data) != nullptr) {
+            return "file";
+        }
         return "string";
     }
 
@@ -1664,6 +1964,10 @@ struct Validator {
         }
         if (phpIsArray(value)) {
             return cast<double>(value.items.len());
+        }
+        local file: *UploadedFile = this.fileFor(entry.name.data);
+        if (file != nullptr) {
+            return cast<double>(file.size) / 1024.0;
         }
         local text: StringBuilder = StringBuilder.new(32);
         local owner: *StringBuilder = &text;
@@ -2358,6 +2662,35 @@ struct Validator {
             this.swapParameter(message, ":size", parameters, 0);
         } else if (strcmp(kind, "encoding") == 0) {
             this.swapParameter(message, ":encoding", parameters, 0);
+        } else if (inRuleList("mimes,mimetypes,extensions", kind)) {
+            local joined: StringBuilder = StringBuilder.new(64);
+            local joinedOwner: *StringBuilder = &joined;
+            defer joinedOwner.destroy();
+            loop (local i: int = 0; i < parameters.len(); i = i + 1) {
+                if (i > 0) {
+                    joined.append(", ");
+                }
+                joined.append(parameters.getRef(i).data);
+            }
+            swapText(message, ":values", joined.toString());
+        } else if (strcmp(kind, "dimensions") == 0) {
+            local needle: StringBuilder = StringBuilder.new(16);
+            local needleOwner: *StringBuilder = &needle;
+            defer needleOwner.destroy();
+            loop (local i: int = 0; i < parameters.len(); i = i + 1) {
+                local text: string = parameters.getRef(i).data;
+                local equals: int = 0;
+                loop ((text[equals] != 0) && (text[equals] != '=')) {
+                    equals = equals + 1;
+                }
+                if (text[equals] == 0) {
+                    continue;
+                }
+                needle.clear();
+                needle.appendChar(':');
+                needle.appendBytes(text, cast<long>(equals));
+                swapText(message, needle.toString(), &text[equals + 1]);
+            }
         } else if (inRuleList("in,notin,inarraykeys,requiredarraykeys,startswith,endswith,doesntstartwith,doesntendwith,contains,doesntcontain", kind)) {
             this.swapValueList(message, ":values", name, parameters, 0);
         } else if (inRuleList("requiredwith,requiredwithall,requiredwithout,requiredwithoutall,presentwith,presentwithall,missingwith,missingwithall", kind)) {
@@ -3173,6 +3506,15 @@ struct Validator {
         return false;
     }
 
+    frame isExtensionRule(this: *Validator, kind: string) ret bool {
+        loop (local i: int = 0; i < this.extensions.len(); i = i + 1) {
+            if (strcmp(this.extensions.getRef(i).name.data, kind) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     frame extensionCheck(this: *Validator, entry: *ExpandedAttribute, rule: *ValidationRule, value: *JsonValue, parameters: *Array<String>) ret bool {
         loop (local i: int = 0; i < this.extensions.len(); i = i + 1) {
             local extension: *ValidationExtension = this.extensions.getRef(i);
@@ -3198,6 +3540,17 @@ struct Validator {
         local name: string = entry.name.data;
         if (inRuleList("bail,nullable,sometimes", kind)) {
             return true;
+        }
+        local file: *UploadedFile = this.fileFor(name);
+        if (file != nullptr) {
+            if (inRuleList(FILE_RULES, kind)) {
+                return this.checkFile(file, kind, parameters);
+            }
+            if (!inRuleList(IMPLICIT_RULES, kind) && !inRuleList(FILE_PASSTHROUGH_RULES, kind) && !this.isExtensionRule(kind)) {
+                return false;
+            }
+        } else if (inRuleList(FILE_RULES, kind)) {
+            return false;
         }
         if (strncmp(kind, "password.", 9) == 0) {
             # Password's after hook skips values that are not strings.
