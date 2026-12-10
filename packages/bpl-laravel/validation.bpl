@@ -28,7 +28,7 @@ import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
 import defaultValidationMessage, appendStudly, appendSnake, appendUpper, appendUcfirst from "./src/validation_messages.bpl";
 import requestInput, parseQueryString from "./src/request_input.bpl";
 import timezoneGroup, timezoneListed from "./src/timezones.bpl";
-import [Rule], [DatabaseRule], [DateRule], [NumericRule] from "./src/rule_builders.bpl";
+import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf] from "./src/rule_builders.bpl";
 
 export [Validator];
 export [MessageBag];
@@ -38,6 +38,8 @@ export [Rule];
 export [DatabaseRule];
 export [DateRule];
 export [NumericRule];
+export [EnumRule];
+export [AnyOf];
 export requestInput;
 export parseQueryString;
 
@@ -698,6 +700,9 @@ struct MessageBag {
 }
 
 global PASSWORD_RULE_CLASS: string = "Illuminate\\Validation\\Rules\\Password";
+global ENUM_RULE_CLASS: string = "Illuminate\\Validation\\Rules\\Enum";
+global ANY_OF_RULE_CLASS: string = "Illuminate\\Validation\\Rules\\AnyOf";
+global CAN_RULE_CLASS: string = "Illuminate\\Validation\\Rules\\Can";
 
 # Laravel's Illuminate\Validation\Rules\Password rule object, built as
 # Password.min(8).letters().mixedCase().numbers().symbols() and added with
@@ -764,6 +769,112 @@ struct Password {
     }
 }
 
+frame noPasswordCheck(_guard: string, _value: string) ret bool {
+    return false;
+}
+
+frame noValidationGate(_ability: string, _arguments: *Array<String>, _value: *JsonValue) ret bool {
+    return false;
+}
+
+# 0 UTF-8, 1 ASCII, 2 any byte; -1 an unknown encoding, -2 an mbstring
+# encoding BPL does not check.
+frame encodingMode(name: string) ret int {
+    local lowered: StringBuilder = StringBuilder.new(32);
+    local owner: *StringBuilder = &lowered;
+    defer owner.destroy();
+    loop (local i: int = 0; name[i] != 0; i = i + 1) {
+        lowered.appendChar(lowerAscii(name[i]));
+    }
+    local text: string = lowered.toString();
+    if (strcmp(text, "utf-8") == 0) {
+        return 0;
+    }
+    if (strcmp(text, "ascii") == 0) {
+        return 1;
+    }
+    if (inRuleList("iso-8859-1,8bit,pass", text)) {
+        return 2;
+    }
+    local known: string = "base64,uuencode,html-entities,quoted-printable,7bit,ucs-4,ucs-4be,ucs-4le,ucs-2,ucs-2be,ucs-2le,utf-32,utf-32be,utf-32le,utf-16,utf-16be,utf-16le,utf-7,utf7-imap,euc-jp,sjis,eucjp-win,euc-jp-2004,sjis-win,sjis-mobile#docomo,sjis-mobile#kddi,sjis-mobile#softbank,sjis-mac,sjis-2004,utf-8-mobile#docomo,utf-8-mobile#kddi-a,utf-8-mobile#kddi-b,utf-8-mobile#softbank,cp932,sjis-win,cp51932,jis,iso-2022-jp,iso-2022-jp-ms,gb18030,windows-1252,windows-1254,iso-8859-2,iso-8859-3,iso-8859-4,iso-8859-5,iso-8859-6,iso-8859-7,iso-8859-8,iso-8859-9,iso-8859-10,iso-8859-13,iso-8859-14,iso-8859-15,iso-8859-16,euc-cn,cp936,hz,euc-tw,big-5,cp950,euc-kr,uhc,iso-2022-kr,windows-1251,cp866,koi8-r,koi8-u,armscii-8,cp850,iso-2022-jp-2004,iso-2022-jp-mobile#kddi,cp50220,cp50221,cp50222";
+    if (inRuleList(known, text)) {
+        return -2;
+    }
+    return -1;
+}
+
+frame encodingTextValid(text: string, mode: int) ret bool {
+    if (mode == 2) {
+        return true;
+    }
+    local i: int = 0;
+    loop (text[i] != 0) {
+        local lead: int = cast<int>(cast<uchar>(text[i]));
+        if (lead < 128) {
+            i = i + 1;
+            continue;
+        }
+        if (mode == 1) {
+            return false;
+        }
+        local need: int = 0;
+        local minimum: int = 0;
+        local codepoint: int = 0;
+        if ((lead >= 194) && (lead <= 223)) {
+            need = 1;
+            minimum = 128;
+            codepoint = lead & 31;
+        } else if ((lead >= 224) && (lead <= 239)) {
+            need = 2;
+            minimum = 2048;
+            codepoint = lead & 15;
+        } else if ((lead >= 240) && (lead <= 244)) {
+            need = 3;
+            minimum = 65536;
+            codepoint = lead & 7;
+        } else {
+            return false;
+        }
+        loop (local k: int = 1; k <= need; k = k + 1) {
+            local next: int = cast<int>(cast<uchar>(text[i + k]));
+            if ((next & 192) != 128) {
+                return false;
+            }
+            codepoint = (codepoint << 6) | (next & 63);
+        }
+        if ((codepoint < minimum) || (codepoint > 1114111) || ((codepoint >= 55296) && (codepoint <= 57343))) {
+            return false;
+        }
+        i = i + need + 1;
+    }
+    return true;
+}
+
+frame encodingValid(value: *JsonValue, mode: int) ret bool {
+    if (value == nullptr) {
+        return true;
+    }
+    if (value.kind == JsonKind.String) {
+        return encodingTextValid(value.text, mode);
+    }
+    if (value.kind == JsonKind.Object) {
+        loop (local i: int = 0; i < value.keys.len(); i = i + 1) {
+            if (!encodingTextValid(value.keys.get(i), mode) || !encodingValid(value.items.get(i), mode)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (value.kind == JsonKind.Array) {
+        loop (local i: int = 0; i < value.items.len(); i = i + 1) {
+            if (!encodingValid(value.items.get(i), mode)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 struct Validator {
     data: *JsonValue,
     attributeRules: Array<AttributeRules>,
@@ -777,6 +888,13 @@ struct Validator {
     afterHooks: Array<ValidationAfterHook>,
     verifier: PresenceVerifier,
     hasVerifier: bool,
+    # current_password: (guard or nullptr, value) -> whether it matches the
+    # guard's authenticated user's password.
+    passwordCheck: Lambda<bool>(string, string),
+    hasPasswordCheck: bool,
+    # Rule::can: (ability, arguments, value) -> Gate::allows.
+    gate: Lambda<bool>(string, *Array<String>, *JsonValue),
+    hasGate: bool,
     translator: *Translator,
     stopFirst: bool,
     evaluated: bool,
@@ -817,7 +935,9 @@ struct Validator {
 
     frame adopt(data: *JsonValue) ret Validator {
         local unset: Lambda<long>(*PresenceQuery) = noPresenceVerifier;
-        return Validator { data: data, attributeRules: Array<AttributeRules>.new(0), expanded: Array<ExpandedAttribute>.new(0), customMessages: Array<TextPair>.new(0), fallbackMessages: Array<TextPair>.new(0), customAttributes: Array<TextPair>.new(0), customValues: Array<ValueName>.new(0), extensions: Array<ValidationExtension>.new(0), closures: Array<ValidationClosure>.new(0), afterHooks: Array<ValidationAfterHook>.new(0), verifier: PresenceVerifier { count: unset }, hasVerifier: false, translator: nullptr, stopFirst: false, evaluated: false, passed: false, messages: MessageBag.new(), failedRules: Array<FailedRule>.new(0), excluded: Array<String>.new(0), currentRule: nullptr, extraNumeric: false, failure: String.new("") };
+        local noCheck: Lambda<bool>(string, string) = noPasswordCheck;
+        local noGate: Lambda<bool>(string, *Array<String>, *JsonValue) = noValidationGate;
+        return Validator { data: data, attributeRules: Array<AttributeRules>.new(0), expanded: Array<ExpandedAttribute>.new(0), customMessages: Array<TextPair>.new(0), fallbackMessages: Array<TextPair>.new(0), customAttributes: Array<TextPair>.new(0), customValues: Array<ValueName>.new(0), extensions: Array<ValidationExtension>.new(0), closures: Array<ValidationClosure>.new(0), afterHooks: Array<ValidationAfterHook>.new(0), verifier: PresenceVerifier { count: unset }, hasVerifier: false, passwordCheck: noCheck, hasPasswordCheck: false, gate: noGate, hasGate: false, translator: nullptr, stopFirst: false, evaluated: false, passed: false, messages: MessageBag.new(), failedRules: Array<FailedRule>.new(0), excluded: Array<String>.new(0), currentRule: nullptr, extraNumeric: false, failure: String.new("") };
     }
 
     frame destroy(this: *Validator) {
@@ -1127,6 +1247,181 @@ struct Validator {
         this.hasVerifier = true;
         this.changed();
         return this;
+    }
+
+    # current_password[:guard]: `check(guard, value)` reports whether the
+    # value is the password of the guard's authenticated user (nullptr is
+    # the default guard), as Hash::check($value, $user->getAuthPassword())
+    # does; it returns false when no user is authenticated.
+    frame useCurrentPassword(this: *Validator, check: Lambda<bool>(string, string)) ret *Validator {
+        this.passwordCheck = check;
+        this.hasPasswordCheck = true;
+        this.changed();
+        return this;
+    }
+
+    # The gate Rule::can asks: `allows(ability, arguments, value)` is
+    # Gate::allows($ability, [...$arguments, $value]).
+    frame useGate(this: *Validator, allows: Lambda<bool>(string, *Array<String>, *JsonValue)) ret *Validator {
+        this.gate = allows;
+        this.hasGate = true;
+        this.changed();
+        return this;
+    }
+
+    # Rule::can($ability, ...$arguments): the gate must allow the ability
+    # for the arguments and the value.
+    frame ruleCan(this: *Validator, attribute: string, ability: string, arguments: *Array<string>) ret *Validator {
+        local target: *AttributeRules = this.rulesFor(attribute);
+        local parameters: Array<String> = Array<String>.new(arguments.len() + 1);
+        parameters.push(String.new(ability));
+        loop (local i: int = 0; i < arguments.len(); i = i + 1) {
+            parameters.push(String.new(arguments.get(i)));
+        }
+        target.rules.push(ValidationRule { name: String.new(CAN_RULE_CLASS), key: String.new(CAN_RULE_CLASS), canonical: String.new("can"), parameters: parameters, closure: -5 });
+        this.changed();
+        return this;
+    }
+
+    frame passesCan(this: *Validator, value: *JsonValue, rule: *ValidationRule) ret bool {
+        if (!this.hasGate) {
+            throw "Rule::can needs Validator.useGate.";
+        }
+        local arguments: Array<String> = Array<String>.new(rule.parameters.len());
+        local argumentsOwner: *Array<String> = &arguments;
+        defer releaseStrings(argumentsOwner);
+        loop (local i: int = 1; i < rule.parameters.len(); i = i + 1) {
+            arguments.push(String.new(rule.parameters.getRef(i).data));
+        }
+        local allows: Lambda<bool>(string, *Array<String>, *JsonValue) = this.gate;
+        return allows(rule.parameters.getRef(0).data, &arguments, value);
+    }
+
+    # A Rule::enum object, run where it was added in the rule order.
+    frame ruleEnum(this: *Validator, attribute: string, rule: *EnumRule) ret *Validator {
+        local target: *AttributeRules = this.rulesFor(attribute);
+        local parameters: Array<String> = Array<String>.new(rule.cases.len());
+        loop (local i: int = 0; i < rule.cases.len(); i = i + 1) {
+            if (rule.accepts(rule.cases.getRef(i).data)) {
+                parameters.push(String.new(rule.cases.getRef(i).data));
+            }
+        }
+        target.rules.push(ValidationRule { name: String.new(ENUM_RULE_CLASS), key: String.new(ENUM_RULE_CLASS), canonical: String.new("enum"), parameters: parameters, closure: -3 });
+        this.changed();
+        return this;
+    }
+
+    # A Rule::anyOf object, run where it was added in the rule order.
+    frame ruleAnyOf(this: *Validator, attribute: string, rule: *AnyOf) ret *Validator {
+        local target: *AttributeRules = this.rulesFor(attribute);
+        local parameters: Array<String> = Array<String>.new(rule.encoded.len());
+        loop (local i: int = 0; i < rule.encoded.len(); i = i + 1) {
+            parameters.push(String.new(rule.encoded.getRef(i).data));
+        }
+        target.rules.push(ValidationRule { name: String.new(ANY_OF_RULE_CLASS), key: String.new(ANY_OF_RULE_CLASS), canonical: String.new("anyof"), parameters: parameters, closure: -4 });
+        this.changed();
+        return this;
+    }
+
+    # Enum::passes(): a scalar whose string form is an accepted case.
+    frame passesEnum(this: *Validator, value: *JsonValue, rule: *ValidationRule) ret bool {
+        if (phpIsNull(value) || phpIsArray(value)) {
+            return false;
+        }
+        local text: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &text;
+        defer owner.destroy();
+        phpAppendString(&text, value);
+        loop (local i: int = 0; i < rule.parameters.len(); i = i + 1) {
+            if (strcmp(rule.parameters.getRef(i).data, text.toString()) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # AnyOf::passes(): each alternative runs in a fresh validator over the
+    # value (an object value as the data, anything else as [$value]) with
+    # the alternative's rules (field rules, or the rules for key 0).
+    frame passesAnyOf(this: *Validator, value: *JsonValue, rule: *ValidationRule) ret bool {
+        local i: int = 0;
+        loop (i < rule.parameters.len()) {
+            local keyed: bool = strcmp(rule.parameters.getRef(i).data, "K") == 0;
+            local data: *JsonValue = nullptr;
+            if ((value != nullptr) && (value.kind == JsonKind.Object) && !phpIsList(value)) {
+                data = value.clone();
+            } else {
+                data = JsonValue.newArray();
+                if (value == nullptr) {
+                    data.push(JsonValue.newNull());
+                } else {
+                    data.push(value.clone());
+                }
+            }
+            local inner: Validator = Validator.adopt(data);
+            local innerOwner: *Validator = &inner;
+            defer innerOwner.destroy();
+            inner.verifier = this.verifier;
+            inner.hasVerifier = this.hasVerifier;
+            inner.passwordCheck = this.passwordCheck;
+            inner.hasPasswordCheck = this.hasPasswordCheck;
+            inner.gate = this.gate;
+            inner.hasGate = this.hasGate;
+            inner.translator = this.translator;
+            loop (local e: int = 0; e < this.extensions.len(); e = e + 1) {
+                local extension: *ValidationExtension = this.extensions.getRef(e);
+                inner.addExtension(extension.name.data, extension.check, "", extension.implicit);
+            }
+            if (keyed) {
+                local count: int = atoi(rule.parameters.getRef(i + 1).data);
+                loop (local f: int = 0; f < count; f = f + 1) {
+                    inner.rule(rule.parameters.getRef(i + 2 + (f * 2)).data, rule.parameters.getRef(i + 3 + (f * 2)).data);
+                }
+                i = i + 2 + (count * 2);
+            } else {
+                inner.rule("0", rule.parameters.getRef(i + 1).data);
+                i = i + 2;
+            }
+            if (inner.passes()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # A failed rule object: the custom message for the attribute and the
+    # rule class, else the object's message() (validation.<line>, else
+    # `fallback`). failedRule matches the rule's canonical name ("enum",
+    # "anyof", "can"), as it does "password" for Password.
+    frame failRuleObject(this: *Validator, entry: *ExpandedAttribute, rule: *ValidationRule, line: string, fallback: string) {
+        local name: string = entry.name.data;
+        local message: String = String.new("");
+        local custom: string = this.localMessage(&this.customMessages, name, rule.key.data, nullptr);
+        if (custom != nullptr) {
+            message.destroy();
+            message = String.new(custom);
+        } else {
+            local lineKey: StringBuilder = StringBuilder.new(32);
+            local lineOwner: *StringBuilder = &lineKey;
+            defer lineOwner.destroy();
+            lineKey.append("validation.");
+            lineKey.append(line);
+            if (this.translatorLine(lineKey.toString()) != nullptr) {
+                message.destroy();
+                message = this.translator.get(lineKey.toString(), cast<*Replacements>(nullptr));
+            } else {
+                message.destroy();
+                message = String.new(fallback);
+            }
+        }
+        local messageOwner: *String = &message;
+        defer messageOwner.destroy();
+        local empty: Array<String> = Array<String>.new(0);
+        local emptyOwner: *Array<String> = &empty;
+        defer emptyOwner.destroy();
+        this.makeReplacements(&message, entry, rule, &empty);
+        this.messages.add(name, message.data);
+        this.failedRules.push(FailedRule { attribute: String.new(name), rule: String.new(rule.canonical.data) });
     }
 
     # Looks up validation.custom.*, validation.* and validation.attributes.*
@@ -1567,6 +1862,24 @@ struct Validator {
         if (rule.closure == -2) {
             if (this.isValidatable(entry, rule, value)) {
                 this.validatePassword(entry, rule);
+            }
+            return;
+        }
+        if (rule.closure == -3) {
+            if (this.isValidatable(entry, rule, value) && !this.passesEnum(value, rule)) {
+                this.failRuleObject(entry, rule, "enum", "The selected :attribute is invalid.");
+            }
+            return;
+        }
+        if (rule.closure == -5) {
+            if (this.isValidatable(entry, rule, value) && !this.passesCan(value, rule)) {
+                this.failRuleObject(entry, rule, "can", "The :attribute field contains an unauthorized value.");
+            }
+            return;
+        }
+        if (rule.closure == -4) {
+            if (this.isValidatable(entry, rule, value) && !this.passesAnyOf(value, rule)) {
+                this.failRuleObject(entry, rule, "any_of", "The :attribute field is invalid.");
             }
             return;
         }
@@ -2043,6 +2356,8 @@ struct Validator {
             this.swapParameter(message, ":value", parameters, 0);
         } else if (strcmp(kind, "size") == 0) {
             this.swapParameter(message, ":size", parameters, 0);
+        } else if (strcmp(kind, "encoding") == 0) {
+            this.swapParameter(message, ":encoding", parameters, 0);
         } else if (inRuleList("in,notin,inarraykeys,requiredarraykeys,startswith,endswith,doesntstartwith,doesntendwith,contains,doesntcontain", kind)) {
             this.swapValueList(message, ":values", name, parameters, 0);
         } else if (inRuleList("requiredwith,requiredwithall,requiredwithout,requiredwithoutall,presentwith,presentwithall,missingwith,missingwithall", kind)) {
@@ -3354,6 +3669,28 @@ struct Validator {
             }
             return true;
         }
+        if (strcmp(kind, "currentpassword") == 0) {
+            if (!this.hasPasswordCheck) {
+                throw "The current_password rule needs Validator.useCurrentPassword.";
+            }
+            if (phpIsArray(value)) {
+                return false;
+            }
+            local guard: string = nullptr;
+            if ((parameters.len() > 0) && (parameters.getRef(0).length > 0)) {
+                guard = parameters.getRef(0).data;
+            }
+            local text: StringBuilder = StringBuilder.new(32);
+            local textOwner: *StringBuilder = &text;
+            defer textOwner.destroy();
+            phpAppendString(&text, value);
+            local passwordCheck: Lambda<bool>(string, string) = this.passwordCheck;
+            return passwordCheck(guard, text.toString());
+        }
+        if (strcmp(kind, "encoding") == 0) {
+            this.need(parameters, 1, key);
+            return this.checkEncoding(value, parameters.getRef(0).data);
+        }
         if (strcmp(kind, "exists") == 0) {
             return this.checkExists(entry, value, parameters);
         }
@@ -3361,6 +3698,27 @@ struct Validator {
             return this.checkUnique(entry, value, parameters);
         }
         return this.extensionCheck(entry, rule, value, parameters);
+    }
+
+    # mb_check_encoding($value, $encoding) for the encodings BPL checks:
+    # UTF-8, ASCII, ISO-8859-1, 8bit and pass. Arrays check every key and
+    # value. Other mbstring encodings throw.
+    frame checkEncoding(this: *Validator, value: *JsonValue, encoding: string) ret bool {
+        local mode: int = encodingMode(encoding);
+        if (mode < 0) {
+            local text: StringBuilder = StringBuilder.new(96);
+            local owner: *StringBuilder = &text;
+            defer owner.destroy();
+            text.append("Validation rule encoding parameter [");
+            text.append(encoding);
+            if (mode == -1) {
+                text.append("] is not a valid encoding.");
+            } else {
+                text.append("] is not supported by bpl-laravel.");
+            }
+            this.raise(text.toString());
+        }
+        return encodingValid(value, mode);
     }
 
     # The validated data: attributes that have rules and are present,

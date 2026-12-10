@@ -856,6 +856,60 @@ adds Laravel's `Password` rule object. `max(size)` and
   `Illuminate\Validation\Rules\Password` (or the attribute alone)
   replaces all of its messages.
 
+**Rule objects.** These rules are objects in Laravel, so each has its own
+`Validator` method (import `EnumRule` and `AnyOf` from
+`bpl-laravel/validation` too) and runs where it was added in the rule order. A custom
+message keyed by the attribute and the rule class (for example
+`status.Illuminate\Validation\Rules\Enum`) replaces the default.
+`failedRule(attribute, "enum")`, `"anyof"` and `"can"` report them.
+
+```bpl
+enum Status {
+    Draft,
+    Published,
+}
+
+local status: EnumRule = Rule.enumOf<Status>();
+v.ruleEnum("status", &status);
+
+local contact: AnyOf = Rule.anyOf();
+contact.rules("required|string|email").fields(&phoneFields);
+v.ruleAnyOf("contact", &contact);
+
+v.useGate(gate).ruleCan("role", "assign-role", &arguments);
+v.useCurrentPassword(checkPassword).rule("password", "required|current_password");
+```
+
+- **`Rule.enumOf<T>()`** (`Rule::enum`) accepts the variant names of the BPL
+  enum `T`, like a string-backed enum whose values are the names.
+  `only(&names)` and `except(&names)` narrow the cases. Scalars are
+  compared by their string form, and null and arrays fail. The message is
+  "The selected :attribute is invalid.".
+- **`Rule.anyOf()`** (`Rule::anyOf`) passes when any alternative passes.
+  `rules(text)` adds rules for the value, and `fields(&pairs)` adds
+  `[field, rules, ...]` for an object value. As in Laravel, each
+  alternative runs in a fresh validator. An object value is the data and
+  any other value is `[$value]`, with plain rules applied to key 0. So an
+  object passes a plain alternative unless its rules are implicit; start
+  plain alternatives with `required`. The inner validators share the
+  presence verifier, gate, password check, translator and extensions. The
+  message is "The :attribute field is invalid.".
+- **`ruleCan(attribute, ability, &arguments)`** (`Rule::can`) asks the gate
+  given to `useGate(allows)`, which receives the ability, the arguments
+  and the value. The message is "The :attribute field contains an
+  unauthorized value.". Without a gate it throws.
+- **`current_password[:guard]`** calls the check given to
+  `useCurrentPassword(check)` with the guard (`nullptr` for the default)
+  and the value's string form. The check should return false when no
+  user is authenticated, and compare the hash, for example with
+  `AuthCrypto` from `bpl-auth`. Arrays fail, and the rule throws without a
+  check. The message is "The password is incorrect.".
+- **`encoding:<name>`** follows `mb_check_encoding` for `UTF-8` (no
+  overlong forms, surrogates or values past U+10FFFF), `ASCII`,
+  `ISO-8859-1`, `8bit` and `pass`, checking every key and value of
+  arrays. Other mbstring encodings throw as unsupported. Names mbstring
+  does not know throw Laravel's "is not a valid encoding." error.
+
 **Extending.** `extend(name, check, message)` and
 `extendImplicit(name, check, message)` add named rules. Each check receives
 the attribute, the value and the parameters. `ruleUsing(attribute, check)`
@@ -906,8 +960,8 @@ It runs Laravel's `getCount` and `getMultiCount` queries:
   `zone.tab` gives the canonical names and countries that PHP's
   `timezone_identifiers_list()` returns, so the PHP release's database
   may differ slightly.
-- **Not implemented:** file and image rules, `current_password`, `enum`,
-  `can`, `any_of`, and `Password::uncompromised()` and
+- **Not implemented:** file and image rules, encodings other than UTF-8,
+  ASCII and ISO-8859-1, `Password::uncompromised()` and
   `Password::defaults()`.
 
 ## SQLite sessions and flash data

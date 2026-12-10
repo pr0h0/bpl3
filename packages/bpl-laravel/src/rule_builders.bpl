@@ -2,12 +2,15 @@ import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import phpAppendFloat from "./php_value.bpl";
+import [TypeInfo], {TYPE_KIND_ENUM} from "std/reflection.bpl";
 import strcmp from "std/c.bpl";
 
 export [Rule];
 export [DatabaseRule];
 export [DateRule];
 export [NumericRule];
+export [EnumRule];
+export [AnyOf];
 
 # Appends `value` as a double-quoted str_getcsv field, doubling quotes.
 frame appendQuoted(out: *StringBuilder, value: string) {
@@ -109,6 +112,120 @@ struct Rule {
         rule.constraints.push(String.new("numeric"));
         return rule;
     }
+
+    # Rule::enum(Status::class) for the BPL enum `T`. A BPL enum has no
+    # backing values, so it behaves like a string-backed enum whose values
+    # are the variant names. Add it with Validator.ruleEnum.
+    frame enumOf<T>() ret EnumRule {
+        local info: *TypeInfo = typeof<T>();
+        if (info.kind != TYPE_KIND_ENUM) {
+            throw "Rule.enumOf requires an enum type.";
+        }
+        local rule: EnumRule = EnumRule { enumType: String.new(info.name), cases: Array<String>.new(info.num_fields), onlyCases: Array<String>.new(0), exceptCases: Array<String>.new(0) };
+        loop (local i: int = 0; i < info.num_fields; i = i + 1) {
+            rule.cases.push(String.new(info.fields[i].name));
+        }
+        return rule;
+    }
+
+    # Rule::anyOf($rules): passes when the value passes any alternative.
+    # Add alternatives with `rules` and `fields`, then the rule with
+    # Validator.ruleAnyOf.
+    frame anyOf() ret AnyOf {
+        return AnyOf { encoded: Array<String>.new(4) };
+    }
+}
+
+# Illuminate\Validation\Rules\Enum. Strings are copied.
+struct EnumRule {
+    enumType: String,
+    cases: Array<String>,
+    onlyCases: Array<String>,
+    exceptCases: Array<String>,
+
+    frame destroy(this: *EnumRule) {
+        this.enumType.destroy();
+        releaseRuleStrings(&this.cases);
+        releaseRuleStrings(&this.onlyCases);
+        releaseRuleStrings(&this.exceptCases);
+    }
+
+    # only($values): accept just these cases (none listed accepts all).
+    frame only(this: *EnumRule, values: *Array<string>) ret *EnumRule {
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            this.onlyCases.push(String.new(values.get(i)));
+        }
+        return this;
+    }
+
+    # except($values): reject these cases.
+    frame except(this: *EnumRule, values: *Array<string>) ret *EnumRule {
+        loop (local i: int = 0; i < values.len(); i = i + 1) {
+            this.exceptCases.push(String.new(values.get(i)));
+        }
+        return this;
+    }
+
+    # isDesirable(): a case that `only` (when set) lists and `except` does
+    # not.
+    frame accepts(this: *EnumRule, name: string) ret bool {
+        if (!ruleListHas(&this.cases, name) || ruleListHas(&this.exceptCases, name)) {
+            return false;
+        }
+        return (this.onlyCases.len() == 0) || ruleListHas(&this.onlyCases, name);
+    }
+}
+
+# Illuminate\Validation\Rules\AnyOf. Each alternative is stored as
+# "S", rules (rules for the value itself) or "K", count, then count pairs
+# of field and rules (rules for the fields of an object value).
+struct AnyOf {
+    encoded: Array<String>,
+
+    frame destroy(this: *AnyOf) {
+        releaseRuleStrings(&this.encoded);
+    }
+
+    # An alternative of "|"-separated rules for the value.
+    frame rules(this: *AnyOf, text: string) ret *AnyOf {
+        this.encoded.push(String.new("S"));
+        this.encoded.push(String.new(text));
+        return this;
+    }
+
+    # An alternative of rules keyed by field, as [field, rules, ...], for
+    # values that are objects.
+    frame fields(this: *AnyOf, pairs: *Array<string>) ret *AnyOf {
+        if ((pairs.len() % 2) != 0) {
+            throw "AnyOf.fields expects field and rules pairs.";
+        }
+        local count: StringBuilder = StringBuilder.new(8);
+        local owner: *StringBuilder = &count;
+        defer owner.destroy();
+        count.appendInt(pairs.len() / 2);
+        this.encoded.push(String.new("K"));
+        this.encoded.push(String.new(count.toString()));
+        loop (local i: int = 0; i < pairs.len(); i = i + 1) {
+            this.encoded.push(String.new(pairs.get(i)));
+        }
+        return this;
+    }
+}
+
+frame releaseRuleStrings(values: *Array<String>) {
+    loop (local i: int = 0; i < values.len(); i = i + 1) {
+        values.getRef(i).destroy();
+    }
+    values.destroy();
+}
+
+frame ruleListHas(values: *Array<String>, name: string) ret bool {
+    loop (local i: int = 0; i < values.len(); i = i + 1) {
+        if (strcmp(values.getRef(i).data, name) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 # Illuminate\Validation\Rules\Unique and Exists. Strings are copied.

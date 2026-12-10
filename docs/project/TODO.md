@@ -225,9 +225,11 @@ describes shipped APIs.
       attributes and translator lookups, MessageBag, `validated()`, the
       422 ValidationException JSON, extensions, closure rules and after
       hooks. Request input follows `$request->all()` (parse_str,
-      TrimStrings, ConvertEmptyStringsToNull). The `timezone` rule and the
-      `Password` rule object are supported. File, `current_password`,
-      enum, `can`, `any_of` and `email:dns` rules,
+      TrimStrings, ConvertEmptyStringsToNull). The `timezone`,
+      `current_password` (through an application check) and `encoding`
+      (UTF-8, ASCII, ISO-8859-1) rules and the `Password`, `Enum` (BPL
+      enum variant names), `AnyOf` and `Can` (through a gate callback)
+      rule objects are supported. File rules, other encodings, `email:dns`,
       `Password::uncompromised()`, `Rule::` builders beyond in/notIn,
       unique/exists, requiredIf/prohibitedIf/excludeIf, date and numeric,
       full PCRE, and full strtotime remain open.
