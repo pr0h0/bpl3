@@ -3,6 +3,7 @@
 # URL::temporarySignedRoute) with their validation and the `signed`
 # middleware (ValidateSignature).
 
+import [RequestInfo] from "./request.bpl";
 import [Request], [Response] from "bpl-express";
 import configText, configTextOr from "./src/config_store.bpl";
 import [Routes], [RouteInfo], [MiddlewareNext], [MiddlewareArguments] from "./src/routes.bpl";
@@ -178,8 +179,8 @@ struct UrlGenerator {
         out.destroy();
     }
 
-    # The request's scheme and host, as Laravel's generator uses during a
-    # request ("http" unless the request says otherwise).
+    # The request's root (scheme, host and base URL, through trusted
+    # proxies), as Laravel's generator uses during a request.
     frame useRequestRoot(this: *UrlGenerator, req: *Request) {
         local root: String = UrlGenerator.requestRoot(req);
         this.forceRootUrl(root.data);
@@ -187,12 +188,7 @@ struct UrlGenerator {
     }
 
     frame requestRoot(req: *Request) ret String {
-        local out: StringBuilder = StringBuilder.new(64);
-        out.append("http://");
-        out.append(req.header("host").unwrapOr("localhost"));
-        local root: String = String.new(out.toString());
-        out.destroy();
-        return root;
+        return RequestInfo.root(req);
     }
 
     frame pattern(this: *UrlGenerator, name: string) ret string {

@@ -1,5 +1,5 @@
 import [Request], [Response] from "bpl-express";
-import [Negotiation] from "bpl-web-middleware";
+import [RequestInfo] from "../request.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp from "std/c.bpl";
 
@@ -64,11 +64,7 @@ frame localRedirectPath(location: string) ret bool {
     return true;
 }
 
+# $request->expectsJson().
 frame prefersJson(req: *Request) ret bool {
-    local accept: string = req.header("accept").unwrapOr("*/*");
-    local json: int = Negotiation.quality(accept, "application/json", true);
-    if (json > Negotiation.quality(accept, "text/html", true)) {
-        return true;
-    }
-    return (strcmp(accept, "*/*") == 0) && (strcmp(req.header("x-requested-with").unwrapOr(""), "XMLHttpRequest") == 0) && !req.header("x-pjax").isSome();
+    return RequestInfo.expectsJson(req);
 }

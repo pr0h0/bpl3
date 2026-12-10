@@ -278,8 +278,11 @@ describes shipped APIs.
       preserving data, invalidate their ID and clear data, or refresh their
       CSRF token alone. Previous-page redirects use a local Referer, the
       last session page, or a configured fallback. Optional retention of the
-      previous ID during regeneration, trusted-proxy URL handling, origin
-      verification remain open. `VerifyCsrfToken` issues the encrypted
+      previous ID during regeneration and origin verification remain open.
+      `bpl-laravel/request` has Laravel's request helpers (ip/ips,
+      isSecure, host/port, root/url/fullUrl, path/segments/is, ajax/pjax/
+      wantsJson/expectsJson, bearerToken) and TrustProxies (CIDR ranges,
+      `*`/`**`, PRIVATE_SUBNETS, trusted header bits). `VerifyCsrfToken` issues the encrypted
       XSRF-TOKEN cookie and accepts the X-XSRF-TOKEN header.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.

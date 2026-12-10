@@ -756,6 +756,54 @@ exactly the named parameters, or `nullptr` for a static route. Destroy the
 returned string after using it. Route listings and the request state key
 `route.name` expose the same registration names.
 
+## Requests and trusted proxies
+
+`RequestInfo` from `bpl-laravel/request` has Laravel's `$request`
+methods for a bpl-express `Request`. `TrustProxies` configures the
+trusted proxies, as `$middleware->trustProxies()` does.
+
+```bpl
+TrustProxies.at("10.0.0.0/8, 2001:db8::/32");
+local ip: String = RequestInfo.ip(req);
+local full: String = RequestInfo.fullUrl(req);
+```
+
+- `TrustProxies.at(list)` takes comma-separated addresses and CIDR ranges
+  (IPv4 and IPv6). `*` trusts the connecting address, `**` every
+  address, and `REMOTE_ADDR` and `PRIVATE_SUBNETS` follow Symfony.
+  `withHeaders(bits)` limits the trusted `X-Forwarded-*` headers (`For`
+  2, `Host` 4, `Proto` 8, `Port` 16, `Prefix` 32; the default 62 trusts
+  them all). `reset()` trusts nothing, which is Laravel's default. The
+  configuration is process-wide, like Symfony's static trusted proxies.
+- `ips` and `ip` are `getClientIps`. Behind a trusted proxy,
+  `X-Forwarded-For` and the connecting address are parsed, ports and IPv6
+  brackets are stripped, invalid entries and trusted proxies are removed,
+  and the result is reversed. When every entry is trusted, the first
+  trusted one is returned. Otherwise the result is the connecting
+  address.
+- `isSecure` and `scheme` follow a trusted `X-Forwarded-Proto` (`https`,
+  `on`, `ssl` or `1`). Without one the request is plain `http`.
+- `host` is the trusted `X-Forwarded-Host` or the `Host` header,
+  lowercase and without its port. A host with other characters throws
+  `Invalid Host "..."`. `port`, `httpHost` and `schemeAndHttpHost`
+  follow `X-Forwarded-Port` and the host's port. `baseUrl` is the trusted
+  `X-Forwarded-Prefix` without trailing slashes.
+- `root`, `url` and `fullUrl` build the URL as Laravel does. `fullUrl`
+  appends `queryString`, Symfony's normalized query: decoded, the last
+  repeated key wins, `k[]` keys are numbered, keys are sorted as `ksort`
+  sorts them, and everything is re-encoded with `rawurlencode`.
+- `path` (`/` for the root), `decodedPath`, `segments` and
+  `segment(index, default)` follow Laravel. `pathIs(patterns)` is
+  `$request->is()`, renamed because `is` is reserved; it and
+  `fullUrlIs` take comma-separated `*` patterns.
+- `ajax`, `pjax`, `prefetch`, `isJson`, `wantsJson`,
+  `acceptsAnyContentType`, `expectsJson`, `bearerToken` and `userAgent`
+  follow Laravel. The package's JSON responses (validation, auth,
+  signed URLs, throttling, exceptions) decide with `expectsJson`.
+- The URL generator's request root and the throttle's guest key
+  (`|<ip>`) use these helpers, so they see the client through trusted
+  proxies.
+
 ## URL generation and signed URLs
 
 `UrlGenerator` from `bpl-laravel/url` is Laravel's URL generator for the
@@ -764,7 +812,8 @@ takes the root from `APP_URL` (`http://localhost`) and the signing keys
 from `APP_KEY` and the comma-separated `APP_PREVIOUS_KEYS`.
 `UrlGenerator.new(&routes, root, key)` sets them directly.
 `forceRootUrl(root)` changes the root, and `useRequestRoot(req)` takes it
-from a request's `Host`. Every URL it returns is a caller-owned `String`.
+from the request's `RequestInfo.root` (scheme, host, port and prefix,
+through trusted proxies). Every URL it returns is a caller-owned `String`.
 
 `route(name, &parameters, absolute)` is `route()`. It fills the path's
 placeholders, and the other parameters become the query string, sorted
@@ -781,8 +830,8 @@ key, as configured (`base64:` prefix included). The URL includes any
 application with the same `APP_KEY` accepts the URL. `signature` and
 `expires` are reserved parameter names.
 
-- `hasValidSignature(req)` checks the request URL, built from `http://`,
-  the `Host`, and the path, against every key. It also checks that
+- `hasValidSignature(req)` checks the request URL (`RequestInfo.root` and
+  the path) against every key. It also checks that
   `expires` has not passed.
 - `hasValidRelativeSignature(req)` checks only the path and query.
 - `hasValidSignatureWhileIgnoring(req, &names, absolute)` leaves the
@@ -793,8 +842,9 @@ Register the `signed` middleware with
 `signed:relative` checks a relative signature, and other arguments name
 query parameters to ignore, such as `signed:utm`. An invalid or expired
 signature gets a 403 with `Invalid signature.`, as JSON when the client
-prefers it. Behind a TLS proxy, use relative signatures, because the
-request scheme seen here is `http`.
+prefers it. Behind a TLS proxy, trust the proxy (see Requests and
+trusted proxies) so the request scheme is `https`, or use relative
+signatures.
 
 ```bpl
 local urls: UrlGenerator = UrlGenerator.fromEnvironment(&app.routes);

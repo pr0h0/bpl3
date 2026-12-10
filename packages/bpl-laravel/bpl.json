@@ -25,6 +25,7 @@
     "hashing.bpl",
     "passwords.bpl",
     "verification.bpl",
+    "request.bpl",
     "cache.bpl",
     "events.bpl",
     "queue.bpl",

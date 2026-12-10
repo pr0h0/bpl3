@@ -5,6 +5,7 @@
 import [Request], [Response], [MiddlewareNext], [MiddlewareArguments] from "./index.bpl";
 import [Cache], [RateLimiter], [Limit] from "./cache.bpl";
 import prefersJson from "./src/responses.bpl";
+import [RequestInfo] from "./request.bpl";
 import [Array] from "std/array.bpl";
 import [Md5] from "std/md5.bpl";
 import [Option] from "std/option.bpl";
@@ -114,7 +115,9 @@ struct ThrottleRequests {
         } else {
             local source: StringBuilder = StringBuilder.new(48);
             source.appendChar('|');
-            source.append(req.peerAddress());
+            local ip: String = RequestInfo.ip(req);
+            source.append(ip.toString());
+            ip.destroy();
             digest = Sha1.hex(source.toString());
             source.destroy();
         }
