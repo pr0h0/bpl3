@@ -385,6 +385,62 @@ path and model binding can use the same name. Resource registration
 inherits the route group's middleware and rolls back the entire resource
 if any route conflicts.
 
+`group.pendingResource(path, name, parameter)` and
+`group.pendingApiResource(...)` return a `PendingResource`, Laravel's
+`PendingResourceRegistration`. Set handlers and options on it, then call
+`register()`:
+
+```bpl
+local comments: PendingResource = routes.pendingResource("/photos/{photo}/comments", "photos.comments", "comment");
+comments.actions(actions).forms(forms).except("create,edit").shallow().middlewareFor("store,update", "auth").register();
+```
+
+**Handlers.**
+
+- `actions(api)` sets index, store, show, update and destroy.
+  `forms(forms)` sets create and edit.
+- `action("show", handler)` sets one action.
+- Every action the registration selects must have a handler, otherwise
+  `register()` throws.
+
+**Selecting and naming routes.**
+
+- `only("index,show")` and `except("destroy")` take Laravel's action
+  names as a comma-separated list. An unknown name throws.
+- `names("pics")` replaces the resource name in every route name.
+  `name("show", "photos.view")` sets one full route name. The group's
+  name prefix still applies to both.
+- `shallow()` registers show, edit, update and destroy of a nested
+  resource on the last path segment, as `/comments/{comment}` named
+  `comments.show`. Index, create and store stay nested.
+
+**Middleware and constraints.**
+
+- `middleware(alias)` and `withoutMiddleware(alias)` apply to every
+  route of the resource.
+- `middlewareFor("store,update", alias)` and `withoutMiddlewareFor(...)`
+  apply to the listed actions, after the resource middleware.
+- `where(parameter, pattern)` constrains a parameter.
+- Each list holds up to eight entries.
+
+**Singletons.**
+
+- `group.pendingSingleton("/profile", "profile")` is `Route::singleton`.
+  It registers show and edit (GET) and update (PUT|PATCH) on the path
+  itself.
+- `creatable()` adds create, store and destroy. `destroyable()` adds
+  destroy only.
+- `group.pendingApiSingleton(...)` registers show and update.
+  `creatable()` adds store and destroy.
+
+**Verbs.** `app.routes.resourceVerbs("crear", "editar")` is
+`Route::resourceVerbs`: resources registered afterwards use those create
+and edit URI segments.
+
+**Open.** `missing()`, `scoped()`, `withTrashed()`, `parameters()` and
+`Route::resources([...])` are not implemented. Paths and parameters are
+explicit, so dotted resource names do not generate nested paths.
+
 Use `RouteMethods.one(method).with(other)` and `group.matchMethods(...)`
 to register an individual route under several verbs. `RouteInfo.method`
 is the primary verb and `RouteInfo.methods.includes(method)` checks each

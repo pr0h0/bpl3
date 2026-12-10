@@ -45,6 +45,8 @@ export interface ImportHandlerContext {
   currentModulePath: string;
   hoistDeclaration: (stmt: AST.Statement) => void;
   checkStatement: (stmt: AST.Statement) => void;
+  /** Records a diagnostic, or throws it when errors are not collected. */
+  addError: (error: CompilerError) => void;
   defineSymbol: (
     name: string,
     kind: SymbolKind,
@@ -69,6 +71,16 @@ export class ImportHandler {
     this.ctx = context;
     // Create single ModuleResolver instance for all imports in this handler
     this.moduleResolver = new ModuleResolver();
+  }
+
+  /** Runs one module statement, recording its compiler error. */
+  private recover(step: () => void): void {
+    try {
+      step();
+    } catch (error) {
+      if (!(error instanceof CompilerError)) throw error;
+      this.ctx.addError(error);
+    }
   }
 
   /**
@@ -357,11 +369,13 @@ export class ImportHandler {
     this.loading.push(path.resolve(importPath));
     try {
       // Exports may precede globals, so validate after both checking passes.
+      // Recover per statement, as the entry module does, so one bad
+      // declaration does not hide the module's other exports.
       for (const statement of moduleAst.statements) {
-        this.ctx.hoistDeclaration(statement);
+        this.recover(() => this.ctx.hoistDeclaration(statement));
       }
       for (const statement of moduleAst.statements) {
-        this.ctx.checkStatement(statement);
+        this.recover(() => this.ctx.checkStatement(statement));
       }
       validateModuleExports(moduleAst, moduleScope);
       return moduleScope;

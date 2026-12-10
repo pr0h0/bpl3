@@ -185,6 +185,11 @@ Capturing lambdas allocate storage for their captured values. If this allocation
 fails, construction throws the string `Cannot allocate lambda capture` before
 storing captures or publishing the closure.
 
+That storage is currently never freed (BUG-850), so each capturing lambda
+that is created leaks its captures. Capture-free lambdas, bound methods and
+`defer` blocks do not allocate storage that outlives them. Avoid creating
+capturing lambdas in long-running loops.
+
 Lambdas can capture variables from their enclosing scope, creating closures.
 
 ### Capture by Value (Default)

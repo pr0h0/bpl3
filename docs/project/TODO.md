@@ -183,8 +183,14 @@ describes shipped APIs.
       fail. A slash-capable constraint makes the last parameter a catch-all.
       Trailing optional parameters (`{name?}`), `Route::defaults`,
       `Route::redirect`/`permanentRedirect`, `Route::fallback`, group name
-      prefixes and `route:list` (filters, sorting, JSON) are supported. Multi-segment parameters elsewhere in a route, and
-      optional parameters before other segments, remain open.
+      prefixes and `route:list` (filters, sorting, JSON) are supported.
+      `PendingResource` registrations support only/except, names/name,
+      shallow nesting, resource and per-action middleware, where,
+      `Route::resourceVerbs`, and singleton and API singleton resources
+      with creatable/destroyable. Resource `missing()`, `scoped()`,
+      `withTrashed()`, `parameters()`, `Route::resources([...])`,
+      multi-segment parameters elsewhere in a route, and optional
+      parameters before other segments remain open.
       `bpl-laravel/validation` provides Laravel's `Validator`. It handles
       rule strings with wildcards, `bail`, `sometimes` and `nullable`,
       exclusion rules, and about 100 built-in rules, including `exists`

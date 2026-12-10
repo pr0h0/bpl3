@@ -15,6 +15,7 @@ export [RouteDefinition];
 export [RouteMethods];
 export [ApiResourceActions];
 export [ResourceForms];
+export [PendingResource];
 export [Middleware];
 export [MiddlewareNext];
 export [ParameterizedMiddleware];
@@ -268,6 +269,13 @@ frame alternationOf(values: *Array<string>) ret String {
     }
     return String.new(out.toString());
 }
+
+global RESOURCE_KIND_WEB: int = 0;
+global RESOURCE_KIND_API: int = 1;
+global RESOURCE_KIND_SINGLETON: int = 2;
+global RESOURCE_KIND_API_SINGLETON: int = 3;
+global RESOURCE_ACTION_NAMES: string[7] = ["index", "create", "store", "show", "edit", "update", "destroy"];
+global RESOURCE_OPTION_LIMIT: int = 8;
 
 struct ApiResourceActions {
     index: RouteHandler,
@@ -736,6 +744,9 @@ struct Routes {
     patterns: Array<RouteConstraint>,
     constraintLayers: Array<*ConstraintLayer>,
     redirects: Array<*RedirectTarget>,
+    # Route::resourceVerbs(): the URI segments of create and edit actions.
+    createVerb: string,
+    editVerb: string,
 
     frame new() ret Routes {
         local routes: Routes;
@@ -747,7 +758,30 @@ struct Routes {
         routes.patterns = Array<RouteConstraint>.new(0);
         routes.constraintLayers = Array<*ConstraintLayer>.new(0);
         routes.redirects = Array<*RedirectTarget>.new(0);
+        routes.createVerb = "create";
+        routes.editVerb = "edit";
         return routes;
+    }
+
+    # Route::resourceVerbs(['create' => ..., 'edit' => ...]): resources
+    # registered afterwards use these URI segments, such as "crear" and
+    # "editar", for their create and edit actions.
+    frame resourceVerbs(this: *Routes, create: string, edit: string) {
+        if ((create == nullptr) || (create[0] == 0) || (edit == nullptr) || (edit[0] == 0)) {
+            throw "Resource verbs cannot be empty";
+        }
+        loop (local i: int = 0; create[i] != 0; i = i + 1) {
+            if (!unreserved(create[i])) {
+                throw "Invalid resource verb";
+            }
+        }
+        loop (local i: int = 0; edit[i] != 0; i = i + 1) {
+            if (!unreserved(edit[i])) {
+                throw "Invalid resource verb";
+            }
+        }
+        this.createVerb = this.internArguments(create);
+        this.editVerb = this.internArguments(edit);
     }
 
     frame destroy(this: *Routes) {
@@ -1450,76 +1484,39 @@ struct RouteGroup {
         return definition;
     }
 
+    # Route::apiResource(): index, store, show, update and destroy.
     frame apiResource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions) {
-        this.registerResource(path, name, parameter, actions, Option<ResourceForms>.None);
+        local pending: PendingResource = this.pendingApiResource(path, name, parameter);
+        pending.actions(actions).register();
     }
 
+    # Route::resource(): the API actions plus the create and edit forms.
     frame resource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions, forms: ResourceForms) {
-        this.registerResource(path, name, parameter, actions, Option<ResourceForms>.Some(forms));
+        local pending: PendingResource = this.pendingResource(path, name, parameter);
+        pending.actions(actions).forms(forms).register();
     }
 
-    frame registerResource(this: *RouteGroup, path: string, name: string, parameter: string, actions: ApiResourceActions, forms: Option<ResourceForms>) {
-        if ((path == nullptr) || (path[0] != '/') || (path[1] == 0) || (name == nullptr) || (name[0] == 0) || (parameter == nullptr) || (parameter[0] == 0)) {
-            throw "A resource requires a collection path, name, and parameter";
-        }
-        loop (local i: int = 0; parameter[i] != 0; i = i + 1) {
-            if (!unreserved(parameter[i])) {
-                throw "Invalid resource parameter";
-            }
-        }
-        local member: StringBuilder = StringBuilder.new(64);
-        local owner: *StringBuilder = &member;
-        defer owner.destroy();
-        member.append(path);
-        member.append("/{");
-        member.append(parameter);
-        member.append("}");
-
-        local routes: *Routes = this.routes;
-        local router: *Router = this.router;
-        local registered: int = router.routes.len();
-        local entries: int = routes.count();
-        local complete: bool = false;
-        local committed: *bool = &complete;
-        defer {
-            if (!committed[0]) {
-                routes.rollback(router, registered, entries);
-            }
-        }
-
-        this.resourceRoute(RouteMethods.one(HttpMethod.GET), path, name, ".index", actions.index);
-        if (forms.isSome()) {
-            local web: ResourceForms = forms.unwrap();
-            this.resourceForm(path, "/create", name, ".create", web.create);
-        }
-        this.resourceRoute(RouteMethods.one(HttpMethod.POST), path, name, ".store", actions.store);
-        this.resourceRoute(RouteMethods.one(HttpMethod.GET), member.toString(), name, ".show", actions.show);
-        if (forms.isSome()) {
-            local web: ResourceForms = forms.unwrap();
-            this.resourceForm(member.toString(), "/edit", name, ".edit", web.edit);
-        }
-        local put: RouteMethods = RouteMethods.one(HttpMethod.PUT);
-        this.resourceRoute(put.with(HttpMethod.PATCH), member.toString(), name, ".update", actions.update);
-        this.resourceRoute(RouteMethods.one(HttpMethod.DELETE), member.toString(), name, ".destroy", actions.destroy);
-        complete = true;
+    # Route::resource() returning its PendingResourceRegistration. Set the
+    # handlers and options, then call register().
+    frame pendingResource(this: *RouteGroup, path: string, name: string, parameter: string) ret PendingResource {
+        return PendingResource.create(this, RESOURCE_KIND_WEB, path, name, parameter);
     }
 
-    frame resourceForm(this: *RouteGroup, base: string, segment: string, name: string, suffix: string, handler: RouteHandler) {
-        local path: StringBuilder = StringBuilder.new(64);
-        local owner: *StringBuilder = &path;
-        defer owner.destroy();
-        path.append(base);
-        path.append(segment);
-        this.resourceRoute(RouteMethods.one(HttpMethod.GET), path.toString(), name, suffix, handler);
+    # Route::apiResource() returning its pending registration.
+    frame pendingApiResource(this: *RouteGroup, path: string, name: string, parameter: string) ret PendingResource {
+        return PendingResource.create(this, RESOURCE_KIND_API, path, name, parameter);
     }
 
-    frame resourceRoute(this: *RouteGroup, methods: RouteMethods, path: string, name: string, suffix: string, handler: RouteHandler) {
-        local full: StringBuilder = StringBuilder.new(64);
-        local owner: *StringBuilder = &full;
-        defer owner.destroy();
-        full.append(name);
-        full.append(suffix);
-        this.matchMethods(methods, path, full.toString(), handler);
+    # Route::singleton(): show, edit and update on `path` itself, plus
+    # create, store and destroy when creatable() or destroyable().
+    frame pendingSingleton(this: *RouteGroup, path: string, name: string) ret PendingResource {
+        return PendingResource.create(this, RESOURCE_KIND_SINGLETON, path, name, nullptr);
+    }
+
+    # Route::apiSingleton(): show and update, plus store and destroy when
+    # creatable() or destroyable().
+    frame pendingApiSingleton(this: *RouteGroup, path: string, name: string) ret PendingResource {
+        return PendingResource.create(this, RESOURCE_KIND_API_SINGLETON, path, name, nullptr);
     }
 
     frame get(this: *RouteGroup, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
@@ -1562,6 +1559,401 @@ struct RouteGroup {
 # where() constraints can follow, as in Laravel's fluent Route API. A
 # constraint applies to the whole decoded parameter value; a route whose
 # constraints fail is skipped, so a later route may match the request.
+# The bit of a resource action name ("index", ..., "destroy"), or 0.
+frame resourceActionBit(text: string, start: int, end: int) ret int {
+    loop (local i: int = 0; i < 7; i = i + 1) {
+        local name: string = RESOURCE_ACTION_NAMES[i];
+        local length: int = cast<int>(strlen(name));
+        if ((length == (end - start)) && (strncmp(name, &text[start], cast<ulong>(length)) == 0)) {
+            return 1 << i;
+        }
+    }
+    return 0;
+}
+
+# The actions of a comma-separated list such as "index,show" as bits.
+frame resourceActionMask(list: string) ret int {
+    if (list == nullptr) {
+        throw "A resource action list cannot be null";
+    }
+    local mask: int = 0;
+    local i: int = 0;
+    loop (list[i] != 0) {
+        loop ((list[i] == ' ') || (list[i] == ',')) {
+            i = i + 1;
+        }
+        if (list[i] == 0) {
+            break;
+        }
+        local start: int = i;
+        loop ((list[i] != 0) && (list[i] != ',') && (list[i] != ' ')) {
+            i = i + 1;
+        }
+        local bit: int = resourceActionBit(list, start, i);
+        if (bit == 0) {
+            throw "Unknown resource action; expected index, create, store, show, edit, update or destroy";
+        }
+        mask = mask | bit;
+    }
+    return mask;
+}
+
+# Laravel's PendingResourceRegistration and
+# PendingSingletonResourceRegistration. Its strings are borrowed until
+# register(), which adds the routes in Laravel's order: index, create,
+# store, show, edit, update, destroy. Every action that the resource kind,
+# only(), except(), creatable() and destroyable() select must have a
+# handler.
+struct PendingResource {
+    group: *RouteGroup,
+    kind: int,
+    path: string,
+    resourceName: string,
+    parameter: string,
+    handlers: RouteHandler[7],
+    provided: int,
+    onlyMask: int,
+    exceptMask: int,
+    creatableResource: bool,
+    destroyableResource: bool,
+    shallowResource: bool,
+    baseName: string,
+    routeNames: string[7],
+    middlewareNames: string[8],
+    middlewareActions: int[8],
+    middlewareExcluded: bool[8],
+    middlewareCount: int,
+    whereNames: string[8],
+    wherePatterns: string[8],
+    whereCount: int,
+    registered: bool,
+
+    frame create(group: *RouteGroup, kind: int, path: string, name: string, parameter: string) ret PendingResource {
+        local singleton: bool = kind >= RESOURCE_KIND_SINGLETON;
+        if ((path == nullptr) || (path[0] != '/') || (path[1] == 0) || (name == nullptr) || (name[0] == 0)) {
+            throw "A resource requires a collection path and name";
+        }
+        if (!singleton) {
+            if ((parameter == nullptr) || (parameter[0] == 0)) {
+                throw "A resource requires a collection path, name, and parameter";
+            }
+            loop (local i: int = 0; parameter[i] != 0; i = i + 1) {
+                if (!unreserved(parameter[i])) {
+                    throw "Invalid resource parameter";
+                }
+            }
+        }
+        local pending: PendingResource;
+        pending.group = group;
+        pending.kind = kind;
+        pending.path = path;
+        pending.resourceName = name;
+        pending.parameter = parameter;
+        loop (local i: int = 0; i < 7; i = i + 1) {
+            pending.handlers[i] = noMiddleware;
+            pending.routeNames[i] = nullptr;
+        }
+        pending.provided = 0;
+        pending.onlyMask = 127;
+        pending.exceptMask = 0;
+        pending.creatableResource = false;
+        pending.destroyableResource = false;
+        pending.shallowResource = false;
+        pending.baseName = nullptr;
+        pending.middlewareCount = 0;
+        pending.whereCount = 0;
+        pending.registered = false;
+        return pending;
+    }
+
+    # The handler of one action by name ("index", ..., "destroy").
+    frame action(this: *PendingResource, action: string, handler: RouteHandler) ret *PendingResource {
+        local bit: int = resourceActionMask(action);
+        loop (local i: int = 0; i < 7; i = i + 1) {
+            if (bit == (1 << i)) {
+                this.handlers[i] = handler;
+                this.provided = this.provided | bit;
+                return this;
+            }
+        }
+        throw "action() takes exactly one resource action";
+    }
+
+    # The index, store, show, update and destroy handlers. A singleton
+    # ignores index.
+    frame actions(this: *PendingResource, actions: ApiResourceActions) ret *PendingResource {
+        this.handlers[0] = actions.index;
+        this.handlers[2] = actions.store;
+        this.handlers[3] = actions.show;
+        this.handlers[5] = actions.update;
+        this.handlers[6] = actions.destroy;
+        this.provided = this.provided | 1 | 4 | 8 | 32 | 64;
+        return this;
+    }
+
+    # The create and edit form handlers.
+    frame forms(this: *PendingResource, forms: ResourceForms) ret *PendingResource {
+        this.handlers[1] = forms.create;
+        this.handlers[4] = forms.edit;
+        this.provided = this.provided | 2 | 16;
+        return this;
+    }
+
+    # ->only(['index', 'show']) as "index,show": register only these.
+    frame only(this: *PendingResource, list: string) ret *PendingResource {
+        this.onlyMask = resourceActionMask(list);
+        return this;
+    }
+
+    # ->except(['destroy']) as "destroy": register every other action.
+    frame except(this: *PendingResource, list: string) ret *PendingResource {
+        this.exceptMask = resourceActionMask(list);
+        return this;
+    }
+
+    # ->names('photo'): route names start with `base` instead of the
+    # resource name, as in "photo.index".
+    frame names(this: *PendingResource, base: string) ret *PendingResource {
+        if ((base == nullptr) || (base[0] == 0)) {
+            throw "A resource name cannot be empty";
+        }
+        this.baseName = base;
+        return this;
+    }
+
+    # ->name('show', 'photos.view'): the full route name of one action.
+    frame name(this: *PendingResource, action: string, routeName: string) ret *PendingResource {
+        if ((routeName == nullptr) || (routeName[0] == 0)) {
+            throw "A resource route name cannot be empty";
+        }
+        local bit: int = resourceActionMask(action);
+        loop (local i: int = 0; i < 7; i = i + 1) {
+            if (bit == (1 << i)) {
+                this.routeNames[i] = routeName;
+                return this;
+            }
+        }
+        throw "name() takes exactly one resource action";
+    }
+
+    # ->shallow(): show, edit, update and destroy of a nested resource use
+    # the last path segment ("/comments/{comment}" for
+    # "/photos/{photo}/comments") and the last part of the resource name
+    # ("comments.show").
+    frame shallow(this: *PendingResource) ret *PendingResource {
+        if (this.kind >= RESOURCE_KIND_SINGLETON) {
+            throw "A singleton resource cannot be shallow";
+        }
+        this.shallowResource = true;
+        return this;
+    }
+
+    # ->creatable() on a singleton: also create (web only), store and
+    # destroy.
+    frame creatable(this: *PendingResource) ret *PendingResource {
+        if (this.kind < RESOURCE_KIND_SINGLETON) {
+            throw "Only singleton resources are creatable";
+        }
+        this.creatableResource = true;
+        return this;
+    }
+
+    # ->destroyable() on a singleton: also destroy.
+    frame destroyable(this: *PendingResource) ret *PendingResource {
+        if (this.kind < RESOURCE_KIND_SINGLETON) {
+            throw "Only singleton resources are destroyable";
+        }
+        this.destroyableResource = true;
+        return this;
+    }
+
+    # ->middleware('auth'): a middleware alias or group on every route.
+    frame middleware(this: *PendingResource, name: string) ret *PendingResource {
+        return this.addMiddleware(127, name, false);
+    }
+
+    # ->withoutMiddleware('auth') on every route.
+    frame withoutMiddleware(this: *PendingResource, name: string) ret *PendingResource {
+        return this.addMiddleware(127, name, true);
+    }
+
+    # ->middlewareFor('store,update', 'auth'): middleware on some actions,
+    # after the resource's own middleware.
+    frame middlewareFor(this: *PendingResource, actions: string, name: string) ret *PendingResource {
+        return this.addMiddleware(resourceActionMask(actions), name, false);
+    }
+
+    # ->withoutMiddlewareFor('index,show', 'auth').
+    frame withoutMiddlewareFor(this: *PendingResource, actions: string, name: string) ret *PendingResource {
+        return this.addMiddleware(resourceActionMask(actions), name, true);
+    }
+
+    frame addMiddleware(this: *PendingResource, actions: int, name: string, excluded: bool) ret *PendingResource {
+        if ((name == nullptr) || (name[0] == 0)) {
+            throw "A resource middleware name cannot be empty";
+        }
+        if (this.middlewareCount >= RESOURCE_OPTION_LIMIT) {
+            throw "A resource accepts at most 8 middleware options";
+        }
+        this.middlewareNames[this.middlewareCount] = name;
+        this.middlewareActions[this.middlewareCount] = actions;
+        this.middlewareExcluded[this.middlewareCount] = excluded;
+        this.middlewareCount = this.middlewareCount + 1;
+        return this;
+    }
+
+    # ->where(['photo' => '[0-9]+']) for one parameter.
+    frame where(this: *PendingResource, name: string, source: string) ret *PendingResource {
+        if (this.whereCount >= RESOURCE_OPTION_LIMIT) {
+            throw "A resource accepts at most 8 where constraints";
+        }
+        this.whereNames[this.whereCount] = name;
+        this.wherePatterns[this.whereCount] = source;
+        this.whereCount = this.whereCount + 1;
+        return this;
+    }
+
+    # The actions this registration adds, as bits.
+    frame selected(this: *PendingResource) ret int {
+        local mask: int = 127;
+        if (this.kind == RESOURCE_KIND_API) {
+            mask = 1 | 4 | 8 | 32 | 64;
+        } else if (this.kind == RESOURCE_KIND_SINGLETON) {
+            mask = 8 | 16 | 32;
+            if (this.creatableResource) {
+                mask = mask | 2 | 4 | 64;
+            }
+        } else if (this.kind == RESOURCE_KIND_API_SINGLETON) {
+            mask = 8 | 32;
+            if (this.creatableResource) {
+                mask = mask | 4 | 64;
+            }
+        }
+        if ((this.kind >= RESOURCE_KIND_SINGLETON) && this.destroyableResource) {
+            mask = mask | 64;
+        }
+        return mask & this.onlyMask & ~this.exceptMask;
+    }
+
+    # Adds the routes; any conflict removes all of them again.
+    frame register(this: *PendingResource) {
+        if (this.registered) {
+            throw "A pending resource can only be registered once";
+        }
+        local mask: int = this.selected();
+        if ((mask & ~this.provided) != 0) {
+            throw "A selected resource action has no handler";
+        }
+        this.registered = true;
+        local group: *RouteGroup = this.group;
+        local routes: *Routes = group.routes;
+        local router: *Router = group.router;
+        local registered: int = router.routes.len();
+        local entries: int = routes.count();
+        local complete: bool = false;
+        local committed: *bool = &complete;
+        defer {
+            if (!committed[0]) {
+                routes.rollback(router, registered, entries);
+            }
+        }
+        local singleton: bool = this.kind >= RESOURCE_KIND_SINGLETON;
+        local member: StringBuilder = StringBuilder.new(64);
+        local memberOwner: *StringBuilder = &member;
+        defer memberOwner.destroy();
+        local memberName: string = this.resourceName;
+        if (this.shallowResource) {
+            local slash: int = -1;
+            loop (local i: int = 0; this.path[i] != 0; i = i + 1) {
+                if (this.path[i] == '/') {
+                    slash = i;
+                }
+            }
+            if ((this.path[slash + 1] == '{') || (this.path[slash + 1] == 0)) {
+                throw "A shallow resource path must end with a static segment";
+            }
+            member.append(&this.path[slash]);
+            loop (local i: int = 0; this.resourceName[i] != 0; i = i + 1) {
+                if (this.resourceName[i] == '.') {
+                    memberName = &this.resourceName[i + 1];
+                }
+            }
+        } else {
+            member.append(this.path);
+        }
+        if (!singleton) {
+            member.append("/{");
+            member.append(this.parameter);
+            member.appendChar('}');
+        }
+        local uri: StringBuilder = StringBuilder.new(64);
+        local uriOwner: *StringBuilder = &uri;
+        defer uriOwner.destroy();
+        local routeName: StringBuilder = StringBuilder.new(64);
+        local routeNameOwner: *StringBuilder = &routeName;
+        defer routeNameOwner.destroy();
+        loop (local i: int = 0; i < 7; i = i + 1) {
+            if ((mask & (1 << i)) == 0) {
+                continue;
+            }
+            # index, create and store use the collection path; a singleton
+            # uses its path for every action.
+            local onMember: bool = (i >= 3) || singleton;
+            uri.clear();
+            if (onMember && !(singleton && (i == 1))) {
+                uri.append(member.toString());
+            } else {
+                uri.append(this.path);
+            }
+            if (i == 1) {
+                uri.appendChar('/');
+                uri.append(routes.createVerb);
+            } else if (i == 4) {
+                uri.appendChar('/');
+                uri.append(routes.editVerb);
+            }
+            routeName.clear();
+            if (this.routeNames[i] != nullptr) {
+                routeName.append(this.routeNames[i]);
+            } else {
+                if (this.baseName != nullptr) {
+                    routeName.append(this.baseName);
+                } else if (onMember && !singleton) {
+                    routeName.append(memberName);
+                } else {
+                    routeName.append(this.resourceName);
+                }
+                routeName.appendChar('.');
+                routeName.append(RESOURCE_ACTION_NAMES[i]);
+            }
+            local child: RouteGroup = group[0];
+            loop (local m: int = 0; m < this.middlewareCount; m = m + 1) {
+                if ((this.middlewareActions[m] & (1 << i)) != 0) {
+                    if (this.middlewareExcluded[m]) {
+                        child.withoutMiddleware(this.middlewareNames[m]);
+                    } else {
+                        child.withMiddleware(this.middlewareNames[m]);
+                    }
+                }
+            }
+            loop (local w: int = 0; w < this.whereCount; w = w + 1) {
+                child.where(this.whereNames[w], this.wherePatterns[w]);
+            }
+            local methods: RouteMethods = RouteMethods.one(HttpMethod.GET);
+            if (i == 2) {
+                methods = RouteMethods.one(HttpMethod.POST);
+            } else if (i == 5) {
+                local put: RouteMethods = RouteMethods.one(HttpMethod.PUT);
+                methods = put.with(HttpMethod.PATCH);
+            } else if (i == 6) {
+                methods = RouteMethods.one(HttpMethod.DELETE);
+            }
+            child.matchMethods(methods, uri.toString(), routeName.toString(), this.handlers[i]);
+        }
+        complete = true;
+    }
+}
+
 struct RouteDefinition {
     entry: *RouteEntry,
 

@@ -4,6 +4,57 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-850: Lambda capture storage is never freed
+
+**Status**: Open
+
+A lambda that captures outer locals copies them into a `malloc`ed
+context when it is created. Nothing ever frees that context: not the
+end of the creating scope, not the last use of the closure, and not the
+return of a function the closure was passed to. Under LeakSanitizer,
+this program reports a 4-byte direct leak from `main`:
+
+```bpl
+frame run(f: Lambda<void>()) {
+    f();
+}
+
+frame main() ret int {
+    local x: int = 5;
+    run(|| {
+        printf("%d\n", x);
+    });
+    return 0;
+}
+```
+
+Capture-free lambdas, bound methods and `defer` closures are not
+affected; BUG-319 made deferred callbacks release their own captures.
+Fixing this needs an ownership rule for closure values, such as freeing
+a context that never escapes its scope or reference counting it. Until
+then, long-running programs should not create capturing lambdas in a
+loop. Tests that run under LeakSanitizer use top-level functions or
+bound methods instead. Found while testing `PendingResource` in
+`bpl-laravel`, whose probe used capturing lambdas to collect
+registration errors. The lambda guide now states the limitation.
+
+### BUG-849: One thrown error in an imported module hid all its exports
+
+**Status**: Fixed
+
+When `bpl check`, `bpl build` or `bpl run` loaded an imported module, a
+declaration error that the checker throws instead of records (such as
+`Method 'name' conflicts with field in struct 'Thing'`) abandoned the
+whole module. Every export of that module then failed in its importers,
+so one mistake produced `Undefined type` and `Undefined symbol` errors
+for unrelated declarations. A module imported from two places was
+loaded again by the second importer, and its symbols were redefined.
+That produced `Duplicate symbol definition: X in module ...` at 0:0. The
+entry module already recovered statement by statement. `ImportHandler`
+now does the same for imported modules, and records each error through
+the checker's `addError`. Found while adding `PendingResource` to
+`bpl-laravel`, where a field named like a method produced 35 errors.
+
 ### BUG-848: `bpl check` could not index a string returned by a call
 
 **Status**: Fixed
