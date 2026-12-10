@@ -406,8 +406,11 @@ advertises HEAD. A path with no matching route keeps the application's
 configured not-found response.
 
 Routes have unique names and use whole-segment parameters such as
-`"/notes/{note}"`. Literal segments use URL-unreserved characters. Omit
-trailing slashes except for the root. A route with the same method and
+`"/notes/{note}"`. Literal segments use URL-unreserved characters. As in
+Laravel's router, slashes around route URIs, group prefixes and resource
+paths are trimmed and the parts joined with one `/`: `"notes"`, `"/notes"`
+and `"/notes/"` are the same route, and an empty URI is the group's prefix
+or `/`. A route with the same method and
 shape as an earlier unconstrained route is rejected, even if the parameter
 names differ, because the earlier route would always win. Otherwise
 matching uses registration order, with explicit HEAD routes taking priority

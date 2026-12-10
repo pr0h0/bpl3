@@ -298,6 +298,43 @@ frame dotSegment(value: string) ret bool {
     return (strcmp(value, ".") == 0) || (strcmp(value, "..") == 0);
 }
 
+# Appends `text` without its leading and trailing slashes.
+frame appendSlashTrimmed(out: *StringBuilder, text: string) {
+    if (text == nullptr) {
+        return;
+    }
+    local start: int = 0;
+    loop (text[start] == '/') {
+        start = start + 1;
+    }
+    local end: int = start;
+    loop (local i: int = start; text[i] != 0; i = i + 1) {
+        if (text[i] != '/') {
+            end = i + 1;
+        }
+    }
+    loop (local i: int = start; i < end; i = i + 1) {
+        out.appendChar(text[i]);
+    }
+}
+
+# Router::prefix($uri) with a leading slash: "/" followed by
+# trim(trim($prefix, '/').'/'.trim($uri, '/'), '/'), so "notes",
+# "/notes" and "/notes/" are the same route, and an empty result is "/".
+frame appendRouteUri(out: *StringBuilder, prefix: string, uri: string) {
+    out.appendChar('/');
+    local start: int = out.len();
+    appendSlashTrimmed(out, prefix);
+    local afterPrefix: int = out.len();
+    if (afterPrefix > start) {
+        out.appendChar('/');
+    }
+    appendSlashTrimmed(out, uri);
+    if ((out.len() == (afterPrefix + 1)) && (afterPrefix > start)) {
+        out.truncate(afterPrefix);
+    }
+}
+
 # Compile complete {parameter} segments to Express patterns. The shape uses
 # anonymous segments so routes that differ only in parameter names collide.
 # Optional {parameter?} segments must come last; `cuts` (when not null)
@@ -1372,12 +1409,10 @@ struct RouteGroup {
         local path: StringBuilder = StringBuilder.new(64);
         local owner: *StringBuilder = &path;
         defer owner.destroy();
-        path.append(this.prefix);
-        if ((prefix != nullptr) && (strcmp(prefix, "/") != 0)) {
-            if ((prefix[0] != 0) && (prefix[0] != '/')) {
-                throw "Group prefixes must begin with /";
-            }
-            path.append(prefix);
+        # Prefixes join as in Laravel: slashes around each part are trimmed.
+        appendRouteUri(&path, this.prefix, prefix);
+        if (path.len() == 1) {
+            path.clear();
         }
         local child: RouteGroup = RouteGroup.new(this.routes, this.router, path.toString());
         child.layers = this.routes.appendLayer(this.layers, MiddlewareStep.Before(this.middleware));
@@ -1391,16 +1426,13 @@ struct RouteGroup {
     }
 
     frame matchMethods(this: *RouteGroup, methods: RouteMethods, path: string, name: string, handler: RouteHandler) ret RouteDefinition {
-        if ((path == nullptr) || (path[0] != '/')) {
-            throw "Route paths must begin with /";
+        if (path == nullptr) {
+            throw "A route requires a path";
         }
         local full: StringBuilder = StringBuilder.new(64);
         local owner: *StringBuilder = &full;
         defer owner.destroy();
-        full.append(this.prefix);
-        if ((strcmp(path, "/") != 0) || (full.len() == 0)) {
-            full.append(path);
-        }
+        appendRouteUri(&full, this.prefix, path);
         local fullName: StringBuilder = StringBuilder.new(32);
         local fullNameOwner: *StringBuilder = &fullName;
         defer fullNameOwner.destroy();
@@ -1433,10 +1465,7 @@ struct RouteGroup {
         local full: StringBuilder = StringBuilder.new(64);
         local fullOwner: *StringBuilder = &full;
         defer fullOwner.destroy();
-        full.append(this.prefix);
-        if ((path != nullptr) && ((strcmp(path, "/") != 0) || (full.len() == 0))) {
-            full.append(path);
-        }
+        appendRouteUri(&full, this.prefix, path);
         local key: StringBuilder = StringBuilder.new(16);
         local keyOwner: *StringBuilder = &key;
         defer keyOwner.destroy();
@@ -1472,9 +1501,13 @@ struct RouteGroup {
         local nameOwner: *StringBuilder = &name;
         defer nameOwner.destroy();
         name.append("fallback");
-        if (this.prefix[0] != 0) {
+        local prefixed: StringBuilder = StringBuilder.new(32);
+        local prefixedOwner: *StringBuilder = &prefixed;
+        defer prefixedOwner.destroy();
+        appendRouteUri(&prefixed, this.prefix, nullptr);
+        if (prefixed.len() > 1) {
             name.appendChar(':');
-            name.append(this.prefix);
+            name.append(prefixed.toString());
         }
         local definition: RouteDefinition = this.matchMethods(RouteMethods.one(HttpMethod.GET), "/{fallbackPlaceholder?}", name.toString(), handler);
         definition.where("fallbackPlaceholder", ".*");
@@ -1630,7 +1663,11 @@ struct PendingResource {
 
     frame create(group: *RouteGroup, kind: int, path: string, name: string, parameter: string) ret PendingResource {
         local singleton: bool = kind >= RESOURCE_KIND_SINGLETON;
-        if ((path == nullptr) || (path[0] != '/') || (path[1] == 0) || (name == nullptr) || (name[0] == 0)) {
+        local trimmed: StringBuilder = StringBuilder.new(32);
+        appendSlashTrimmed(&trimmed, path);
+        local empty: bool = trimmed.len() == 0;
+        trimmed.destroy();
+        if (empty || (name == nullptr) || (name[0] == 0)) {
             throw "A resource requires a collection path and name";
         }
         if (!singleton) {
@@ -1858,28 +1895,34 @@ struct PendingResource {
             }
         }
         local singleton: bool = this.kind >= RESOURCE_KIND_SINGLETON;
+        # Route::resource('photos') and ('/photos/') both mean /photos.
+        local base: StringBuilder = StringBuilder.new(64);
+        local baseOwner: *StringBuilder = &base;
+        defer baseOwner.destroy();
+        appendRouteUri(&base, nullptr, this.path);
+        local path: string = base.toString();
         local member: StringBuilder = StringBuilder.new(64);
         local memberOwner: *StringBuilder = &member;
         defer memberOwner.destroy();
         local memberName: string = this.resourceName;
         if (this.shallowResource) {
             local slash: int = -1;
-            loop (local i: int = 0; this.path[i] != 0; i = i + 1) {
-                if (this.path[i] == '/') {
+            loop (local i: int = 0; path[i] != 0; i = i + 1) {
+                if (path[i] == '/') {
                     slash = i;
                 }
             }
-            if ((this.path[slash + 1] == '{') || (this.path[slash + 1] == 0)) {
+            if ((path[slash + 1] == '{') || (path[slash + 1] == 0)) {
                 throw "A shallow resource path must end with a static segment";
             }
-            member.append(&this.path[slash]);
+            member.append(&path[slash]);
             loop (local i: int = 0; this.resourceName[i] != 0; i = i + 1) {
                 if (this.resourceName[i] == '.') {
                     memberName = &this.resourceName[i + 1];
                 }
             }
         } else {
-            member.append(this.path);
+            member.append(path);
         }
         if (!singleton) {
             member.append("/{");
@@ -1903,7 +1946,7 @@ struct PendingResource {
             if (onMember && !(singleton && (i == 1))) {
                 uri.append(member.toString());
             } else {
-                uri.append(this.path);
+                uri.append(path);
             }
             if (i == 1) {
                 uri.appendChar('/');

@@ -209,6 +209,8 @@ describes shipped APIs.
       Trailing optional parameters (`{name?}`), `Route::defaults`,
       `Route::redirect`/`permanentRedirect`, `Route::fallback`, group name
       prefixes and `route:list` (filters, sorting, JSON) are supported.
+      Route URIs, group prefixes and resource paths are slash-trimmed and
+      joined as Laravel's router does (`notes` and `/notes/` are `/notes`).
       `PendingResource` registrations support only/except, names/name,
       shallow nesting, resource and per-action middleware, where,
       `Route::resourceVerbs`, and singleton and API singleton resources
