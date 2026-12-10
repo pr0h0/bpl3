@@ -4,6 +4,22 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-856: bpl-laravel/mail and bpl-http-client could not link together
+
+**Status**: Fixed
+
+`bpl-laravel/mail` declared `connect` and `gethostbyname` with its own
+`MailSocketAddress` and `MailHostEntry` structs. bpl-http-client declares
+them with `sockaddr_in` and `hostent`. A program importing both, for example
+`bpl-laravel/mail` with `bpl-laravel/testing` (whose TestClient response
+type comes from bpl-http-client), failed with
+`BPL_EXTERN_SIGNATURE_CONFLICT`. The two packages were never combined
+before the email verification test.
+
+The mailer now imports `connect`, `gethostbyname`, `hostent` and
+`sockaddr_in` from `bpl-http-client/src/libc.bpl`, so the program has one
+declaration of each. `tests/WebLaravelVerification.test.ts` links both.
+
 ### BUG-855: Comparing a `Lambda` with a function produced invalid LLVM IR
 
 **Status**: Fixed

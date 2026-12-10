@@ -289,6 +289,9 @@ describes shipped APIs.
       reset broker (DatabaseTokenRepository tokens, throttle, expiry,
       timebox, statuses, `auth:clear-resets`) and the ResetPassword
       notification; reset controllers and routes are the application's.
+      `bpl-laravel/verification` has email verification (the `verified`
+      middleware, the signed VerifyEmail URL and notification, the
+      EmailVerificationRequest fulfill and the Verified event).
       Typed gates support named abilities, default denials, explicit guest
       abilities, and before and after hooks. Bound model policies support
       route checks and custom denial statuses. Remember-me cookies

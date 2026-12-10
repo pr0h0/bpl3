@@ -492,6 +492,47 @@ password`, the request line, a `Reset Password` action to `url`, the
   expiry line and the closing line. The application builds `url`, as
   `ResetPassword::createUrlUsing` or the `password.reset` route does.
 
+## Email verification
+
+`EmailVerification<TUser>` from `bpl-laravel/verification` is Laravel's
+`MustVerifyEmail` flow: the `verified` middleware, the `VerifyEmail`
+notification and the `EmailVerificationRequest`.
+
+```bpl
+local verification: EmailVerification<User> = EmailVerification<User>.new(&urls, guard.user, userKey, userEmail, hasVerifiedEmail, markEmailAsVerified, releaseUser);
+app.aliasParameterizedMiddleware("signed", urls.validateSignature);
+app.aliasParameterizedMiddleware("verified", verification.ensureVerified);
+```
+
+- `new(urls, user, key, email, verified, markVerified, release)` borrows
+  the URL generator. `user` resolves the request's user, for example a
+  `SessionGuard`'s bound `user`. The other callbacks are `getKey()`,
+  `getEmailForVerification()`, `hasVerifiedEmail()`,
+  `markEmailAsVerified()`, and a function that frees a resolved user.
+- `ensureVerified` is `EnsureEmailIsVerified`. A guest or an unverified
+  user gets a 403 `{"message":"Your email address is not verified."}`
+  when the request expects JSON. Otherwise the middleware redirects to
+  the `verification.notice` route, or the route named by `verified:name`,
+  and stores `url.intended` as `Redirect::guest` does when a session is
+  active.
+- `verificationUrl(user)` is `VerifyEmail::verificationUrl`: the temporary
+  signed `verification.verify` route with `id` (the key) and `hash` (the
+  sha1 of the email). It lasts `auth.verification.expire` minutes (60);
+  `setExpire` overrides that.
+- `notification(user)` builds the `VerifyEmail` mail message: the subject
+  `Verify Email Address`, the instruction line, the `Verify Email Address`
+  action, and the closing line.
+- `fulfill(req, res)` serves the `verification.verify` route, which
+  should also use the `signed` middleware, as in Laravel. It authorizes
+  the request: the route's `id` must equal the user's key and its `hash`
+  the sha1 of the email, compared with `hash_equals`. A guest or a failed
+  check gets the 403 `This action is unauthorized.` and false. Otherwise
+  an unverified user is marked verified, `Verified<TUser>` is dispatched
+  when `setDispatcher` set an event dispatcher, and true is returned so
+  the route can redirect.
+- `shouldSendNotification(user)` is the check that
+  `SendEmailVerificationNotification` makes for a registered user.
+
 ## Application and routing
 
 ```bpl

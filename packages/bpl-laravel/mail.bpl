@@ -1,4 +1,7 @@
 import [TlsContext], [TlsConnection] from "bpl-tls";
+# The socket declarations bpl-http-client uses, so both packages link into
+# one program with a single signature for each libc function.
+import connect, gethostbyname, [hostent], [sockaddr_in] from "bpl-http-client/src/libc.bpl";
 import configText, configTextOr from "./src/config_store.bpl";
 import [Environment] from "./src/environment.bpl";
 import [Queue], [JobOptions] from "./queue.bpl";
@@ -13,11 +16,9 @@ import [StringBuilder] from "std/string_builder.bpl";
 import free, malloc, memcpy, memset, strcmp, strlen, strncmp from "std/c.bpl";
 
 extern socket(domain: int, kind: int, protocol: int) ret int;
-extern connect(fd: int, address: *MailSocketAddress, length: uint) ret int;
 extern close(fd: int) ret int;
 extern send(fd: int, data: string, length: ulong, flags: int) ret long;
 extern recv(fd: int, data: string, length: ulong, flags: int) ret long;
-extern gethostbyname(name: string) ret *MailHostEntry;
 extern __errno_location() ret *int;
 extern time(ptr: *long) ret long;
 extern strncasecmp(left: string, right: string, length: ulong) ret int;
@@ -25,21 +26,6 @@ extern strncasecmp(left: string, right: string, length: ulong) ret int;
 export [MailAddress];
 export [MailMessage];
 export [Mailer];
-
-struct MailSocketAddress {
-    family: short,
-    port: ushort,
-    address: uint,
-    zero: ulong,
-}
-
-struct MailHostEntry {
-    name: string,
-    aliases: **char,
-    addressType: int,
-    length: int,
-    addresses: **char,
-}
 
 frame mailPort(value: int) ret ushort {
     local port: ushort = cast<ushort>(value);
@@ -849,19 +835,19 @@ struct SmtpConnection {
     failure: *String,
 
     frame open(host: string, port: int, timeout: int) ret SmtpConnection {
-        local server: *MailHostEntry = gethostbyname(host);
-        if ((server == nullptr) || (server.addressType != 2) || (server.length != 4)) {
+        local server: *hostent = gethostbyname(host);
+        if ((server == nullptr) || (server.h_addrtype != 2) || (server.h_length != 4)) {
             throw "Connection could not be established with host: DNS resolution failed";
         }
         local fd: int = socket(2, 1, 0);
         if (fd < 0) {
             throw "Connection could not be established with host: socket creation failed";
         }
-        local address: MailSocketAddress;
-        memset(cast<*void>(&address), 0, sizeof<MailSocketAddress>());
-        address.family = 2;
-        address.port = mailPort(port);
-        memcpy(cast<*void>(&address.address), cast<*void>(server.addresses[0]), 4);
+        local address: sockaddr_in;
+        memset(cast<*void>(&address), 0, sizeof<sockaddr_in>());
+        address.sin_family = 2;
+        address.sin_port = mailPort(port);
+        memcpy(cast<*void>(&address.sin_addr), cast<*void>(server.h_addr_list[0]), 4);
         if (connect(fd, &address, 16) < 0) {
             close(fd);
             throw "Connection could not be established with host";
