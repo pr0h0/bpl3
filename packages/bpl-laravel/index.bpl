@@ -1,6 +1,6 @@
 import [Application], [Provider], boot from "./src/application.bpl";
 import [RouteGroup], [RouteInfo], [Routes], [Middleware], [MiddlewareNext], [RouteMethods], [ApiResourceActions], [ResourceForms], [PendingResource] from "./src/routes.bpl";
-import [ParameterizedMiddleware], [MiddlewareArguments], [RouteDefinition] from "./src/routes.bpl";
+import [ParameterizedMiddleware], [MiddlewareArguments], [RouteDefinition], currentRouteName, routeIs from "./src/routes.bpl";
 import [Request], [Response], [HttpMethod], [RouteHandler], httpMethodName from "bpl-express";
 
 export [Application];
@@ -17,6 +17,8 @@ export [ApiResourceActions];
 export [ResourceForms];
 export [PendingResource];
 export [RouteDefinition];
+export currentRouteName;
+export routeIs;
 export [Routes];
 export [Request];
 export [Response];

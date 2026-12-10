@@ -417,6 +417,13 @@ matching uses registration order, with explicit HEAD routes taking priority
 over the GET fallback. Register specific paths before overlapping
 parameterized paths.
 
+### The current route
+
+`currentRouteName(req)` is `Route::currentRouteName()`. It returns null
+outside a route. `routeIs(req, "admin.*, profile")` is
+`$request->routeIs(...)`: it takes comma-separated patterns where `*`
+matches any characters, as `Str::is` does.
+
 ### Route name prefixes
 
 `group.name("admin.")` is `Route::name('admin.')`. Later routes in the
@@ -649,9 +656,16 @@ comments.actions(actions).forms(forms).except("create,edit").shallow().middlewar
 `Route::resourceVerbs`: resources registered afterwards use those create
 and edit URI segments.
 
-**Open.** `missing()`, `scoped()`, `withTrashed()`, `parameters()` and
-`Route::resources([...])` are not implemented. Paths and parameters are
-explicit, so dotted resource names do not generate nested paths.
+**Model binding.** `missing(handler)` is `->missing($callback)`: every
+route of the resource answers with `handler` when a `ModelBinding`
+finds no model. `withTrashed("show,edit")` lets the listed actions resolve
+soft-deleted models. With an empty list it applies to show, edit and
+update, as in Laravel. See
+[Route model binding](#route-model-binding-and-form-requests).
+
+**Open.** `scoped()`, `parameters()` and `Route::resources([...])` are not
+implemented. Paths and parameters are explicit, so dotted resource names
+do not generate nested paths.
 
 Use `RouteMethods.one(method).with(other)` and `group.matchMethods(...)`
 to register an individual route under several verbs. `RouteInfo.method`
@@ -664,7 +678,12 @@ Use `ModelBinding<Model>.new("model", resolve, show, release)` to adapt a
 controller that takes `*Model`, `*Request`, and `*Response` to a route
 handler. The resolver receives the decoded `{model}` segment and returns
 `Option<Model>`. A missing parameter or empty result returns 404 by default.
-Set `binding.missing` to customize that response. A successful resolution
+Set `binding.missing` to customize that response for every route using the
+binding. A route's own `missing(handler)` (`Route::get(...)->missing(...)`,
+also on resources) takes precedence. `binding.withTrashed(resolve)` adds the
+resolver that includes soft-deleted models (`resolveSoftDeletableRouteBinding`).
+Routes marked `withTrashed()` use it; other routes use the normal resolver.
+A successful resolution
 transfers ownership to the binding. The controller borrows the model, and
 the release callback runs when the controller returns or throws.
 

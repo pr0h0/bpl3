@@ -214,8 +214,10 @@ describes shipped APIs.
       `PendingResource` registrations support only/except, names/name,
       shallow nesting, resource and per-action middleware, where,
       `Route::resourceVerbs`, and singleton and API singleton resources
-      with creatable/destroyable. Resource `missing()`, `scoped()`,
-      `withTrashed()`, `parameters()`, `Route::resources([...])`,
+      with creatable/destroyable. Route and resource `missing()` and
+      `withTrashed()` drive ModelBinding, and `currentRouteName`/`routeIs`
+      report the matched route. Resource `scoped()`, `parameters()`,
+      `Route::resources([...])`, unnamed routes,
       multi-segment parameters elsewhere in a route, and optional
       parameters before other segments remain open.
       `bpl-laravel/validation` provides Laravel's `Validator`. It handles

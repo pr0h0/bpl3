@@ -20,6 +20,10 @@ export [Middleware];
 export [MiddlewareNext];
 export [ParameterizedMiddleware];
 export [MiddlewareArguments];
+export currentRouteName;
+export routeIs;
+export routeMissing;
+export routeAllowsTrashed;
 
 frame methodFlag(method: HttpMethod) ret uint {
     return match (method) {
@@ -276,6 +280,8 @@ global RESOURCE_KIND_SINGLETON: int = 2;
 global RESOURCE_KIND_API_SINGLETON: int = 3;
 global RESOURCE_ACTION_NAMES: string[7] = ["index", "create", "store", "show", "edit", "update", "destroy"];
 global RESOURCE_OPTION_LIMIT: int = 8;
+# Router::current(): the RouteEntry whose handler is running (a *RouteEntry).
+global CURRENT_ROUTE: *void = nullptr;
 
 struct ApiResourceActions {
     index: RouteHandler,
@@ -583,6 +589,11 @@ struct RouteEntry {
     steps: Array<*MiddlewareLayer>,
     constraints: Array<RouteConstraint>,
     router: *Router,
+    # Route::missing(): the response when implicit model binding fails.
+    missingHandler: RouteHandler,
+    hasMissing: bool,
+    # Route::withTrashed(): model bindings may resolve soft-deleted models.
+    trashed: bool,
 
     # The route guard: every constrained parameter has to match. A catch-all
     # parameter arrives as the router's "*" capture and must be nonempty.
@@ -742,6 +753,11 @@ struct RouteEntry {
         this.nameCatchAll(req);
         this.applyDefaults(req);
         req.setState("route.name", this.info.name);
+        local previous: *void = CURRENT_ROUTE;
+        CURRENT_ROUTE = cast<*void>(this);
+        defer {
+            CURRENT_ROUTE = previous;
+        }
         # Register the matched route's entire completion stack, even when a
         # handler short-circuits the incoming middleware pipeline.
         loop (local i: int = this.steps.len() - 1; i >= 0; i = i - 1) {
@@ -1253,7 +1269,7 @@ struct Routes {
             throw "Route allocation failed";
         }
         local info: RouteInfo = RouteInfo { method: methods.primary, pattern: nullptr, name: nullptr, methods: methods, catchAll: nullptr };
-        entry[0] = RouteEntry { info: info, compiled: Array<String> { data: nullptr, capacity: 0, length: 0 }, defaults: Array<RouteDefault> { data: nullptr, capacity: 0, length: 0 }, shape: String.new(nullptr), steps: Array<*MiddlewareLayer>.new(0), handler: handler, before: middleware, constraints: Array<RouteConstraint>.new(0), router: router };
+        entry[0] = RouteEntry { info: info, compiled: Array<String> { data: nullptr, capacity: 0, length: 0 }, defaults: Array<RouteDefault> { data: nullptr, capacity: 0, length: 0 }, shape: String.new(nullptr), steps: Array<*MiddlewareLayer>.new(0), handler: handler, before: middleware, constraints: Array<RouteConstraint>.new(0), router: router, missingHandler: handler, hasMissing: false, trashed: false };
         local registered: bool = false;
         local completed: *bool = &registered;
         defer {
@@ -1659,6 +1675,9 @@ struct PendingResource {
     whereNames: string[8],
     wherePatterns: string[8],
     whereCount: int,
+    missingHandler: RouteHandler,
+    hasMissing: bool,
+    trashedMask: int,
     registered: bool,
 
     frame create(group: *RouteGroup, kind: int, path: string, name: string, parameter: string) ret PendingResource {
@@ -1699,6 +1718,9 @@ struct PendingResource {
         pending.baseName = nullptr;
         pending.middlewareCount = 0;
         pending.whereCount = 0;
+        pending.missingHandler = noMiddleware;
+        pending.hasMissing = false;
+        pending.trashedMask = 0;
         pending.registered = false;
         return pending;
     }
@@ -1739,6 +1761,25 @@ struct PendingResource {
     # ->only(['index', 'show']) as "index,show": register only these.
     frame only(this: *PendingResource, list: string) ret *PendingResource {
         this.onlyMask = resourceActionMask(list);
+        return this;
+    }
+
+    # ->missing($callback): every route of the resource answers with
+    # `handler` when its implicit model binding finds no model.
+    frame missing(this: *PendingResource, handler: RouteHandler) ret *PendingResource {
+        this.missingHandler = handler;
+        this.hasMissing = true;
+        return this;
+    }
+
+    # ->withTrashed($methods): the listed actions (show, edit and update
+    # when `list` is empty or null) resolve soft-deleted models.
+    frame withTrashed(this: *PendingResource, list: string) ret *PendingResource {
+        if ((list == nullptr) || (list[0] == 0)) {
+            this.trashedMask = 8 | 16 | 32;
+        } else {
+            this.trashedMask = resourceActionMask(list);
+        }
         return this;
     }
 
@@ -1991,7 +2032,13 @@ struct PendingResource {
             } else if (i == 6) {
                 methods = RouteMethods.one(HttpMethod.DELETE);
             }
-            child.matchMethods(methods, uri.toString(), routeName.toString(), this.handlers[i]);
+            local definition: RouteDefinition = child.matchMethods(methods, uri.toString(), routeName.toString(), this.handlers[i]);
+            if (this.hasMissing) {
+                definition.missing(this.missingHandler);
+            }
+            if ((this.trashedMask & (1 << i)) != 0) {
+                definition.withTrashed();
+            }
         }
         complete = true;
     }
@@ -1999,6 +2046,21 @@ struct PendingResource {
 
 struct RouteDefinition {
     entry: *RouteEntry,
+
+    # ->missing($callback): the response when the route's implicit model
+    # binding finds no model, instead of the 404.
+    frame missing(this: RouteDefinition, handler: RouteHandler) ret RouteDefinition {
+        this.entry.missingHandler = handler;
+        this.entry.hasMissing = true;
+        return this;
+    }
+
+    # ->withTrashed(): the route's model bindings may resolve soft-deleted
+    # models.
+    frame withTrashed(this: RouteDefinition) ret RouteDefinition {
+        this.entry.trashed = true;
+        return this;
+    }
 
     frame where(this: RouteDefinition, name: string, source: string) ret RouteDefinition {
         if ((name == nullptr) || !patternHasParameter(this.entry.info.pattern, name)) {
@@ -2047,4 +2109,85 @@ struct RouteDefinition {
         defer owner.destroy();
         return this.where(name, source.data);
     }
+}
+
+# Str::is($pattern, $value): `*` matches any run of characters.
+frame routeNameMatches(pattern: string, value: string) ret bool {
+    if (pattern[0] == 0) {
+        return value[0] == 0;
+    }
+    if (pattern[0] == '*') {
+        loop (local i: int = 0; ; i = i + 1) {
+            if (routeNameMatches(&pattern[1], &value[i])) {
+                return true;
+            }
+            if (value[i] == 0) {
+                return false;
+            }
+        }
+    }
+    if ((value[0] == 0) || (pattern[0] != value[0])) {
+        return false;
+    }
+    return routeNameMatches(&pattern[1], &value[1]);
+}
+
+# Route::currentRouteName(): the matched route's name, or null outside a
+# named route.
+frame currentRouteName(req: *Request) ret string {
+    local name: string = req.state.get("route.name").unwrapOr(nullptr);
+    if ((name == nullptr) || (name[0] == 0)) {
+        return nullptr;
+    }
+    return name;
+}
+
+# $request->routeIs(...$patterns): whether the matched route's name
+# matches one of the comma-separated patterns, where `*` is a wildcard.
+frame routeIs(req: *Request, patterns: string) ret bool {
+    local name: string = currentRouteName(req);
+    if ((name == nullptr) || (patterns == nullptr)) {
+        return false;
+    }
+    local one: StringBuilder = StringBuilder.new(32);
+    local owner: *StringBuilder = &one;
+    defer owner.destroy();
+    local i: int = 0;
+    loop {
+        if ((patterns[i] == ',') || (patterns[i] == 0)) {
+            if ((one.len() > 0) && routeNameMatches(one.toString(), name)) {
+                return true;
+            }
+            one.clear();
+            if (patterns[i] == 0) {
+                return false;
+            }
+        } else if (patterns[i] != ' ') {
+            one.appendChar(patterns[i]);
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+# Runs the current route's missing() handler, if it has one.
+frame routeMissing(req: *Request, res: *Response) ret bool {
+    if (CURRENT_ROUTE == nullptr) {
+        return false;
+    }
+    local entry: *RouteEntry = cast<*RouteEntry>(CURRENT_ROUTE);
+    if (!entry.hasMissing) {
+        return false;
+    }
+    entry.missingHandler(req, res);
+    return true;
+}
+
+# Route::allowsTrashedBindings() for the current route.
+frame routeAllowsTrashed() ret bool {
+    if (CURRENT_ROUTE == nullptr) {
+        return false;
+    }
+    local entry: *RouteEntry = cast<*RouteEntry>(CURRENT_ROUTE);
+    return entry.trashed;
 }
