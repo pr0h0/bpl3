@@ -1341,7 +1341,12 @@ before returning a redirect to carry status messages to the destination.
 
 Call `session(req).regenerate()` after verifying credentials and before
 sending the response. It keeps session values and pending flash data,
-replaces the cookie and CSRF token, and deletes the previous session ID.
+replaces the cookie and CSRF token, and deletes the previous session ID,
+as Laravel's `regenerate(true)` does. `migrate(destroy)` is
+`Store::migrate`: it moves the data and CSRF token to a new ID and
+deletes the old session only when `destroy` is true. Otherwise the old
+cookie stays valid, as after Laravel's `regenerate()` without arguments,
+which is `migrate(false)` followed by `regenerateToken()`.
 Call `session(req).invalidate()` to replace the cookie and clear all data
 from the session, including the CSRF token. Use `regenerateToken()` to
 issue a fresh form token after invalidating a session or to refresh the

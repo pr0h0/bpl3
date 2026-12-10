@@ -190,6 +190,16 @@ frame invalidateSession(req: *Request, res: *Response) {
     res.status(204).end();
 }
 
+frame migrateKeeping(req: *Request, res: *Response) {
+    session(req).migrate(false);
+    res.status(204).end();
+}
+
+frame migrateDestroying(req: *Request, res: *Response) {
+    session(req).migrate(true);
+    res.status(204).end();
+}
+
 frame rejectedRotation(req: *Request, res: *Response) {
     local data: *Session = session(req);
     data.put("keep_original", "yes");
@@ -257,6 +267,8 @@ frame main(argc: int, argv: *string) ret int {
     routes.post("/login", "login", regenerateSession);
     routes.post("/refresh-token", "token", refreshToken);
     routes.post("/reject-rotation", "rotate.rejected", rejectedRotation);
+    routes.post("/migrate", "migrate", migrateKeeping);
+    routes.post("/migrate-destroy", "migrate.destroy", migrateDestroying);
     routes.post("/logout", "logout", invalidateSession);
     app.listen("127.0.0.1", atoi(argv[2]));
     return 0;
@@ -494,6 +506,41 @@ frame main(argc: int, argv: *string) ret int {
       const refreshedToken = afterRefresh.headers.get("x-test-csrf") ?? "";
       expect(refreshedToken).toMatch(/^[a-f0-9]{64}$/);
       expect(refreshedToken).not.toBe(memberToken);
+      // migrate(false) moves the data and CSRF token to a new ID and keeps
+      // the old session; migrate(true) deletes the old one.
+      const migrated = await request(
+        "/migrate",
+        memberCookie,
+        "POST",
+        refreshedToken,
+      );
+      expect(migrated.status).toBe(204);
+      const movedCookie = migrated.headers.getSetCookie()[0]?.split(";")[0];
+      expect(movedCookie).toMatch(/^laravel_session=[0-9a-f]{64}$/);
+      expect(movedCookie).not.toBe(memberCookie);
+      expect(await (await request("/identity", movedCookie)).text()).toBe(
+        "member",
+      );
+      expect(await (await request("/identity", memberCookie)).text()).toBe(
+        "member",
+      );
+      const movedForm = await request("/form", movedCookie);
+      expect(movedForm.headers.get("x-test-csrf")).toBe(refreshedToken);
+      const destroyed = await request(
+        "/migrate-destroy",
+        movedCookie,
+        "POST",
+        refreshedToken,
+      );
+      expect(destroyed.status).toBe(204);
+      const finalCookie = destroyed.headers.getSetCookie()[0]?.split(";")[0];
+      expect(finalCookie).not.toBe(movedCookie);
+      expect(await (await request("/identity", movedCookie)).text()).toBe(
+        "guest",
+      );
+      expect(await (await request("/identity", finalCookie)).text()).toBe(
+        "member",
+      );
       const rejected = await request(
         "/reject-rotation",
         memberCookie,

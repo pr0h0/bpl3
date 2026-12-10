@@ -202,9 +202,18 @@ struct Session {
         this.clearCurrent();
     }
 
-    # Preserve values while replacing the browser identity and form token.
+    # Laravel's regenerate(true): the values move to a new session ID with a
+    # new CSRF token, and the old session is deleted.
     frame regenerate(this: *Session) {
         this.store.rotate(this, true);
+    }
+
+    # Store::migrate($destroy): a new session ID with the same data and
+    # CSRF token. The old session is deleted when `destroy` is true and
+    # otherwise stays valid, as in Laravel. Laravel's regenerate() without
+    # arguments is migrate(false) followed by regenerateToken().
+    frame migrate(this: *Session, destroy: bool) {
+        this.store.rotateWith(this, true, false, destroy);
     }
 
     # Retire the identity and clear persistent and current-request values.
@@ -674,6 +683,13 @@ struct SessionStore {
     }
 
     frame rotate(this: *SessionStore, current: *Session, preserve: bool) {
+        this.rotateWith(current, preserve, true, true);
+    }
+
+    # Moves `current` to a new identity. `preserve` copies its values
+    # (with a new CSRF token when `newToken`); `destroy` deletes the old
+    # session, which otherwise stays valid under its old cookie.
+    frame rotateWith(this: *SessionStore, current: *Session, preserve: bool, newToken: bool, destroy: bool) {
         if (current.response.headers_sent) {
             throw "Session rotation requires unsent response headers";
         }
@@ -699,19 +715,29 @@ struct SessionStore {
             }
         }
         this.createReplacement(current.token_hash, hash, now);
-        if (preserve) {
+        if (preserve && newToken) {
             local csrf: string = Entropy.hexToken(32);
             defer free(csrf);
             this.copyValues(current.token_hash, hash, csrf);
+        } else if (preserve) {
+            local copied: Statement = this.db.prepare("INSERT INTO laravel_session_values(session_id,key,value,flashed) SELECT ?,key,value,flashed FROM laravel_session_values WHERE session_id=?");
+            local copiedOwner: *Statement = &copied;
+            defer copiedOwner.close();
+            copied.bindText(1, hash).bindText(2, current.token_hash);
+            copied.step();
         }
-        this.retire(current.token_hash);
+        if (destroy) {
+            this.retire(current.token_hash);
+        }
         db.commit();
         committed = true;
         free(current.token_hash);
         current.token_hash = hash;
         hash = nullptr;
         if (preserve) {
-            current.dropCurrent("_token");
+            if (newToken) {
+                current.dropCurrent("_token");
+            }
         } else {
             current.clearCurrent();
         }

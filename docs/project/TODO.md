@@ -277,8 +277,9 @@ describes shipped APIs.
       are implemented. Sessions can regenerate their ID and CSRF token while
       preserving data, invalidate their ID and clear data, or refresh their
       CSRF token alone. Previous-page redirects use a local Referer, the
-      last session page, or a configured fallback. Optional retention of the
-      previous ID during regeneration and origin verification remain open.
+      last session page, or a configured fallback. `migrate(destroy)`
+      keeps or deletes the previous session ID; origin verification
+      remains open.
       `bpl-laravel/request` has Laravel's request helpers (ip/ips,
       isSecure, host/port, root/url/fullUrl, path/segments/is, ajax/pjax/
       wantsJson/expectsJson, bearerToken) and TrustProxies (CIDR ranges,
