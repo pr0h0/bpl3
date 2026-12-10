@@ -290,6 +290,8 @@ describe("BPL Playground Examples", () => {
         results.set(testName, { passed: false, error: errorMsg });
         throw error;
       }
-    });
+      // Each example compiles through clang; the larger ones take seconds
+      // alone and longer when the machine is busy.
+    }, 30_000);
   });
 });
