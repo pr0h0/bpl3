@@ -202,6 +202,56 @@ not be opened in append mode`.
 
 `logs.clock` sets the time source for tests.
 
+## Error handling
+
+`bpl-laravel/exceptions` is Laravel's exception handler (`withExceptions`
+in bootstrap/app.php). `register` installs it on the application, and it
+handles everything a route throws:
+
+```bpl
+import [Exceptions], abort, abortIf, abortUnless from "bpl-laravel/exceptions";
+
+frame show(req: *Request, res: *Response) {
+    abortUnless(req.header("X-Team").isSome(), 403, "Members only");
+    abort(404, "");
+}
+
+frame quiet(message: string) ret bool {
+    return message[0] != 'Q'; # false skips the default logging
+}
+
+local exceptions: Exceptions = Exceptions.new();
+exceptions.useViews(&views).reportable(quiet);
+exceptions.register(&app);
+```
+
+- `abort(status, message)` throws an `HttpException`; `abortIf` and
+  `abortUnless` throw when the condition is true or false. Like
+  Symfony's exceptions, it is not caught by `catch (message: string)`.
+- Unmatched routes become 404 exceptions with "The route <path> could not
+  be found.", unless the application set a fallback with
+  `app.http.router.useNotFound`.
+- **Reporting:** a thrown string, or "A value other than a string was
+  thrown", is logged at error level with Laravel's `exception` context.
+  The log goes to the Log facade or, with `useLogger(&logs)`, to that
+  manager. HTTP exceptions are not reported. `reportable(callback)` runs
+  first, and a callback returning false stops the default logging.
+- **Rendering:** `renderable(callback)` callbacks run first, and the first
+  that returns true has sent the response. Otherwise:
+  - Requests that expect JSON (an `Accept` of `*/json` or `*+json`, or AJAX
+    accepting anything) get `{"message": ...}`. That is the HTTP exception's
+    message, or "Server Error" for other failures.
+  - With `useViews`, `errors.<status>` renders, then `errors.4xx` or
+    `errors.5xx`, with `$status` and `$message`.
+  - Otherwise Laravel's minimal page renders: "404 | Not Found", the 403
+    message or "Forbidden", "419 | Page Expired", "500 | Server Error", and
+    the status text for other codes.
+- With APP_DEBUG, JSON adds `"exception"` with the exception's class name,
+  such as `Symfony\Component\HttpKernel\Exception\NotFoundHttpException`.
+  Other failures show their message instead of "Server Error". There is no
+  stack trace or debug page.
+- A response that already sent its headers is ended as it is.
+
 ## Encryption
 
 `bpl-laravel/encryption` provides Laravel's encrypter. Its payloads use

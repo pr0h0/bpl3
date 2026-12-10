@@ -103,6 +103,11 @@ struct Router {
         this.notFoundHandler = handler;
     }
 
+    # Whether useNotFound replaced the default 404 handler.
+    frame hasNotFoundHandler(this: *Router) ret bool {
+        return this.notFoundHandler != defaultNotFoundHandler;
+    }
+
     frame get(this: *Router, path: string, handler: RouteHandler) {
         this.on(HttpMethod.GET, path, handler);
     }

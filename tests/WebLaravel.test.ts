@@ -897,6 +897,29 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       };
       await start();
 
+      // Unmatched routes go through Laravel's exception handler: JSON for
+      // requests that expect it, otherwise resources/views/errors/404.
+      const unknownJson = await request(`${origin}/no/such/page`, {
+        headers: { Accept: "application/json" },
+      });
+      expect(unknownJson.status).toBe(404);
+      // The starter's .env sets APP_DEBUG, which adds the exception class.
+      expect(await unknownJson.json()).toEqual({
+        message: "The route no/such/page could not be found.",
+        exception:
+          "Symfony\\Component\\HttpKernel\\Exception\\NotFoundHttpException",
+      });
+      const unknownPage = await request(`${origin}/no/such/page`);
+      expect(unknownPage.status).toBe(404);
+      expect(unknownPage.headers.get("Content-Type")).toBe(
+        "text/html; charset=utf-8",
+      );
+      const unknownHtml = await unknownPage.text();
+      expect(unknownHtml).toContain("<title>Not Found · BPL Notes</title>");
+      expect(unknownHtml).toContain(
+        "<p>The route no/such/page could not be found.</p>",
+      );
+
       const post = (body: string, contentType = "application/json") =>
         request(`${origin}/api/notes`, {
           method: "POST",

@@ -186,6 +186,15 @@ describes shipped APIs.
       emergency logger. Still open: syslog, Slack/Papertrail handlers,
       custom drivers and `tap`, non-UTC timezones, and exception stack
       traces in context.
+      `bpl-laravel/exceptions` has Laravel's exception handler: `abort`,
+      `abortIf`, `abortUnless`, unmatched-route 404s, reporting to the log
+      (HTTP exceptions are not reported), `report`/`render` callbacks, JSON
+      for requests that expect it, `errors.<status>` and `errors.4xx`/`5xx`
+      views, Laravel's default error pages and the APP_DEBUG message and
+      class. Still open: exception classes beyond HTTP status (BPL throws
+      values, not class hierarchies), `dontReport`/`throttle`/`level`
+      maps, `stopIgnoring`, report deduplication, context() on
+      exceptions, and the debug page with a stack trace.
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,

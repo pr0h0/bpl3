@@ -5,7 +5,7 @@
 # next failure or destroy(), so callers never free it.
 
 import [Application] from "./src/application.bpl";
-import [Request], [Response], [HttpMethod], [RouteHandler] from "bpl-express";
+import [Request], [Response], [HttpMethod], [RouteHandler], [HttpException] from "bpl-express";
 import [HttpResponse] from "bpl-http-client";
 import [Json], [JsonValue] from "bpl-json";
 import [ClientResponse], [HttpData] from "./http.bpl";
@@ -462,14 +462,14 @@ struct TestClient {
                 }
             }
             res.end();
+        } catch (failure: HttpException) {
+            # As the server does: the application's exception handler (or
+            # the default response) renders the failure.
+            this.app.http.fail(&req, &res, failure.status, failure.message);
+        } catch (message: string) {
+            this.app.http.fail(&req, &res, 0, message);
         } catch {
-            # As the server does: an exception becomes a 500 response.
-            res.handler_failed = true;
-            if (!res.headers_sent) {
-                res.status(500).text("Internal server error");
-            } else {
-                res.end();
-            }
+            this.app.http.fail(&req, &res, 0, nullptr);
         }
         this.app.http.complete(&req, &res);
         local parsed: *HttpResponse = HttpResponse.parseBytes(captured.toString(), cast<long>(captured.length), res.head_only);

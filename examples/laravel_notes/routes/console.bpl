@@ -4,6 +4,7 @@ import configure from "../bootstrap/app.bpl";
 import [Settings] from "../config/app.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Views] from "bpl-laravel/view";
+import [Exceptions] from "bpl-laravel/exceptions";
 import [Schedule] from "bpl-laravel/schedule";
 import printf from "std/c.bpl";
 
@@ -25,6 +26,12 @@ frame runHttp(config: *Settings, database: *SQLite) {
     local owner: *Application = &app;
     defer owner.destroy();
     configure(&app, &services);
+    # Laravel's exception handler: reports failures to the log and renders
+    # resources/views/errors/<status> or the default error pages.
+    local exceptions: Exceptions = Exceptions.new();
+    local exceptionsOwner: *Exceptions = &exceptions;
+    defer exceptionsOwner.destroy();
+    exceptions.useViews(&views).register(&app);
     app.listen(config.host, config.port);
 }
 

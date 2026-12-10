@@ -88,7 +88,9 @@ from the `notes.show` route. A title is required and must fit in 120 bytes.
 - `resources/views/` holds the Blade templates. The home page lists the ten
   newest notes through the `<x-note-link>` component in
   `resources/views/components/`. Set `VIEW_PATH` to load them from
-  another directory.
+  another directory. `resources/views/errors/404.blade.html` renders
+  missing pages through the exception handler `serve` registers, and
+  requests that expect JSON get `{"message": ...}`.
 - `routes/console.bpl` declares the commands shown by `./notes --help`.
 - `app/http/controllers/notes.bpl` receives a loaded note or validated JSON and writes the response.
 - `app/http/requests/store_note.bpl` defines the typed input and validation rules for note creation.

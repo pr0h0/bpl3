@@ -116,8 +116,16 @@ Plain HTTP response writes retry EINTR and continue from the correct offset afte
 partial writes. Closed sockets and zero-byte writes stop output.
 
 Custom headers are emitted. Invalid names, control characters in values, and
-manual framing headers are rejected. Header strings are copied and owned by the response. A handler exception before headers produces a generic 500; after
-headers it ends the existing response. Requests own parsed allocations and are
+manual framing headers are rejected. Header strings are copied and owned by the response. A handler exception before headers produces a generic 500, or the
+`HttpException` status with its reason phrase; after headers it ends the
+existing response. `HttpException.raise(status, message)` throws an
+exception that carries an HTTP status; `catch (failure: HttpException)`
+catches it, and `catch (message: string)` does not. `app.onException(handler)`
+replaces the default response: the
+`ExceptionHandler` receives the request, the response, the status (0 for
+anything but an `HttpException`) and the message (the thrown string, or
+null). `router.hasNotFoundHandler()` reports whether `useNotFound` replaced
+the default 404. Requests own parsed allocations and are
 cleaned up after handling; do not retain their pointers in application state.
 
 `res.beforeHeaders(req, hook)` registers a `Lambda<void>(*Request, *Response)`

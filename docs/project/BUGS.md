@@ -4,6 +4,23 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-855: Comparing a `Lambda` with a function produced invalid LLVM IR
+
+**Status**: Fixed
+
+`lambda == fn` or `lambda != fn`, where `fn` is a function name or a
+`Func` value, type-checked but generated `extractvalue` on the raw function
+pointer as if it were a fat pointer, and clang rejected the IR ("global
+variable reference must have pointer type"). bpl-express hit it in
+`Router.hasNotFoundHandler`, which compares the `RouteHandler` lambda with
+`defaultNotFoundHandler`.
+
+The comparison now wraps the `Func` side as a `Lambda` exactly as assigning
+it does (the signature thunk with the raw pointer as context), so a lambda
+holding a function compares equal to that function and unequal to other
+functions and closures. Only the `Lambda == Func` order type-checks.
+`examples/lambda_function_equality` covers it.
+
 ### BUG-854: Containers of callable types pass `check` but fail to build
 
 **Status**: Open

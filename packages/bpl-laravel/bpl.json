@@ -38,6 +38,7 @@
     "validation.bpl",
     "presence.bpl",
     "config.bpl",
-    "log.bpl"
+    "log.bpl",
+    "exceptions.bpl"
   ]
 }

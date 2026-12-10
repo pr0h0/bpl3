@@ -101,6 +101,44 @@ export abstract class BinaryExpressionGenerator extends AddressExpressionGenerat
       expr.operator.type === TokenType.BangEqual;
 
     if (isEqOp) {
+      // Comparing a Lambda with a Func compares against the Func wrapped as
+      // a Lambda, exactly as assigning it would wrap it (BUG-855).
+      const leftKind = expr.left.resolvedType?.kind;
+      const rightKind = expr.right.resolvedType?.kind;
+      if (
+        (leftKind === "LambdaType" && rightKind === "FunctionType") ||
+        (leftKind === "FunctionType" && rightKind === "LambdaType")
+      ) {
+        const lambdaOnLeft = leftKind === "LambdaType";
+        const lambdaNode = lambdaOnLeft
+          ? expr.left.resolvedType!
+          : expr.right.resolvedType!;
+        const lambdaType = lambdaOnLeft ? leftType : rightType;
+        const left = lambdaOnLeft
+          ? leftRaw
+          : this.emitCast(
+              leftRaw,
+              leftType,
+              lambdaType,
+              expr.left.resolvedType!,
+              lambdaNode,
+            );
+        const right = lambdaOnLeft
+          ? this.emitCast(
+              rightRaw,
+              rightType,
+              lambdaType,
+              expr.right.resolvedType!,
+              lambdaNode,
+            )
+          : rightRaw;
+        return this.generateLambdaEquality(
+          left,
+          right,
+          lambdaType,
+          expr.operator.type === TokenType.EqualEqual,
+        );
+      }
       const result = this.handleEqualityComparison(
         expr,
         leftRaw,
