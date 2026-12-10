@@ -68,21 +68,21 @@ const cases: {
     args: ["route:list"],
     columns: "72",
     stdout:
-      "\n  GET|HEAD        / ............................................. home\n  GET|HEAD        admin/reports .................. admin.reports.index\n  GET|HEAD        admin/users/{user} ................ admin.users.show\n  ANY             hook .......................................... hook\n  POST            login ........................................ login\n  ANY             old .................................. redirect:/old\n  GET|HEAD        photos ................................ photos.index\n  POST            photos ................................ photos.store\n  GET|HEAD        photos/{photo} ......................... photos.show\n  PUT|PATCH       photos/{photo} ....................... photos.update\n  DELETE          photos/{photo} ...................... photos.destroy\n\n                                                   Showing [11] routes\n\n",
+      "\n  GET|HEAD        / ............................................. home\n  GET|HEAD        admin/reports .................. admin.reports.index\n  GET|HEAD        admin/users/{user} ................ admin.users.show\n  ANY             hook .......................................... hook\n  POST            login ........................................ login\n  ANY             old ................................................ \n  GET|HEAD        photos ................................ photos.index\n  POST            photos ................................ photos.store\n  GET|HEAD        photos/{photo} ......................... photos.show\n  PUT|PATCH       photos/{photo} ....................... photos.update\n  DELETE          photos/{photo} ...................... photos.destroy\n\n                                                   Showing [11] routes\n\n",
     status: 0,
   },
   {
     args: ["route:list", "--json"],
     columns: "72",
     stdout:
-      '[{"domain":null,"method":"GET|HEAD","uri":"\\/","name":"home","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD","uri":"admin\\/reports","name":"admin.reports.index","action":"Closure","middleware":["auth"]},{"domain":null,"method":"GET|HEAD","uri":"admin\\/users\\/{user}","name":"admin.users.show","action":"Closure","middleware":["auth"]},{"domain":null,"method":"GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|QUERY","uri":"hook","name":"hook","action":"Closure","middleware":[]},{"domain":null,"method":"POST","uri":"login","name":"login","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|QUERY","uri":"old","name":"redirect:\\/old","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD","uri":"photos","name":"photos.index","action":"Closure","middleware":[]},{"domain":null,"method":"POST","uri":"photos","name":"photos.store","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD","uri":"photos\\/{photo}","name":"photos.show","action":"Closure","middleware":[]},{"domain":null,"method":"PUT|PATCH","uri":"photos\\/{photo}","name":"photos.update","action":"Closure","middleware":[]},{"domain":null,"method":"DELETE","uri":"photos\\/{photo}","name":"photos.destroy","action":"Closure","middleware":[]}]\n',
+      '[{"domain":null,"method":"GET|HEAD","uri":"\\/","name":"home","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD","uri":"admin\\/reports","name":"admin.reports.index","action":"Closure","middleware":["auth"]},{"domain":null,"method":"GET|HEAD","uri":"admin\\/users\\/{user}","name":"admin.users.show","action":"Closure","middleware":["auth"]},{"domain":null,"method":"GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|QUERY","uri":"hook","name":"hook","action":"Closure","middleware":[]},{"domain":null,"method":"POST","uri":"login","name":"login","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|QUERY","uri":"old","name":null,"action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD","uri":"photos","name":"photos.index","action":"Closure","middleware":[]},{"domain":null,"method":"POST","uri":"photos","name":"photos.store","action":"Closure","middleware":[]},{"domain":null,"method":"GET|HEAD","uri":"photos\\/{photo}","name":"photos.show","action":"Closure","middleware":[]},{"domain":null,"method":"PUT|PATCH","uri":"photos\\/{photo}","name":"photos.update","action":"Closure","middleware":[]},{"domain":null,"method":"DELETE","uri":"photos\\/{photo}","name":"photos.destroy","action":"Closure","middleware":[]}]\n',
     status: 0,
   },
   {
     args: ["route:list", "--method=post", "--sort=name"],
     columns: "60",
     stdout:
-      "\n  ANY        hook ................................... hook\n  POST       login ................................. login\n  POST       photos ......................... photos.store\n  ANY        old ........................... redirect:/old\n\n                                        Showing [4] routes\n\n",
+      "\n  ANY        old ......................................... \n  ANY        hook ................................... hook\n  POST       login ................................. login\n  POST       photos ......................... photos.store\n\n                                        Showing [4] routes\n\n",
     status: 0,
   },
   {
@@ -96,7 +96,7 @@ const cases: {
     args: ["route:list", "--except-path=admin,photos"],
     columns: "80",
     stdout:
-      "\n  GET|HEAD       / ...................................................... home\n  ANY            hook ................................................... hook\n  POST           login ................................................. login\n  ANY            old ........................................... redirect:/old\n\n                                                            Showing [4] routes\n\n",
+      "\n  GET|HEAD       / ...................................................... home\n  ANY            hook ................................................... hook\n  POST           login ................................................. login\n  ANY            old ......................................................... \n\n                                                            Showing [4] routes\n\n",
     status: 0,
   },
   {

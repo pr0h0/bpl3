@@ -405,7 +405,9 @@ allowed verbs. An explicit OPTIONS handler takes precedence. GET also
 advertises HEAD. A path with no matching route keeps the application's
 configured not-found response.
 
-Routes have unique names and use whole-segment parameters such as
+Route names are optional, as in Laravel: pass `""` (or null) for an
+unnamed route. A nonempty name must be unique, and a group's name prefix
+applies only to named routes. Routes use whole-segment parameters such as
 `"/notes/{note}"`. Literal segments use URL-unreserved characters. As in
 Laravel's router, slashes around route URIs, group prefixes and resource
 paths are trimmed and the parts joined with one `/`: `"notes"`, `"/notes"`
@@ -445,8 +447,9 @@ dots to the terminal width (`COLUMNS`, else 80). A
 - `--sort=` with `precedence`, `method`, `uri` (the default), `name` or
   `action`;
 - `--reverse` (`-r`);
-- `--json`, Laravel's JSON shape, with `action` "Closure" and the route's
-  named middleware.
+- `--json`, Laravel's JSON shape, with `action` "Closure", the route's
+  named middleware, and a null `name` for unnamed routes (which print
+  without a name and sort first by name).
 
 An application without routes, or a filter that matches none, prints
 Laravel's error and exits with 1. The Notes starter's `route:list` uses
@@ -463,14 +466,14 @@ destination may use the route's parameters, such as `/old/{id}` to
 `/new/{id}`. Values are encoded as route URLs are, and an absent optional
 `{name?}` drops its segment. A required destination parameter that the
 route lacks throws at registration. Laravel would only fail when the route
-is requested. Redirect routes are named `redirect:<full path>`.
+is requested. Redirect routes are unnamed, as in Laravel.
 
 `web.fallback(handler)` is `Route::fallback`. It is a GET route on
 `/{fallbackPlaceholder?}` under the group's prefix, with a `.*`
 constraint, tried after every non-fallback route regardless of
 registration order. Among fallbacks, the first registered wins, as in
 Laravel, so register prefixed groups' fallbacks before the root one. The
-route is named `fallback`, or `fallback:<prefix>` in a prefixed group. As
+route is unnamed, as in Laravel. As
 in Laravel, a GET fallback makes other verbs on unknown paths answer 405.
 
 ### Optional parameters and defaults

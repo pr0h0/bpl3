@@ -1239,8 +1239,12 @@ struct Routes {
     }
 
     frame addMethods(this: *Routes, router: *Router, methods: RouteMethods, pattern: string, name: string, layers: *MiddlewareLayer, constraints: *ConstraintLayer, middleware: RouteHandler, handler: RouteHandler) ret *RouteEntry {
-        if ((name == nullptr) || (name[0] == 0) || !methods.includes(methods.primary) || (methods.mask > 255)) {
-            throw "A route requires a name and known HTTP methods";
+        if (!methods.includes(methods.primary) || (methods.mask > 255)) {
+            throw "A route requires known HTTP methods";
+        }
+        # Names are optional, as in Laravel; an unnamed route stores "".
+        if (name == nullptr) {
+            name = "";
         }
         local compiled: StringBuilder = StringBuilder.new(64);
         local compiledOwner: *StringBuilder = &compiled;
@@ -1254,7 +1258,7 @@ struct Routes {
         compilePattern(pattern, &compiled, &shape, &cuts);
         loop (local i: int = 0; i < this.entries.len(); i = i + 1) {
             local route: *RouteEntry = this.entries.get(i);
-            if (strcmp(name, route.info.name) == 0) {
+            if ((name[0] != 0) && (strcmp(name, route.info.name) == 0)) {
                 throw "Duplicate route name";
             }
             # An earlier route with the same shape shadows this one, unless
@@ -1462,7 +1466,7 @@ struct RouteGroup {
 
     # Route::redirect($uri, $destination): every verb on `path` redirects
     # with 302 to `destination`, where {parameters} of the route are
-    # substituted. The route is named "redirect:<full path>".
+    # substituted. Like Laravel's, the route is unnamed.
     frame redirect(this: *RouteGroup, path: string, destination: string) ret RouteDefinition {
         return this.redirectWithStatus(path, destination, 302);
     }
@@ -1499,33 +1503,15 @@ struct RouteGroup {
                 throw "A redirect destination parameter must be a parameter of the route";
             }
         }
-        local name: StringBuilder = StringBuilder.new(64);
-        local nameOwner: *StringBuilder = &name;
-        defer nameOwner.destroy();
-        name.append("redirect:");
-        name.append(full.toString());
         local target: *RedirectTarget = this.routes.addRedirect(destination, status);
-        return this.matchMethods(RouteMethods.all(), path, name.toString(), target.handle);
+        return this.matchMethods(RouteMethods.all(), path, "", target.handle);
     }
 
     # Route::fallback($action): a GET route on any path under the group,
     # tried after every other route. Its catch-all parameter is
-    # "fallbackPlaceholder". The route is named "fallback", or
-    # "fallback:<prefix>" in a prefixed group.
+    # "fallbackPlaceholder". Like Laravel's, the route is unnamed.
     frame fallback(this: *RouteGroup, handler: RouteHandler) ret RouteDefinition {
-        local name: StringBuilder = StringBuilder.new(32);
-        local nameOwner: *StringBuilder = &name;
-        defer nameOwner.destroy();
-        name.append("fallback");
-        local prefixed: StringBuilder = StringBuilder.new(32);
-        local prefixedOwner: *StringBuilder = &prefixed;
-        defer prefixedOwner.destroy();
-        appendRouteUri(&prefixed, this.prefix, nullptr);
-        if (prefixed.len() > 1) {
-            name.appendChar(':');
-            name.append(prefixed.toString());
-        }
-        local definition: RouteDefinition = this.matchMethods(RouteMethods.one(HttpMethod.GET), "/{fallbackPlaceholder?}", name.toString(), handler);
+        local definition: RouteDefinition = this.matchMethods(RouteMethods.one(HttpMethod.GET), "/{fallbackPlaceholder?}", "", handler);
         definition.where("fallbackPlaceholder", ".*");
         loop (local i: int = 0; i < definition.entry.compiled.len(); i = i + 1) {
             this.router.markFallback(definition.entry.compiled.getRef(i).data);

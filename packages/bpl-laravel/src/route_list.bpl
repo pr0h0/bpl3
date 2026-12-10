@@ -273,7 +273,12 @@ struct RouteCommands {
             out.append(",\"uri\":");
             appendJsonString(&out, row.uri.data);
             out.append(",\"name\":");
-            appendJsonString(&out, row.name.data);
+            # Route::getName() is null for an unnamed route.
+            if (row.name.length == 0) {
+                out.append("null");
+            } else {
+                appendJsonString(&out, row.name.data);
+            }
             out.append(",\"action\":\"Closure\",\"middleware\":[");
             loop (local m: int = 0; m < row.middleware.len(); m = m + 1) {
                 if (m > 0) {
