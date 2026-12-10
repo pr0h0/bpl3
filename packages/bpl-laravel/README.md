@@ -1303,7 +1303,8 @@ and `offset`/`skip` bound `get()`. Reads:
   `hasMore`. `paginate(page, perPage)` also counts the matching rows and
   sets `total` and `lastPage`. Both require an order key and use 1-based
   page numbers. Use a unique key such as the primary key for deterministic
-  pages.
+  pages. Send a page as Laravel's paginator JSON with `Paginator`
+  ([Pagination](#pagination)).
 
 Writes take an `SqlRow` built with `row.set(column, value)`. `insert(&row)`
 returns the new rowid; a row without columns inserts the table's default
@@ -1312,6 +1313,61 @@ rows and return the number changed; without filters they affect every row,
 as in Laravel. `increment(column, amount)` and `decrement` adjust a numeric
 column. Updates and deletes reject order, limit, and offset. Destroy
 every query, row, collection, and page you create.
+
+### Pagination
+
+`Paginator` from `bpl-laravel/pagination` turns a `ModelPage<T>` into
+Laravel's paginator JSON. Pages from `paginate()` get
+LengthAwarePaginator's keys (`current_page`, `data`, `first_page_url`,
+`from`, `last_page`, `last_page_url`, `links`, `next_page_url`, `path`,
+`per_page`, `prev_page_url`, `to`, `total`). Pages from `simplePaginate()`
+get Paginator's keys (`current_page`, `current_page_url`, `data`,
+`first_page_url`, `from`, `next_page_url`, `path`, `per_page`,
+`prev_page_url`, `to`). Each item is encoded with `JSON.stringify<T>`, and
+the output uses JsonResponse's escaping (`\/` and `\uXXXX`).
+
+```bpl
+frame index(req: *Request, res: *Response) {
+    local query: ModelQuery<Note> = notes.query();
+    query.latest("id");
+    local page: ModelPage<Note> = query.paginate(Paginator.resolveCurrentPage(req, "page"), 15);
+    query.destroy();
+    local paginator: Paginator = Paginator.fromRequest(req);
+    paginator.withQueryString(req).onEachSide(2);
+    local body: String = paginator.toJson<Note>(&page);
+    res.json(body.data);
+    body.destroy();
+    paginator.destroy();
+    page.destroy();
+}
+```
+
+These follow Laravel's resolvers and AbstractPaginator:
+
+- `Paginator.resolveCurrentPage(req, pageName)` returns the request's input
+  value when it passes FILTER_VALIDATE_INT and is at least 1. Otherwise it
+  returns 1.
+- `Paginator.fromRequest(req)` uses `$request->url()` as the path: `http://`,
+  the Host header and the path, with no query or trailing slash.
+  `Paginator.new(path)` takes any path and trims trailing slashes except
+  from `/`.
+- `withPath`, `setPageName`, `appends(key, value)`, `fragment` and
+  `onEachSide` (default 3) shape the URLs.
+- `url(page)` builds `Arr::query` URLs: appended parameters first, then the
+  page, RFC 3986 encoded. It adds `&` when the path already has a query.
+  Pages below 1 become 1.
+- `withQueryString(req)` keeps the request's query as `$request->query()`
+  gives it after TrimStrings and ConvertEmptyStringsToNull.
+- `links` holds Previous (`&laquo; Previous`), the UrlWindow pages and Next
+  (`Next &raquo;`). Each page entry has `url`, `label`, `page` and `active`.
+  `...` separators have only `url`, `label` and `active`. Fewer than
+  `onEachSide * 2 + 8` pages are listed in full. Otherwise the list is the
+  beginning or end window plus the last or first two pages, or the first two,
+  the pages around the current one and the last two.
+- `from` and `to` are null for a page without items.
+
+`toArray<T>(&page)` returns the same structure as a `JsonValue` for further
+changes.
 
 ### Timestamps and soft deletes
 

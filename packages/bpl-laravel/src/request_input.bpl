@@ -13,6 +13,7 @@ export requestInput;
 export registerValue;
 export mergeReplace;
 export isMultipart;
+export requestQuery;
 
 # A malloc'd NUL-terminated copy of `length` bytes, as bpl-json strings use.
 frame copyBytes(text: string, length: long) ret string {
@@ -427,4 +428,24 @@ frame requestInput(req: *Request) ret *JsonValue {
     defer pathOwner.destroy();
     cleanValue(input, &path);
     return input;
+}
+
+# $request->query() after the default TrimStrings and
+# ConvertEmptyStringsToNull middleware. The caller destroys the object.
+frame requestQuery(req: *Request) ret *JsonValue {
+    local query: string = nullptr;
+    if (req.target != nullptr) {
+        loop (local i: int = 0; req.target[i] != 0; i = i + 1) {
+            if (req.target[i] == '?') {
+                query = &req.target[i + 1];
+                break;
+            }
+        }
+    }
+    local parsed: *JsonValue = parseQueryString(query);
+    local path: StringBuilder = StringBuilder.new(32);
+    local pathOwner: *StringBuilder = &path;
+    defer pathOwner.destroy();
+    cleanValue(parsed, &path);
+    return parsed;
 }

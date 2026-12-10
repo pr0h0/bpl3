@@ -69,8 +69,11 @@ curl -i http://127.0.0.1:8080/api/notes/1
 ```
 
 List notes newest first with `GET /api/notes?page=1&per_page=20`. The response
-contains `data`, `page`, `per_page`, and `has_more`. Page size defaults to 20
-and accepts values from 1 to 100. Replace a title with `PUT /api/notes/{id}` or `PATCH /api/notes/{id}` and a
+is Laravel's simple paginator JSON (`current_page`, `current_page_url`, `data`,
+`first_page_url`, `from`, `next_page_url`, `path`, `per_page`, `prev_page_url`
+and `to`), built by `bpl-laravel/pagination` with the query string kept. A
+missing or invalid page is page 1. Page size defaults to 20 and accepts values
+from 1 to 100. Replace a title with `PUT /api/notes/{id}` or `PATCH /api/notes/{id}` and a
 JSON body containing `title`. Delete a note with `DELETE /api/notes/{id}`, which
 returns 204. Update and delete return 404 for missing notes.
 

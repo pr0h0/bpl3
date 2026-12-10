@@ -988,6 +988,9 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       const secondNote = { id: 2, title: "Second" };
       expect(await createdSecond.json()).toEqual(secondNote);
 
+      // Laravel's simple paginator JSON; withQueryString() keeps per_page.
+      const pageUrl = (page: number) =>
+        `${origin}/api/notes?per_page=1&page=${page}`;
       for (const [page, data, hasMore] of [
         [1, [secondNote], true],
         [2, [note], false],
@@ -998,18 +1001,29 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         );
         expect(listing.status).toBe(200);
         expect(await listing.json()).toEqual({
+          current_page: page,
+          current_page_url: pageUrl(page),
           data,
-          page,
+          first_page_url: pageUrl(1),
+          from: data.length > 0 ? page : null,
+          next_page_url: hasMore ? pageUrl(page + 1) : null,
+          path: `${origin}/api/notes`,
           per_page: 1,
-          has_more: hasMore,
+          prev_page_url: page > 1 ? pageUrl(page - 1) : null,
+          to: data.length > 0 ? page : null,
         });
       }
-      const invalidPage = await request(
-        `${origin}/api/notes?page=0&per_page=101`,
+      const invalidPage = await request(`${origin}/api/notes?page=0`);
+      expect(invalidPage.status).toBe(200);
+      expect(
+        ((await invalidPage.json()) as { current_page: number }).current_page,
+      ).toBe(1);
+      const invalidSize = await request(
+        `${origin}/api/notes?page=2&per_page=101`,
       );
-      expect(invalidPage.status).toBe(422);
-      expect(await invalidPage.json()).toEqual({
-        errors: { page: "range", per_page: "range" },
+      expect(invalidSize.status).toBe(422);
+      expect(await invalidSize.json()).toEqual({
+        errors: { per_page: "range" },
       });
 
       const put = (id: number, body: object) =>

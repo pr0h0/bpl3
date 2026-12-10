@@ -284,7 +284,7 @@ describes shipped APIs.
       count, state, sequence, set, has/for relations, afterCreating, raw and
       createOne with an en_US Faker subset and unique(), plus
       `make:factory`. The typed query builder supports comparison, OR,
-      null, and IN filters, multi-key ordering, limit and offset, get, count, exists, simple and length-aware pagination, and
+      null, and IN filters, multi-key ordering, limit and offset, get, count, exists, simple and length-aware pagination (with Laravel's paginator JSON, URLs and UrlWindow links in bpl-laravel/pagination), and
       insert, update, and delete, with nested and negated filter groups,
       range and column comparisons, sum/avg/min/max, pluck and value
       reads, find/findOrFail, chunking, increment/decrement, inner, left,

@@ -1,8 +1,8 @@
 import [Request], [Response], [Routes] from "bpl-laravel";
 import [ModelPage] from "bpl-laravel/sqlite";
+import [Paginator] from "bpl-laravel/pagination";
 import [Validator] from "bpl-validation";
 import [Option] from "std/option.bpl";
-import [Array] from "std/array.bpl";
 import [Notes], [Note], parseNoteId from "../../models/note.bpl";
 import [StoreNote] from "../requests/store_note.bpl";
 import [JSON] from "std/json.bpl";
@@ -29,13 +29,6 @@ frame missingNote(_req: *Request, res: *Response) {
     res.status(404).json("{\"error\":\"Note not found\"}");
 }
 
-struct NotesPage {
-    data: Array<Note>,
-    page: int,
-    per_page: int,
-    has_more: bool,
-}
-
 struct NotesController {
     repository: Notes,
     routes: *Routes,
@@ -44,7 +37,6 @@ struct NotesController {
         local validator: Validator = Validator.new();
         local validatorOwner: *Validator = &validator;
         defer validatorOwner.destroy();
-        local page: Option<int> = validator.integer("page", req.query.get("page").unwrapOr("1"), 1, 2147483647);
         local perPage: Option<int> = validator.integer("per_page", req.query.get("per_page").unwrapOr("20"), 1, 100);
         if (!validator.ok()) {
             local errors: String = validator.json();
@@ -53,11 +45,17 @@ struct NotesController {
             res.status(422).json(errors.data);
             return;
         }
-        local results: ModelPage<Note> = this.repository.paginate(page.unwrap(), perPage.unwrap());
+        # Like Note::latest('id')->simplePaginate($perPage)->withQueryString():
+        # the page comes from ?page= (1 when missing or invalid) and the
+        # response is Laravel's simple paginator JSON.
+        local results: ModelPage<Note> = this.repository.paginate(Paginator.resolveCurrentPage(req, "page"), perPage.unwrap());
         local owner: *ModelPage<Note> = &results;
         defer owner.destroy();
-        local payload: NotesPage = NotesPage { data: results.items, page: results.page, per_page: results.perPage, has_more: results.hasMore };
-        local body: String = JSON.stringify<NotesPage>(&payload);
+        local paginator: Paginator = Paginator.fromRequest(req);
+        local paginatorOwner: *Paginator = &paginator;
+        defer paginatorOwner.destroy();
+        paginator.withQueryString(req);
+        local body: String = paginator.toJson<Note>(&results);
         local bodyOwner: *String = &body;
         defer bodyOwner.destroy();
         res.json(body.data);

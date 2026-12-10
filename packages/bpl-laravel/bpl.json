@@ -39,6 +39,7 @@
     "presence.bpl",
     "config.bpl",
     "log.bpl",
-    "exceptions.bpl"
+    "exceptions.bpl",
+    "pagination.bpl"
   ]
 }
