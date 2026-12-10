@@ -555,6 +555,39 @@ export function checkIdentifier(
       location: expr.location,
     } as any;
   }
+  if (symbol.kind === "TypeAlias") {
+    // An alias is interchangeable with its type (R-DECL-4): a non-generic
+    // alias of a struct or enum reaches the aliased type's static members
+    // and variants (BUG-857).
+    const aliasDecl = symbol.declaration as AST.TypeAliasDecl | undefined;
+    if (
+      aliasDecl?.kind === "TypeAlias" &&
+      aliasDecl.type !== undefined &&
+      (aliasDecl.genericParams?.length ?? 0) === 0
+    ) {
+      const resolved = this.resolveType(aliasDecl.type, false);
+      if (
+        resolved.kind === "BasicType" &&
+        resolved.pointerDepth === 0 &&
+        resolved.arrayDimensions.length === 0
+      ) {
+        const target =
+          resolved.resolvedDeclaration ??
+          (symbol.moduleScope ?? this.currentScope).resolve(resolved.name)
+            ?.declaration;
+        if (
+          target &&
+          (target.kind === "StructDecl" || target.kind === "EnumDecl")
+        ) {
+          return {
+            kind: "MetaType",
+            type: { ...resolved, resolvedDeclaration: target },
+            location: expr.location,
+          } as any;
+        }
+      }
+    }
+  }
   if (symbol.kind === "Enum" || symbol.kind === "TypeAlias") {
     return {
       kind: "MetaType",

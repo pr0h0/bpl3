@@ -284,8 +284,12 @@ describes shipped APIs.
       `bpl-laravel/request` has Laravel's request helpers (ip/ips,
       isSecure, host/port, root/url/fullUrl, path/segments/is, ajax/pjax/
       wantsJson/expectsJson, bearerToken) and TrustProxies (CIDR ranges,
-      `*`/`**`, PRIVATE_SUBNETS, trusted header bits). `VerifyCsrfToken` issues the encrypted
-      XSRF-TOKEN cookie and accepts the X-XSRF-TOKEN header.
+      `*`/`**`, PRIVATE_SUBNETS, trusted header bits). `PreventRequestForgery` (Laravel 13; `VerifyCsrfToken`
+      remains as an alias) issues the encrypted XSRF-TOKEN cookie, accepts
+      the X-XSRF-TOKEN header, passes same-origin Sec-Fetch-Site requests
+      (same-site with allowSameSite), supports except(), useOriginOnly()
+      (403 "Origin mismatch.") and flushState(), throws 419 "CSRF token
+      mismatch." and skips TestClient requests under APP_ENV=testing.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.
       `bpl-laravel/hashing` has the Hash facade with BcryptHasher (PHP's

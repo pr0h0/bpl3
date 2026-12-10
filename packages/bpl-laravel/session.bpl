@@ -1,4 +1,4 @@
-import [Request], [Response], [HttpMethod], [Cookies], [CookieJar], [CookieOptions] from "bpl-express";
+import [Request], [Response], [HttpMethod], [HttpException], [Cookies], [CookieJar], [CookieOptions] from "bpl-express";
 import [MiddlewareNext] from "./index.bpl";
 import [SQLite], [Statement] from "bpl-sqlite";
 import [Form], hasMediaType from "bpl-web-middleware";
@@ -12,8 +12,10 @@ import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Url], [ParsedUrl] from "std/url.bpl";
 import [Encrypter] from "./encryption.bpl";
-import [TestSessions] from "./src/test_sessions.bpl";
-import strcmp, strlen, free from "std/c.bpl";
+import [TestSessions], [TestRequests] from "./src/test_sessions.bpl";
+import [RequestInfo] from "./request.bpl";
+import configTextOr from "./src/config_store.bpl";
+import strcmp, strlen, free, malloc from "std/c.bpl";
 
 extern time(out: *long) ret long;
 
@@ -22,6 +24,7 @@ export [SessionStore];
 export session;
 export csrfToken;
 export verifyCsrf;
+export [PreventRequestForgery];
 export [VerifyCsrfToken];
 export [ValidationRedirect];
 export oldInput;
@@ -318,57 +321,178 @@ frame readingRequest(req: *Request) ret bool {
     return (req.method == HttpMethod.GET) || (req.method == HttpMethod.HEAD) || (req.method == HttpMethod.OPTIONS);
 }
 
-# CSRF protection without the XSRF-TOKEN cookie: `_token` or X-CSRF-TOKEN.
-frame verifyCsrf(req: *Request, res: *Response, next: MiddlewareNext) {
-    if (readingRequest(req) || requestMatchesCsrf(req, nullptr)) {
+# PreventRequestForgery's static state: allowSameSite(), useOriginOnly()
+# and the globally excluded URIs from except().
+global FORGERY_ALLOW_SAME_SITE: bool = false;
+global FORGERY_ORIGIN_ONLY: bool = false;
+global FORGERY_NEVER_VERIFY: *Array<String> = nullptr;
+
+# runningUnitTests(): a TestClient request while APP_ENV is "testing".
+frame forgeryRunningUnitTests() ret bool {
+    return TestRequests.active() && (strcmp(configTextOr("app.env", "APP_ENV", "production"), "testing") == 0);
+}
+
+# ExcludesPaths::inExceptArray: each URI, trimmed of slashes (except "/"),
+# matches the full URL or the path, with * wildcards.
+frame forgeryExcluded(req: *Request) ret bool {
+    if (FORGERY_NEVER_VERIFY == nullptr) {
+        return false;
+    }
+    loop (local i: int = 0; i < FORGERY_NEVER_VERIFY.len(); i = i + 1) {
+        local pattern: string = FORGERY_NEVER_VERIFY.getRef(i).toString();
+        local trimmed: StringBuilder = StringBuilder.new(32);
+        local start: long = 0;
+        local end: long = strlen(pattern);
+        if (strcmp(pattern, "/") != 0) {
+            loop ((start < end) && (pattern[start] == '/')) {
+                start = start + 1;
+            }
+            loop ((end > start) && (pattern[end - 1] == '/')) {
+                end = end - 1;
+            }
+        }
+        loop (local j: long = start; j < end; j = j + 1) {
+            trimmed.appendChar(pattern[j]);
+        }
+        local matched: bool = (trimmed.len() > 0) && (RequestInfo.fullUrlIs(req, trimmed.toString()) || RequestInfo.pathIs(req, trimmed.toString()));
+        trimmed.destroy();
+        if (matched) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# hasValidOrigin(): a Sec-Fetch-Site of same-origin (or same-site, when
+# allowed) passes without a token. With origin-only verification any other
+# request throws "Origin mismatch.", which renders as HTTP 403.
+frame forgeryValidOrigin(req: *Request) ret bool {
+    local site: string = req.header("sec-fetch-site").unwrapOr(nullptr);
+    if ((site != nullptr) && (strcmp(site, "same-origin") == 0)) {
+        return true;
+    }
+    if ((site != nullptr) && (strcmp(site, "same-site") == 0) && FORGERY_ALLOW_SAME_SITE) {
+        return true;
+    }
+    if (FORGERY_ORIGIN_ONLY) {
+        HttpException.raise(403, "Origin mismatch.");
+    }
+    return false;
+}
+
+# Whether the request passes PreventRequestForgery: a reading verb, a
+# TestClient request under APP_ENV=testing, an excluded URI, a same-origin
+# Sec-Fetch-Site, or a matching token.
+frame forgeryAllowed(req: *Request, encrypter: *Encrypter) ret bool {
+    return readingRequest(req) || forgeryRunningUnitTests() || forgeryExcluded(req) || forgeryValidOrigin(req) || requestMatchesCsrf(req, encrypter);
+}
+
+# CSRF protection without the XSRF-TOKEN cookie: `_token` or X-CSRF-TOKEN,
+# with PreventRequestForgery's origin check and exclusions. A mismatch
+# throws Laravel's TokenMismatchException, rendered as HTTP 419 "CSRF token
+# mismatch.".
+frame verifyCsrf(req: *Request, _res: *Response, next: MiddlewareNext) {
+    if (forgeryAllowed(req, nullptr)) {
         next();
         return;
     }
-    res.status(419).json("{\"error\":\"CSRF token mismatch\"}");
+    HttpException.raise(419, "CSRF token mismatch.");
 }
 
-# Laravel's VerifyCsrfToken. Writes are checked against the session token
-# from `_token`, X-CSRF-TOKEN or the encrypted X-XSRF-TOKEN header, and
-# every response carries the token in an XSRF-TOKEN cookie that scripts can
-# read (not HttpOnly) for the session lifetime, for EncryptCookies to
-# encrypt. Register it after the session middleware; it borrows the
-# encrypter and must outlive the application.
-struct VerifyCsrfToken {
+# Laravel's PreventRequestForgery (VerifyCsrfToken before Laravel 13).
+# Writes pass with a same-origin Sec-Fetch-Site header (or same-site after
+# allowSameSite()), an excluded URI, or the session token from `_token`,
+# X-CSRF-TOKEN or the encrypted X-XSRF-TOKEN header; otherwise they throw
+# "CSRF token mismatch." (HTTP 419). Every response carries the token in an
+# XSRF-TOKEN cookie that scripts can read (not HttpOnly) for the session
+# lifetime, for EncryptCookies to encrypt. Register it after the session
+# middleware; it borrows the encrypter and must outlive the application.
+struct PreventRequestForgery {
     encrypter: *Encrypter,
     addHttpCookie: bool,
     options: CookieOptions,
 
     # `store` supplies the cookie lifetime, path and Secure flag.
-    frame new(encrypter: *Encrypter, store: *SessionStore) ret VerifyCsrfToken {
+    frame new(encrypter: *Encrypter, store: *SessionStore) ret PreventRequestForgery {
         if ((encrypter == nullptr) || (store == nullptr)) {
-            throw "VerifyCsrfToken requires an encrypter and a session store";
+            throw "PreventRequestForgery requires an encrypter and a session store";
         }
         local options: CookieOptions = store.options;
         options.http_only = false;
         options.max_age = cast<long>(store.lifetime);
-        return VerifyCsrfToken { encrypter: encrypter, addHttpCookie: true, options: options };
+        return PreventRequestForgery { encrypter: encrypter, addHttpCookie: true, options: options };
     }
 
     # Stops adding the XSRF-TOKEN cookie ($addHttpCookie = false).
-    frame withoutCookie(this: *VerifyCsrfToken) ret *VerifyCsrfToken {
+    frame withoutCookie(this: *PreventRequestForgery) ret *PreventRequestForgery {
         this.addHttpCookie = false;
         return this;
     }
 
-    frame handle(this: *VerifyCsrfToken, req: *Request, res: *Response, next: MiddlewareNext) {
-        if (readingRequest(req) || requestMatchesCsrf(req, this.encrypter)) {
-            if (this.addHttpCookie) {
+    # PreventRequestForgery::except(): excludes a URI pattern (such as
+    # "stripe/*" or a full URL) from verification for every instance.
+    frame except(uri: string) {
+        if (FORGERY_NEVER_VERIFY == nullptr) {
+            FORGERY_NEVER_VERIFY = cast<*Array<String>>(malloc(sizeof(Array<String>)));
+            if (FORGERY_NEVER_VERIFY == nullptr) {
+                throw "Out of memory";
+            }
+            *FORGERY_NEVER_VERIFY = Array<String>.new(4);
+        }
+        loop (local i: int = 0; i < FORGERY_NEVER_VERIFY.len(); i = i + 1) {
+            if (strcmp(FORGERY_NEVER_VERIFY.getRef(i).toString(), uri) == 0) {
+                return;
+            }
+        }
+        FORGERY_NEVER_VERIFY.push(String.new(uri));
+    }
+
+    # PreventRequestForgery::allowSameSite(): also accept same-site requests.
+    frame allowSameSite(allow: bool) {
+        FORGERY_ALLOW_SAME_SITE = allow;
+    }
+
+    # PreventRequestForgery::useOriginOnly(): rely on Sec-Fetch-Site alone;
+    # other writes throw "Origin mismatch." (HTTP 403) and no XSRF-TOKEN
+    # cookie is added.
+    frame useOriginOnly(originOnly: bool) {
+        FORGERY_ORIGIN_ONLY = originOnly;
+    }
+
+    # PreventRequestForgery::flushState(): clears the exclusions and both
+    # origin options.
+    frame flushState() {
+        if (FORGERY_NEVER_VERIFY != nullptr) {
+            loop (local i: int = 0; i < FORGERY_NEVER_VERIFY.len(); i = i + 1) {
+                FORGERY_NEVER_VERIFY.getRef(i).destroy();
+            }
+            FORGERY_NEVER_VERIFY.destroy();
+            free(cast<string>(FORGERY_NEVER_VERIFY));
+            FORGERY_NEVER_VERIFY = nullptr;
+        }
+        FORGERY_ALLOW_SAME_SITE = false;
+        FORGERY_ORIGIN_ONLY = false;
+    }
+
+    # shouldAddXsrfTokenCookie(): never with origin-only verification.
+    frame shouldAddXsrfTokenCookie(this: *PreventRequestForgery) ret bool {
+        return !FORGERY_ORIGIN_ONLY && this.addHttpCookie;
+    }
+
+    frame handle(this: *PreventRequestForgery, req: *Request, res: *Response, next: MiddlewareNext) {
+        if (forgeryAllowed(req, this.encrypter)) {
+            if (this.shouldAddXsrfTokenCookie()) {
                 res.beforeHeaders(req, this.addCookie);
             }
             next();
             return;
         }
-        res.status(419).json("{\"error\":\"CSRF token mismatch\"}");
+        HttpException.raise(419, "CSRF token mismatch.");
     }
 
     # Runs as the headers are written, so a token regenerated by the handler
     # is the one sent. Skipped once the session has closed.
-    frame addCookie(this: *VerifyCsrfToken, req: *Request, res: *Response) {
+    frame addCookie(this: *PreventRequestForgery, req: *Request, res: *Response) {
         if (req.session_context == nullptr) {
             return;
         }
@@ -378,6 +502,9 @@ struct VerifyCsrfToken {
         Cookies.set(res, "XSRF-TOKEN", token.toString(), &this.options);
     }
 }
+
+# The deprecated pre-Laravel 13 name.
+type VerifyCsrfToken = PreventRequestForgery;
 
 frame oldInputKey(key: *StringBuilder, field: string) {
     key.append("_old_input.");

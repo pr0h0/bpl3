@@ -1391,14 +1391,33 @@ routes. Import `verifyCsrf` and `csrfToken` from `bpl-laravel/session`.
 Call `csrfToken(req)` in the form page handler, release the returned
 `String` after rendering, and submit its value as the hidden `_token`
 field in a URL-encoded form. JavaScript can send the same token in the
-`X-CSRF-TOKEN` header. GET, HEAD, and OPTIONS pass through. Writes with a
-missing or mismatched token receive HTTP 419, including POST submissions
-that override the method.
+`X-CSRF-TOKEN` header. GET, HEAD, and OPTIONS pass through. A write with a
+missing or mismatched token throws Laravel's `CSRF token mismatch.`, which
+renders as HTTP 419 ("Page Expired" with the exception handler). This
+includes POST submissions that override the method.
 
-`VerifyCsrfToken` is the full Laravel middleware. Create it with
-`VerifyCsrfToken.new(&encrypter, &store)` and register `csrf.handle` in
-place of `verifyCsrf`.
+`PreventRequestForgery` is the full Laravel 13 middleware;
+`VerifyCsrfToken` remains as its deprecated alias. Create it with
+`PreventRequestForgery.new(&encrypter, &store)` and register
+`csrf.handle` in place of `verifyCsrf`. The origin checks and exclusions
+below apply to both middlewares.
 
+- **Origin verification:** a write whose `Sec-Fetch-Site` header is
+  `same-origin` passes without a token, since browsers send that header
+  and scripts cannot forge it. `PreventRequestForgery.allowSameSite(true)`
+  also accepts `same-site` requests from sibling subdomains.
+- **Origin only:** `PreventRequestForgery.useOriginOnly(true)` relies on
+  the header alone. Other writes throw `Origin mismatch.` (HTTP 403), and
+  no XSRF-TOKEN cookie is sent.
+- **Exclusions:** `PreventRequestForgery.except("stripe/*")` skips
+  verification for paths or full URLs matching the pattern, as
+  `$middleware->preventRequestForgery(except: [...])` does. Slashes around
+  a pattern are trimmed, and `*` is a wildcard.
+- **Order:** reading verbs, HTTP tests, exclusions, the origin check, then
+  the token. `PreventRequestForgery.flushState()` clears the exclusions and
+  both origin options, which are global like Laravel's static properties.
+- **HTTP tests:** as Laravel skips the check while running unit tests,
+  `TestClient` requests pass when `APP_ENV` (or `app.env`) is `testing`.
 - **XSRF-TOKEN cookie:** every response handled after the check gets an
   `XSRF-TOKEN` cookie holding the session token. Scripts can read it (it is
   not `HttpOnly`), and it lasts as long as the session.

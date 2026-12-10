@@ -312,6 +312,8 @@ global MAX: int = 100;
   tuple, function, slice, and generic types.
   Dimensions at an alias use wrap the aliased element shape: for
   `type Row = int[2];`, `Row[3]` is `int[3][2]` and `Row[]` is `int[][2]`.
+  A non-generic alias of a struct or enum also names it in expressions:
+  `Alias.new()` calls a static frame and `Alias.Variant` builds a variant.
 
 ```bpl
 type ID = int;

@@ -4,6 +4,27 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-857: A type alias of a struct could not call its static frames
+
+**Status**: Fixed
+
+R-DECL-4 makes an alias interchangeable with the aliased type, but an
+identifier naming a struct alias type-checked as a meta type of the alias
+name itself. Member access then found no struct declaration, so
+`type VerifyCsrfToken = PreventRequestForgery;` followed by
+`VerifyCsrfToken.new(...)` failed with `BPL_MEMBER_NOT_FOUND: Cannot access
+member 'new' on type 'type of VerifyCsrfToken'`. This happened both for an
+alias declared in the same file and for an imported one. bpl-laravel hit it
+when it kept Laravel's deprecated `VerifyCsrfToken` name for
+`PreventRequestForgery`.
+
+A non-generic alias whose target is a struct or enum value type (no
+pointer or array) now resolves to that type's meta type, with its
+declaration attached, so static frames and enum variants work through the
+alias. Aliases of aliases resolve the same way.
+`tests/TypeAliasStaticMembers.test.ts` and
+`examples/type_alias_static_members` (an imported alias) cover it.
+
 ### BUG-856: bpl-laravel/mail and bpl-http-client could not link together
 
 **Status**: Fixed

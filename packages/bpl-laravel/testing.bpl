@@ -10,7 +10,7 @@ import [HttpResponse] from "bpl-http-client";
 import [Json], [JsonValue] from "bpl-json";
 import [ClientResponse], [HttpData] from "./http.bpl";
 import [Encrypter] from "./encryption.bpl";
-import [TestSessions] from "./src/test_sessions.bpl";
+import [TestSessions], [TestRequests] from "./src/test_sessions.bpl";
 import [ViewRecorder], [RenderedView] from "./src/view_recorder.bpl";
 import [Entropy] from "std/entropy.bpl";
 import [Array] from "std/array.bpl";
@@ -446,6 +446,8 @@ struct TestClient {
         local resOwner: *Response = &res;
         defer resOwner.destroy();
         res.head_only = req.method == HttpMethod.HEAD;
+        TestRequests.begin();
+        defer TestRequests.end();
         try {
             loop (local i: int = 0; i < this.app.http.before_requests.len(); i = i + 1) {
                 local ware: RouteHandler = this.app.http.before_requests.get(i);
