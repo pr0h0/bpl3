@@ -13,7 +13,9 @@ const skip =
 // "$2y$" hashes (Laravel's factory hash of "password" verifies),
 // password_get_info, needsRehash against the configured rounds, the
 // verify option rejecting other algorithms, password_verify's crypt()
-// fallback, the limit option, invalid costs, and the argon drivers.
+// fallback, the limit option, invalid costs, and the Argon2 drivers over
+// libsodium: their hashes verify with Bun.password (an independent Argon2
+// implementation) and Bun's hashes verify here.
 const source = String.raw`import printf, strcmp from "std/c.bpl";
 import [String] from "std/string.bpl";
 import [Hash], [Hasher], [HashInfo] from "bpl-laravel/hashing";
@@ -56,6 +58,60 @@ frame main() ret int {
     local configured: String = Hash.make("from env");
     printf("env=%.7s %d\n", configured.data, cast<int>(Hash.check("from env", configured.data)));
     configured.destroy();
+    local id: Hasher = Hasher.argon2id(1024, 2, 1);
+    local argonMade: String = id.make("secret");
+    printf("argon2id=%.30s check=%d wrong=%d rehash=%d verifyConfiguration=%d\n", argonMade.data, cast<int>(id.check("secret", argonMade.data)), cast<int>(id.check("nope", argonMade.data)), cast<int>(id.needsRehash(argonMade.data)), cast<int>(id.verifyConfiguration(argonMade.data)));
+    local argonInfo: HashInfo = id.info(argonMade.data);
+    printf("argon info=%s %s %d m=%d t=%d p=%d\n", argonInfo.algo, argonInfo.algoName, argonInfo.cost, argonInfo.memoryCost, argonInfo.timeCost, argonInfo.threads);
+    local i: Hasher = Hasher.argon(1024, 3, 1);
+    local argonI: String = i.make("secret");
+    printf("argon2i=%.29s check=%d cross-rehash=%d %d\n", argonI.data, cast<int>(i.check("secret", argonI.data)), cast<int>(i.needsRehash(argonMade.data)), cast<int>(id.needsRehash(argonI.data)));
+    local bunId: string = "$argon2id$v=19$m=1024,t=2,p=1$w9Uf0pmvXkE/OyKFvAOLJbmiTYMeHy2SN4J4++vI0tk$j8KQZjmaVsiBUxl75IzGUJhzqf4qbf+VIXvgDMgUCNw";
+    local bunI: string = "$argon2i$v=19$m=1024,t=3,p=1$hiWB4jpGE1GQLPhO8XfPnFxDHI5x46ATAnhcP8tKzB4$G4g2I00wXb4tMvbtnL4HKNHUGkXO46/662HB902BKWs";
+    printf("bun=%d %d %d\n", cast<int>(Hash.verify("password", bunId)), cast<int>(Hash.verify("password", bunI)), cast<int>(Hash.verify("Password", bunI)));
+    local odd: HashInfo = Hash.info("$argon2id$v=19$m=x");
+    printf("odd=%s m=%d t=%d p=%d\n", odd.algoName, odd.memoryCost, odd.timeCost, odd.threads);
+    id.verifyAlgorithm = true;
+    try {
+        id.check("secret", argonI.data);
+    } catch (message: string) {
+        printf("verify: %s\n", message);
+    }
+    i.verifyAlgorithm = true;
+    try {
+        i.check("password", factory);
+    } catch (message: string) {
+        printf("verify: %s\n", message);
+    }
+    printf("bcrypt-driver argon check=%d rehash=%d\n", cast<int>(hasher.check("secret", argonMade.data)), cast<int>(hasher.needsRehash(argonMade.data)));
+    id.setThreads(2);
+    try {
+        local _threads: String = id.make("x");
+    } catch (message: string) {
+        printf("threads: %s\n", message);
+    }
+    id.setThreads(1).setMemory(4);
+    try {
+        local _memory: String = id.make("x");
+    } catch (message: string) {
+        printf("memory: %s\n", message);
+    }
+    id.setMemory(1024).setTime(0);
+    try {
+        local _time: String = id.make("x");
+    } catch (message: string) {
+        printf("time: %s\n", message);
+    }
+    i.setTime(1);
+    try {
+        local _passes: String = i.make("x");
+    } catch (message: string) {
+        printf("argon2i passes: %s\n", message);
+    }
+    argonI.destroy();
+    i.destroy();
+    argonMade.destroy();
+    id.destroy();
     lax.destroy();
     other.destroy();
     made.destroy();
@@ -64,13 +120,17 @@ frame main() ret int {
 }
 `;
 
+// The configured driver's hash with check() and needsRehash(), or the
+// error it throws.
 const argon = String.raw`import printf from "std/c.bpl";
 import [String] from "std/string.bpl";
 import [Hash] from "bpl-laravel/hashing";
 
 frame main() ret int {
     try {
-        local _made: String = Hash.make("x");
+        local made: String = Hash.make("x");
+        printf("%s %d %d\n", made.data, cast<int>(Hash.check("x", made.data)), cast<int>(Hash.needsRehash(made.data)));
+        made.destroy();
     } catch (message: string) {
         printf("%s\n", message);
     }
@@ -113,21 +173,60 @@ test.skipIf(skip)(
           "md5crypt=1\n" +
           "limit: Value is too long to hash. Value must be less than 3 bytes.\n" +
           "cost: Bcrypt hashing not supported.\n" +
-          "env=$2y$05$ 1\n",
+          "env=$2y$05$ 1\n" +
+          "argon2id=$argon2id$v=19$m=1024,t=2,p=1$ check=1 wrong=0 rehash=0 verifyConfiguration=1\n" +
+          "argon info=argon2id argon2id -1 m=1024 t=2 p=1\n" +
+          "argon2i=$argon2i$v=19$m=1024,t=3,p=1$ check=1 cross-rehash=1 1\n" +
+          "bun=1 1 0\n" +
+          "odd=argon2id m=65536 t=4 p=1\n" +
+          "verify: This password does not use the Argon2id algorithm.\n" +
+          "verify: This password does not use the Argon2i algorithm.\n" +
+          "bcrypt-driver argon check=1 rehash=1\n" +
+          "threads: A thread value other than 1 is not supported by this implementation\n" +
+          "memory: Memory cost is outside of allowed memory range\n" +
+          "time: Time cost is outside of allowed time range\n" +
+          "argon2i passes: Argon2 hashing not supported.\n",
       );
       const argonExe = buildNative(argon, join(dir, "argon"), flags);
-      for (const driver of ["argon", "argon2id", "md5"]) {
-        const run = spawnSync(argonExe, [], {
+      const runDriver = (extra: Record<string, string>): string =>
+        spawnSync(argonExe, [], {
           cwd: dir,
           encoding: "utf8",
           timeout: 60_000,
-          env: { ...env, HASH_DRIVER: driver },
-        });
-        expect(run.stdout).toBe(
-          driver === "md5"
-            ? "Driver [md5] not supported.\n"
-            : "Argon2 hashing not supported.\n",
+          env: { ...env, ...extra },
+        }).stdout;
+      expect(runDriver({ HASH_DRIVER: "md5" })).toBe(
+        "Driver [md5] not supported.\n",
+      );
+      // Without config, ArgonHasher's own defaults use two threads, which
+      // libsodium (like PHP's sodium extension) does not support.
+      expect(runDriver({ HASH_DRIVER: "argon2id" })).toBe(
+        "A thread value other than 1 is not supported by this implementation\n",
+      );
+      const tuned = {
+        ARGON_MEMORY: "2048",
+        ARGON_TIME: "3",
+        ARGON_THREADS: "1",
+      };
+      for (const [driver, algo] of [
+        ["argon", "argon2i"],
+        ["argon2id", "argon2id"],
+      ] as const) {
+        const output = runDriver({ ...tuned, HASH_DRIVER: driver });
+        const prefix = `$${algo}$v=19$m=2048,t=3,p=1$`;
+        expect(output.startsWith(prefix)).toBe(true);
+        expect(output.endsWith(" 1 0\n")).toBe(true);
+        const hash = output.split(" ")[0]!;
+        const verify = spawnSync(
+          process.execPath,
+          [
+            "-e",
+            "process.stdout.write(String(Bun.password.verifySync('x', process.argv[1])))",
+            hash,
+          ],
+          { encoding: "utf8", timeout: 60_000 },
         );
+        expect(verify.stdout).toBe("true");
       }
     } finally {
       rmSync(dir, { force: true, recursive: true });

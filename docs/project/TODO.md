@@ -288,9 +288,10 @@ describes shipped APIs.
       XSRF-TOKEN cookie and accepts the X-XSRF-TOKEN header.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.
-      `bpl-laravel/hashing` has the Hash facade and BcryptHasher (PHP's
-      `$2y$` bcrypt through libcrypt, info/needsRehash/verify/limit); the
-      argon drivers remain open. `bpl-laravel/passwords` has the password
+      `bpl-laravel/hashing` has the Hash facade with BcryptHasher (PHP's
+      `$2y$` bcrypt through libcrypt, info/needsRehash/verify/limit) and
+      the argon/argon2id drivers (PHP's sodium-backed Argon2 through
+      libsodium; one thread only, as in PHP without libargon2). `bpl-laravel/passwords` has the password
       reset broker (DatabaseTokenRepository tokens, throttle, expiry,
       timebox, statuses, `auth:clear-resets`) and the ResetPassword
       notification; reset controllers and routes are the application's.

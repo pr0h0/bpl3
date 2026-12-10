@@ -414,9 +414,11 @@ routes.appendMiddleware(store.handle);
 ## Hashing
 
 `Hash` and `Hasher` from `bpl-laravel/hashing` are Laravel's Hash facade
-and `BcryptHasher`. Hashes are the `$2y$` strings PHP's `password_hash`
-writes, computed with libcrypt (`libcrypt.so.1`, loaded on first use), so
-a Laravel database's passwords verify unchanged.
+with `BcryptHasher`, `ArgonHasher` and `Argon2IdHasher`. Hashes are the
+strings PHP's `password_hash` writes, so a Laravel database's passwords
+verify unchanged: `$2y$` bcrypt through libcrypt (`libcrypt.so.1`) and
+`$argon2i$`/`$argon2id$` through libsodium (`libsodium.so.23`), each
+loaded on first use.
 
 ```bpl
 local hashed: String = Hash.make("secret");
@@ -425,27 +427,51 @@ if (Hash.check("secret", hashed.data) && Hash.needsRehash(hashed.data)) {
 }
 ```
 
-- The facade reads `hashing.driver`, `hashing.bcrypt.rounds` (12),
-  `hashing.bcrypt.verify` (true), and `hashing.bcrypt.limit` from the
-  bound configuration, or `HASH_DRIVER`, `BCRYPT_ROUNDS`, `HASH_VERIFY`,
-  and `BCRYPT_LIMIT`. `Hasher.fromConfig()` returns that hasher, and
-  `Hasher.bcrypt(rounds)` one with the given cost, no algorithm check
-  and no limit.
-- `make` hashes with a random salt. A value longer than the limit throws
-  `Value is too long to hash. Value must be less than N bytes.`, and a
-  cost outside 4 to 31 throws `Bcrypt hashing not supported.`
-- `check` returns false for an empty hash. With verify on, a hash that is
-  not bcrypt throws `This password does not use the Bcrypt algorithm.`
-  Otherwise it runs `password_verify`, which accepts any `crypt(3)`
-  scheme and compares in constant time. `Hash.verify` is
-  `password_verify` itself.
-- `info` is `password_get_info`: `algo` `"2y"`, `algoName` `"bcrypt"` and
-  the cost for a 60-character `$2y$` hash, otherwise a null `algo` and
-  `"unknown"`. `isHashed`, `needsRehash`, `verifyConfiguration`, and
-  `setRounds` follow Laravel.
-- The `argon` and `argon2id` drivers need libargon2, which is not used, so
-  they throw `Argon2 hashing not supported.` Other drivers throw
+- The facade reads `hashing.driver` (`bcrypt`, `argon` or `argon2id`),
+  `hashing.bcrypt.rounds` (12), `hashing.bcrypt.verify` (true),
+  `hashing.bcrypt.limit`, and `hashing.argon.memory`, `time`, `threads`
+  and `verify` from the bound configuration, or `HASH_DRIVER`,
+  `BCRYPT_ROUNDS`, `HASH_VERIFY`, `BCRYPT_LIMIT`, `ARGON_MEMORY`,
+  `ARGON_TIME` and `ARGON_THREADS`. Missing Argon options fall back to
+  `ArgonHasher`'s own defaults (1024 KiB, time 2, 2 threads), while the
+  default configuration sets 65536, 4 and 1. Other drivers throw
   `Driver [x] not supported.`
+- `Hasher.fromConfig()` returns the configured hasher;
+  `Hasher.bcrypt(rounds)`, `Hasher.argon(memory, time, threads)` and
+  `Hasher.argon2id(memory, time, threads)` make one without the
+  algorithm check. `setRounds`, `setMemory`, `setTime` and `setThreads`
+  change the options.
+- `make` hashes with a random salt. For bcrypt, a value longer than the
+  limit throws `Value is too long to hash. Value must be less than N
+bytes.`, and a cost outside 4 to 31 throws `Bcrypt hashing not
+supported.`
+- The Argon2 drivers behave like PHP's sodium-backed `password_hash`
+  (PHP built without libargon2). A memory cost under 8 KiB throws `Memory
+cost is outside of allowed memory range`, a time cost under 1 throws
+  `Time cost is outside of allowed time range`, and any thread count
+  other than 1 throws `A thread value other than 1 is not supported by
+this implementation`. Argon2i needs a time cost of at least 3; below
+  that, or without libsodium, `make` throws `Argon2 hashing not
+supported.`
+- `check` returns false for an empty hash. With verify on, a hash of
+  another algorithm throws `This password does not use the Bcrypt
+algorithm.` (or `Argon2i`, `Argon2id`). Otherwise it runs
+  `password_verify`: Argon2 hashes are checked with
+  `crypto_pwhash_str_verify`, and anything else with `crypt(3)` under any
+  scheme libcrypt knows, compared in constant time. `Hash.verify` is
+  `password_verify` itself.
+- `info` is `password_get_info`, which identifies the hash by the name
+  between its first two `$` signs. It returns `algo` `"2y"`, `algoName`
+  `"bcrypt"` and the `cost` for a 60-character `$2y$` hash. For
+  `$argon2i$` or `$argon2id$` hashes, `algo` and `algoName` are the
+  algorithm and `memoryCost`, `timeCost` and `threads` are parsed from
+  the hash, defaulting to 65536, 4 and 1 as PHP's `sscanf` does. Anything
+  else has a null `algo` and `"unknown"`. Fields that do not apply are
+  -1.
+- `needsRehash` is true for another algorithm or other options.
+  `verifyConfiguration` checks the algorithm and that the cost (or
+  memory, time and threads) does not exceed the hasher's. `isHashed`
+  follows Laravel.
 
 ## Password reset
 

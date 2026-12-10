@@ -1,9 +1,13 @@
-# Laravel's hashing (Illuminate\Hashing): the Hash facade over the bcrypt
-# driver, configured from config/hashing.php (hashing.driver,
-# hashing.bcrypt.rounds, verify and limit) or HASH_DRIVER, BCRYPT_ROUNDS,
-# HASH_VERIFY and BCRYPT_LIMIT. Hashes are PHP's password_hash() bcrypt
-# strings ("$2y$12$..."), computed with libcrypt (libcrypt.so.1, loaded on
-# first use), so PHP and this module verify each other's hashes.
+# Laravel's hashing (Illuminate\Hashing): the Hash facade over the bcrypt,
+# argon and argon2id drivers, configured from config/hashing.php
+# (hashing.driver, hashing.bcrypt.rounds, verify and limit,
+# hashing.argon.memory, time, threads and verify) or HASH_DRIVER,
+# BCRYPT_ROUNDS, HASH_VERIFY, BCRYPT_LIMIT, ARGON_MEMORY, ARGON_TIME and
+# ARGON_THREADS. Hashes are PHP's password_hash() strings: bcrypt
+# ("$2y$12$...") computed with libcrypt (libcrypt.so.1) and Argon2
+# ("$argon2id$v=19$m=65536,t=4,p=1$...") computed with libsodium
+# (libsodium.so.23), both loaded on first use, so PHP and this module
+# verify each other's hashes.
 
 import configLookup, configTextOr from "./src/config_store.bpl";
 import [JsonKind], [JsonValue] from "bpl-json";
@@ -26,6 +30,12 @@ global HASH_CRYPT_RN: Func<string>(string, string, *void, int);
 global HASH_GENSALT_RN: Func<string>(string, ulong, *u8, int, *u8, int);
 # Messages with numbers in them; thrown strings must outlive the throw.
 global HASH_ERROR: char[160];
+global HASH_SODIUM: *void = nullptr;
+global HASH_SODIUM_STR: Func<int>(*u8, string, ulong, ulong, ulong, int);
+global HASH_SODIUM_VERIFY: Func<int>(string, string, ulong);
+# libsodium's crypto_pwhash_ALG_ARGON2I13 and ALG_ARGON2ID13.
+global HASH_ALG_ARGON2I: int = 1;
+global HASH_ALG_ARGON2ID: int = 2;
 
 frame hashLibrary() {
     if (HASH_LIBRARY != nullptr) {
@@ -43,6 +53,40 @@ frame hashLibrary() {
     HASH_CRYPT_RN = cast<Func<string>(string, string, *void, int)>(crypt);
     HASH_GENSALT_RN = cast<Func<string>(string, ulong, *u8, int, *u8, int)>(gensalt);
     HASH_LIBRARY = handle;
+}
+
+# Loads libsodium for the Argon2 drivers, as PHP's sodium extension
+# provides them when PHP is built without libargon2.
+frame hashSodium() {
+    if (HASH_SODIUM != nullptr) {
+        return;
+    }
+    local handle: *void = dlopen("libsodium.so.23", 2);
+    if (handle == nullptr) {
+        handle = dlopen("libsodium.so", 2);
+    }
+    if (handle == nullptr) {
+        throw "Argon2 hashing not supported.";
+    }
+    local init: *void = dlsym(handle, "sodium_init");
+    local str: *void = dlsym(handle, "crypto_pwhash_str_alg");
+    local verify: *void = dlsym(handle, "crypto_pwhash_str_verify");
+    if ((init == nullptr) || (str == nullptr) || (verify == nullptr)) {
+        throw "Argon2 hashing not supported.";
+    }
+    local initialize: Func<int>() = cast<Func<int>()>(init);
+    if (initialize() < 0) {
+        throw "Argon2 hashing not supported.";
+    }
+    HASH_SODIUM_STR = cast<Func<int>(*u8, string, ulong, ulong, ulong, int)>(str);
+    HASH_SODIUM_VERIFY = cast<Func<int>(string, string, ulong)>(verify);
+    HASH_SODIUM = handle;
+}
+
+# True when `hashed` names an Argon2 algorithm ("$argon2i$" or
+# "$argon2id$"), which password_verify() checks with libsodium.
+frame hashIsArgon(hashed: string) ret bool {
+    return (strncmp(hashed, "$argon2i$", 9) == 0) || (strncmp(hashed, "$argon2id$", 10) == 0);
 }
 
 # crypt(value, setting) as an owned String, or a null String when libcrypt
@@ -100,22 +144,87 @@ frame hashBcryptCost(hashed: string) ret int {
     return cost;
 }
 
-# password_get_info(): PHP identifies bcrypt hashes as "$2y$" strings of
-# 60 characters; anything else is the unknown algorithm.
+# password_get_info(): PHP identifies a hash by the name between its
+# first two "$" signs: "2y" (bcrypt, which must be 60 characters),
+# "argon2i" or "argon2id"; anything else is the unknown algorithm.
 struct HashInfo {
-    # "2y" for bcrypt, or nullptr.
+    # "2y", "argon2i", "argon2id", or nullptr.
     algo: string,
-    # "bcrypt" or "unknown".
+    # "bcrypt", "argon2i", "argon2id" or "unknown".
     algoName: string,
-    # The bcrypt cost, or -1 when there are no options.
+    # The bcrypt cost, or -1 when the hash is not bcrypt.
     cost: int,
+    # The Argon2 memory_cost (KiB), time_cost and threads, or -1 when the
+    # hash is not Argon2.
+    memoryCost: int,
+    timeCost: int,
+    threads: int,
+}
+
+# Reads `prefix` then a decimal number at `*index`, as sscanf() does;
+# false (leaving `*out`) when either is missing.
+frame hashScanNumber(hashed: string, index: *long, prefix: string, out: *int) ret bool {
+    local i: long = *index;
+    local length: long = strlen(prefix);
+    if (strncmp(&hashed[i], prefix, length) != 0) {
+        return false;
+    }
+    i = i + length;
+    local negative: bool = hashed[i] == '-';
+    if (negative || (hashed[i] == '+')) {
+        i = i + 1;
+    }
+    if ((hashed[i] < '0') || (hashed[i] > '9')) {
+        return false;
+    }
+    local value: long = 0;
+    loop ((hashed[i] >= '0') && (hashed[i] <= '9')) {
+        if (value < 100000000000) {
+            value = (value * 10) + cast<long>(hashed[i] - '0');
+        }
+        i = i + 1;
+    }
+    if (negative) {
+        value = -value;
+    }
+    if (value > 2147483647) {
+        value = 2147483647;
+    }
+    if (value < -2147483647) {
+        value = -2147483647;
+    }
+    *out = cast<int>(value);
+    *index = i;
+    return true;
+}
+
+# PHP's Argon2 get_info: sscanf("$argon2id$v=%ld$m=%ld,t=%ld,p=%ld")
+# over the defaults memory_cost 65536, time_cost 4 and threads 1.
+frame hashArgonInfo(hashed: string, algo: string) ret HashInfo {
+    local info: HashInfo = HashInfo { algo: algo, algoName: algo, cost: -1, memoryCost: 65536, timeCost: 4, threads: 1 };
+    local index: long = strlen(algo) + 2;
+    local version: int = 0;
+    if (hashScanNumber(hashed, &index, "v=", &version) && hashScanNumber(hashed, &index, "$m=", &info.memoryCost) && hashScanNumber(hashed, &index, ",t=", &info.timeCost)) {
+        hashScanNumber(hashed, &index, ",p=", &info.threads);
+    }
+    return info;
 }
 
 frame hashInfo(hashed: string) ret HashInfo {
-    if ((hashed != nullptr) && (strlen(hashed) == 60) && (strncmp(hashed, "$2y", 3) == 0)) {
-        return HashInfo { algo: "2y", algoName: "bcrypt", cost: hashBcryptCost(hashed) };
+    local unknown: HashInfo = HashInfo { algo: nullptr, algoName: "unknown", cost: -1, memoryCost: -1, timeCost: -1, threads: -1 };
+    if (hashed == nullptr) {
+        return unknown;
     }
-    return HashInfo { algo: nullptr, algoName: "unknown", cost: -1 };
+    if ((strlen(hashed) == 60) && (strncmp(hashed, "$2y$", 4) == 0)) {
+        return HashInfo { algo: "2y", algoName: "bcrypt", cost: hashBcryptCost(hashed), memoryCost: -1, timeCost: -1, threads: -1 };
+    }
+    if (strncmp(hashed, "$argon2id$", 10) == 0) {
+        return hashArgonInfo(hashed, "argon2id");
+    }
+    if (strncmp(hashed, "$argon2i$", 9) == 0) {
+        return hashArgonInfo(hashed, "argon2i");
+    }
+    return unknown;
 }
 
 # The integer setting `key`, or `fallback` when it is missing or null.
@@ -150,53 +259,88 @@ frame hashConfigBool(key: string, variable: string, fallback: bool) ret bool {
     return (strcmp(text, "true") == 0) || (strcmp(text, "(true)") == 0) || (strcmp(text, "1") == 0);
 }
 
-# A hashing driver: Laravel's BcryptHasher. The argon and argon2id drivers
-# need libargon2 and are not available; using one throws Laravel's
-# "Argon2 hashing not supported.".
+# A hashing driver: Laravel's BcryptHasher, ArgonHasher ("argon",
+# Argon2i) or Argon2IdHasher ("argon2id"). The Argon2 drivers behave as
+# PHP's sodium-backed password_hash(): only one thread is supported.
 struct Hasher {
     driver: String,
     rounds: int,
     verifyAlgorithm: bool,
-    # Longest value make() accepts, or 0 for no limit.
+    # Longest value make() accepts, or 0 for no limit (bcrypt only).
     limit: int,
+    # Argon2 memory cost in KiB, time cost and threads.
+    memory: int,
+    time: int,
+    threads: int,
 
     # BcryptHasher with `rounds` (Laravel's default is 12), no algorithm
     # check and no limit.
     frame bcrypt(rounds: int) ret Hasher {
-        return Hasher { driver: String.new("bcrypt"), rounds: rounds, verifyAlgorithm: false, limit: 0 };
+        return Hasher { driver: String.new("bcrypt"), rounds: rounds, verifyAlgorithm: false, limit: 0, memory: 1024, time: 2, threads: 1 };
     }
 
-    # HashManager's default driver from config/hashing.php, with the
-    # framework defaults: bcrypt, 12 rounds, verify on, no limit.
+    # ArgonHasher (Argon2i) with the given memory (KiB), time and threads,
+    # and no algorithm check.
+    frame argon(memory: int, time: int, threads: int) ret Hasher {
+        return Hasher { driver: String.new("argon"), rounds: 12, verifyAlgorithm: false, limit: 0, memory: memory, time: time, threads: threads };
+    }
+
+    # Argon2IdHasher with the given memory (KiB), time and threads, and no
+    # algorithm check.
+    frame argon2id(memory: int, time: int, threads: int) ret Hasher {
+        return Hasher { driver: String.new("argon2id"), rounds: 12, verifyAlgorithm: false, limit: 0, memory: memory, time: time, threads: threads };
+    }
+
+    # HashManager's default driver from config/hashing.php. Bcrypt uses
+    # the hashing.bcrypt options (12 rounds, verify on, no limit), the
+    # Argon2 drivers the hashing.argon options, falling back to
+    # ArgonHasher's own defaults (1024 KiB, time 2, 2 threads, verify on)
+    # for missing keys.
     frame fromConfig() ret Hasher {
         local driver: string = configTextOr("hashing.driver", "HASH_DRIVER", "bcrypt");
-        if ((strcmp(driver, "bcrypt") != 0) && (strcmp(driver, "argon") != 0) && (strcmp(driver, "argon2id") != 0)) {
-            local message: StringBuilder = StringBuilder.new(64);
-            message.append("Driver [");
-            message.append(driver);
-            message.append("] not supported.");
-            hashRaise(&message);
+        if (strcmp(driver, "bcrypt") == 0) {
+            return Hasher { driver: String.new(driver), rounds: hashConfigInt("hashing.bcrypt.rounds", "BCRYPT_ROUNDS", 12), verifyAlgorithm: hashConfigBool("hashing.bcrypt.verify", "HASH_VERIFY", true), limit: hashConfigInt("hashing.bcrypt.limit", "BCRYPT_LIMIT", 0), memory: 1024, time: 2, threads: 1 };
         }
-        return Hasher { driver: String.new(driver), rounds: hashConfigInt("hashing.bcrypt.rounds", "BCRYPT_ROUNDS", 12), verifyAlgorithm: hashConfigBool("hashing.bcrypt.verify", "HASH_VERIFY", true), limit: hashConfigInt("hashing.bcrypt.limit", "BCRYPT_LIMIT", 0) };
+        if ((strcmp(driver, "argon") == 0) || (strcmp(driver, "argon2id") == 0)) {
+            return Hasher { driver: String.new(driver), rounds: 12, verifyAlgorithm: hashConfigBool("hashing.argon.verify", "HASH_VERIFY", true), limit: 0, memory: hashConfigInt("hashing.argon.memory", "ARGON_MEMORY", 1024), time: hashConfigInt("hashing.argon.time", "ARGON_TIME", 2), threads: hashConfigInt("hashing.argon.threads", "ARGON_THREADS", 2) };
+        }
+        local message: StringBuilder = StringBuilder.new(64);
+        message.append("Driver [");
+        message.append(driver);
+        message.append("] not supported.");
+        hashRaise(&message);
+        return Hasher.bcrypt(12);
     }
 
     frame destroy(this: *Hasher) {
         this.driver.destroy();
     }
 
-    frame requireBcrypt(this: *Hasher) {
-        if (strcmp(this.driver.toString(), "bcrypt") != 0) {
-            throw "Argon2 hashing not supported.";
-        }
+    frame isBcrypt(this: *Hasher) ret bool {
+        return strcmp(this.driver.toString(), "bcrypt") == 0;
     }
 
-    # Hash::make(): password_hash($value, PASSWORD_BCRYPT, ['cost' =>
-    # rounds]) with a random salt.
+    # The password_get_info() algoName this driver produces.
+    frame algorithmName(this: *Hasher) ret string {
+        if (this.isBcrypt()) {
+            return "bcrypt";
+        }
+        if (strcmp(this.driver.toString(), "argon") == 0) {
+            return "argon2i";
+        }
+        return "argon2id";
+    }
+
+    # Hash::make(): password_hash() with a random salt. Bcrypt uses the
+    # cost `rounds`; Argon2 the memory_cost, time_cost and threads
+    # options.
     frame make(this: *Hasher, value: string) ret String {
-        this.requireBcrypt();
         local text: string = value;
         if (text == nullptr) {
             text = "";
+        }
+        if (!this.isBcrypt()) {
+            return this.makeArgon(text);
         }
         if ((this.limit > 0) && (strlen(text) > cast<long>(this.limit))) {
             local message: StringBuilder = StringBuilder.new(96);
@@ -225,34 +369,77 @@ struct Hasher {
         return hashed;
     }
 
-    # Hash::check(): false for an empty hash; with verify on, a hash that
-    # is not bcrypt throws "This password does not use the Bcrypt
-    # algorithm."; otherwise password_verify().
+    # password_hash($value, PASSWORD_ARGON2I/ID, [...]) through the sodium
+    # extension: its option checks and messages, then
+    # crypto_pwhash_str_alg with memory * 1024 bytes and `time` passes.
+    frame makeArgon(this: *Hasher, text: string) ret String {
+        # crypto_pwhash_MEMLIMIT_MIN is 8192 bytes, OPSLIMIT_MIN is 1.
+        if (this.memory < 8) {
+            throw "Memory cost is outside of allowed memory range";
+        }
+        if (this.time < 1) {
+            throw "Time cost is outside of allowed time range";
+        }
+        if (this.threads != 1) {
+            throw "A thread value other than 1 is not supported by this implementation";
+        }
+        hashSodium();
+        local algorithm: int = HASH_ALG_ARGON2ID;
+        if (strcmp(this.driver.toString(), "argon") == 0) {
+            algorithm = HASH_ALG_ARGON2I;
+        }
+        local out: u8[128];
+        local status: int = HASH_SODIUM_STR(&out[0], text, cast<ulong>(strlen(text)), cast<ulong>(this.time), cast<ulong>(this.memory) * cast<ulong>(1024), algorithm);
+        if (status != 0) {
+            throw "Argon2 hashing not supported.";
+        }
+        return String.new(cast<string>(&out[0]));
+    }
+
+    # Hash::check(): false for an empty hash; with verify on, a hash of
+    # another algorithm throws "This password does not use the Bcrypt
+    # algorithm." (or Argon2i, Argon2id); otherwise password_verify().
     frame check(this: *Hasher, value: string, hashed: string) ret bool {
         if ((hashed == nullptr) || (hashed[0] == 0)) {
             return false;
         }
-        this.requireBcrypt();
-        if (this.verifyAlgorithm && (strcmp(hashInfo(hashed).algoName, "bcrypt") != 0)) {
-            throw "This password does not use the Bcrypt algorithm.";
+        if (this.verifyAlgorithm && (strcmp(hashInfo(hashed).algoName, this.algorithmName()) != 0)) {
+            if (this.isBcrypt()) {
+                throw "This password does not use the Bcrypt algorithm.";
+            }
+            if (strcmp(this.driver.toString(), "argon") == 0) {
+                throw "This password does not use the Argon2i algorithm.";
+            }
+            throw "This password does not use the Argon2id algorithm.";
         }
         return Hash.verify(value, hashed);
     }
 
-    # Hash::needsRehash(): true unless `hashed` is bcrypt at this cost.
+    # Hash::needsRehash(): password_needs_rehash(): true when `hashed` is
+    # another algorithm or was made with other options.
     frame needsRehash(this: *Hasher, hashed: string) ret bool {
         local info: HashInfo = hashInfo(hashed);
-        if (info.algo == nullptr) {
+        if (strcmp(info.algoName, this.algorithmName()) != 0) {
             return true;
         }
-        return info.cost != this.rounds;
+        if (this.isBcrypt()) {
+            return info.cost != this.rounds;
+        }
+        return (info.memoryCost != this.memory) || (info.timeCost != this.time) || (info.threads != this.threads);
     }
 
-    # Hash::verifyConfiguration(): a bcrypt hash whose cost does not
-    # exceed this hasher's rounds.
+    # Hash::verifyConfiguration(): a hash of this driver's algorithm whose
+    # cost (bcrypt) or memory, time and threads (Argon2) do not exceed
+    # this hasher's.
     frame verifyConfiguration(this: *Hasher, hashed: string) ret bool {
         local info: HashInfo = hashInfo(hashed);
-        return (strcmp(info.algoName, "bcrypt") == 0) && (info.cost >= 0) && (info.cost <= this.rounds);
+        if (strcmp(info.algoName, this.algorithmName()) != 0) {
+            return false;
+        }
+        if (this.isBcrypt()) {
+            return (info.cost >= 0) && (info.cost <= this.rounds);
+        }
+        return (info.memoryCost <= this.memory) && (info.timeCost <= this.time) && (info.threads <= this.threads);
     }
 
     # Hash::isHashed(): password_get_info() recognizes the algorithm.
@@ -266,6 +453,22 @@ struct Hasher {
 
     frame setRounds(this: *Hasher, rounds: int) ret *Hasher {
         this.rounds = rounds;
+        return this;
+    }
+
+    # ArgonHasher::setMemory, setTime and setThreads.
+    frame setMemory(this: *Hasher, memory: int) ret *Hasher {
+        this.memory = memory;
+        return this;
+    }
+
+    frame setTime(this: *Hasher, time: int) ret *Hasher {
+        this.time = time;
+        return this;
+    }
+
+    frame setThreads(this: *Hasher, threads: int) ret *Hasher {
+        this.threads = threads;
         return this;
     }
 }
@@ -316,9 +519,10 @@ struct Hash {
         return hashInfo(hashed);
     }
 
-    # password_verify(): crypt() the value with the hash as its setting
-    # and compare in constant time. Any crypt(3) scheme libcrypt knows is
-    # accepted, as PHP's crypt() fallback does.
+    # password_verify(): Argon2 hashes are checked with libsodium's
+    # crypto_pwhash_str_verify; anything else is crypt()ed with the hash
+    # as its setting and compared in constant time, so any crypt(3)
+    # scheme libcrypt knows is accepted, as PHP's crypt() fallback does.
     frame verify(value: string, hashed: string) ret bool {
         if ((hashed == nullptr) || (hashed[0] == 0)) {
             return false;
@@ -326,6 +530,10 @@ struct Hash {
         local text: string = value;
         if (text == nullptr) {
             text = "";
+        }
+        if (hashIsArgon(hashed)) {
+            hashSodium();
+            return HASH_SODIUM_VERIFY(hashed, text, cast<ulong>(strlen(text))) == 0;
         }
         local computed: String = hashCrypt(text, hashed);
         local computedOwner: *String = &computed;
