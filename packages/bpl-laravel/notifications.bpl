@@ -58,6 +58,8 @@ struct WireNotification {
     hasCustom: bool,
     payload: string,
     hasPayload: bool,
+    view: string,
+    hasView: bool,
 }
 
 struct QueuedNotification {
@@ -142,6 +144,65 @@ frame same(left: string, right: string) ret bool {
     return strcmp(left, right) == 0;
 }
 
+frame lineBlank(ch: char) ret bool {
+    return (ch == ' ') || (ch == '\t') || (ch == '\n') || (ch == '\r') || (ch == cast<char>(11)) || (ch == cast<char>(0));
+}
+
+# SimpleMessage::formatLine: trim(implode(' ', array_map('trim',
+# preg_split('/\r\n|\r|\n/', $line)))).
+frame formatLine(text: string) ret String {
+    local out: StringBuilder = StringBuilder.new(64);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    local start: int = 0;
+    local first: bool = true;
+    loop {
+        local end: int = start;
+        loop ((text[end] != 0) && (text[end] != '\n') && (text[end] != '\r')) {
+            end = end + 1;
+        }
+        local left: int = start;
+        local right: int = end;
+        loop ((left < right) && lineBlank(text[left])) {
+            left = left + 1;
+        }
+        loop ((right > left) && lineBlank(text[right - 1])) {
+            right = right - 1;
+        }
+        if (!first) {
+            out.appendChar(' ');
+        }
+        first = false;
+        loop (local i: int = left; i < right; i = i + 1) {
+            out.appendChar(text[i]);
+        }
+        if (text[end] == 0) {
+            break;
+        }
+        if ((text[end] == '\r') && (text[end + 1] == '\n')) {
+            end = end + 1;
+        }
+        start = end + 1;
+    }
+    # The outer trim removes the spaces that empty lines leave at the ends.
+    local joined: string = out.toString();
+    local head: int = 0;
+    local tail: int = out.len();
+    loop ((head < tail) && (joined[head] == ' ')) {
+        head = head + 1;
+    }
+    loop ((tail > head) && (joined[tail - 1] == ' ')) {
+        tail = tail - 1;
+    }
+    local trimmed: StringBuilder = StringBuilder.new((tail - head) + 1);
+    loop (local i: int = head; i < tail; i = i + 1) {
+        trimmed.appendChar(joined[i]);
+    }
+    local result: String = String.new(trimmed.toString());
+    trimmed.destroy();
+    return result;
+}
+
 # Who receives a notification: Laravel's notifiable model, named by its
 # morph type and key, with the address the mail channel routes to.
 struct Notifiable {
@@ -186,6 +247,9 @@ struct Notification {
     actionUrl: String,
     custom: *MailMessage,
     payload: String,
+    # The Markdown view MailMessage::markdown() names, or nullptr for
+    # notifications::email.
+    view: String,
 
     # `kind` is the notification's type, such as "App\\Notifications\\InvoicePaid"
     # or "InvoicePaid"; assertions match it.
@@ -193,7 +257,7 @@ struct Notification {
         if ((kind == nullptr) || (kind[0] == 0)) {
             throw "Notification type is required";
         }
-        return Notification { kind: String.new(kind), channels: 0, level: String.new("info"), title: String.new(nullptr), greet: String.new(nullptr), salute: String.new(nullptr), introLines: Array<String>.new(2), outroLines: Array<String>.new(2), actionText: String.new(nullptr), actionUrl: String.new(nullptr), custom: nullptr, payload: String.new(nullptr) };
+        return Notification { kind: String.new(kind), channels: 0, level: String.new("info"), title: String.new(nullptr), greet: String.new(nullptr), salute: String.new(nullptr), introLines: Array<String>.new(2), outroLines: Array<String>.new(2), actionText: String.new(nullptr), actionUrl: String.new(nullptr), custom: nullptr, payload: String.new(nullptr), view: String.new(nullptr) };
     }
 
     frame destroy(this: *Notification) {
@@ -208,6 +272,7 @@ struct Notification {
         this.actionUrl.destroy();
         this.clearCustom();
         this.payload.destroy();
+        this.view.destroy();
     }
 
     frame clearCustom(this: *Notification) {
@@ -281,16 +346,33 @@ struct Notification {
 
     # A paragraph: before the action button it is an intro line, after it
     # an outro line, as in Laravel's SimpleMessage.
+    # Adds a line as SimpleMessage::formatLine does: each of its lines is
+    # trimmed and they are joined with spaces.
     frame line(this: *Notification, text: string) ret *Notification {
         if (text == nullptr) {
             return this;
         }
+        local formatted: String = formatLine(text);
         if (this.actionText.data == nullptr) {
-            this.introLines.push(String.new(text));
+            this.introLines.push(formatted);
         } else {
-            this.outroLines.push(String.new(text));
+            this.outroLines.push(formatted);
         }
         return this;
+    }
+
+    # MailMessage::markdown($view): renders `view` instead of
+    # notifications::email when the notifier renders Markdown mail
+    # (MailMarkdown.forNotifications). The view reads the same data.
+    frame markdown(this: *Notification, view: string) ret *Notification {
+        if ((view == nullptr) || (view[0] == 0)) {
+            throw "Notification markdown view is required";
+        }
+        return this.replace(&this.view, view);
+    }
+
+    frame markdownView(this: *Notification) ret string {
+        return this.view.data;
     }
 
     frame lineIf(this: *Notification, condition: bool, text: string) ret *Notification {
@@ -545,6 +627,9 @@ frame notificationClock() ret long {
     return time(nullptr);
 }
 
+frame noMailRenderer(_notification: *Notification, _message: *MailMessage) {
+}
+
 # Laravel's notification sender (Notification::send and $user->notify) with
 # the database notification queries of the Notifiable trait.
 struct Notifier {
@@ -554,11 +639,15 @@ struct Notifier {
     faking: bool,
     records: Array<SentNotification>,
     clock: Func<long>(),
+    # Renders the mail channel's simple messages as Markdown mail
+    # (MailMarkdown.forNotifications); rendersMail says whether it is set.
+    mailRenderer: Lambda<void>(*Notification, *MailMessage),
+    rendersMail: bool,
 
     # `mailer` and `db` are borrowed and may be null when the channel that
     # needs them is not used. The app name signs the default salutation.
     frame new(mailer: *Mailer, db: *SQLite) ret Notifier {
-        return Notifier { mailer: mailer, db: db, appName: String.new(configTextOr("app.name", "APP_NAME", "Laravel")), faking: false, records: Array<SentNotification>.new(0), clock: notificationClock };
+        return Notifier { mailer: mailer, db: db, appName: String.new(configTextOr("app.name", "APP_NAME", "Laravel")), faking: false, records: Array<SentNotification>.new(0), clock: notificationClock, mailRenderer: cast<Lambda<void>(*Notification, *MailMessage)>(noMailRenderer), rendersMail: false };
     }
 
     frame destroy(this: *Notifier) {
@@ -577,6 +666,13 @@ struct Notifier {
 
     frame useClock(this: *Notifier, clock: Func<long>()) {
         this.clock = clock;
+    }
+
+    # Renders each simple mail message with `renderer`, which sets its HTML
+    # and text bodies, as Laravel's MailChannel renders notifications::email.
+    frame renderMailWith(this: *Notifier, renderer: Lambda<void>(*Notification, *MailMessage)) {
+        this.mailRenderer = renderer;
+        this.rendersMail = true;
     }
 
     frame useAppName(this: *Notifier, name: string) {
@@ -654,7 +750,7 @@ struct Notifier {
         if (notification.custom != nullptr) {
             custom = notification.custom.toJson();
         }
-        local job: QueuedNotification = QueuedNotification { id: id, channel: channel, notifiable: WireNotifiable { morphType: notifiable.morphType.data, id: notifiable.id, email: blank(notifiable.email.data), hasEmail: notifiable.email.data != nullptr, name: blank(notifiable.name.data), hasName: notifiable.name.data != nullptr }, notification: WireNotification { kind: notification.kind.data, level: notification.level.data, title: blank(notification.title.data), hasTitle: notification.title.data != nullptr, greet: blank(notification.greet.data), hasGreet: notification.greet.data != nullptr, salute: blank(notification.salute.data), hasSalute: notification.salute.data != nullptr, introLines: borrowedStrings(&notification.introLines), outroLines: borrowedStrings(&notification.outroLines), actionText: blank(notification.actionText.data), actionUrl: blank(notification.actionUrl.data), hasAction: notification.actionText.data != nullptr, custom: blank(custom.data), hasCustom: custom.data != nullptr, payload: blank(notification.payload.data), hasPayload: notification.payload.data != nullptr } };
+        local job: QueuedNotification = QueuedNotification { id: id, channel: channel, notifiable: WireNotifiable { morphType: notifiable.morphType.data, id: notifiable.id, email: blank(notifiable.email.data), hasEmail: notifiable.email.data != nullptr, name: blank(notifiable.name.data), hasName: notifiable.name.data != nullptr }, notification: WireNotification { kind: notification.kind.data, level: notification.level.data, title: blank(notification.title.data), hasTitle: notification.title.data != nullptr, greet: blank(notification.greet.data), hasGreet: notification.greet.data != nullptr, salute: blank(notification.salute.data), hasSalute: notification.salute.data != nullptr, introLines: borrowedStrings(&notification.introLines), outroLines: borrowedStrings(&notification.outroLines), actionText: blank(notification.actionText.data), actionUrl: blank(notification.actionUrl.data), hasAction: notification.actionText.data != nullptr, custom: blank(custom.data), hasCustom: custom.data != nullptr, payload: blank(notification.payload.data), hasPayload: notification.payload.data != nullptr, view: blank(notification.view.data), hasView: notification.view.data != nullptr } };
         local json: String = JSON.stringify<QueuedNotification>(&job);
         job.notification.introLines.destroy();
         job.notification.outroLines.destroy();
@@ -684,7 +780,7 @@ struct Notifier {
         }
         local wire: *WireNotification = &job.notification;
         local notifiable: Notifiable = Notifiable { morphType: String.new(job.notifiable.morphType), id: job.notifiable.id, email: String.new(present(job.notifiable.email, job.notifiable.hasEmail)), name: String.new(present(job.notifiable.name, job.notifiable.hasName)) };
-        local notification: Notification = Notification { kind: String.new(wire.kind), channels: job.channel, level: String.new(wire.level), title: String.new(present(wire.title, wire.hasTitle)), greet: String.new(present(wire.greet, wire.hasGreet)), salute: String.new(present(wire.salute, wire.hasSalute)), introLines: Array<String>.new(wire.introLines.len() + 1), outroLines: Array<String>.new(wire.outroLines.len() + 1), actionText: String.new(present(wire.actionText, wire.hasAction)), actionUrl: String.new(present(wire.actionUrl, wire.hasAction)), custom: nullptr, payload: String.new(present(wire.payload, wire.hasPayload)) };
+        local notification: Notification = Notification { kind: String.new(wire.kind), channels: job.channel, level: String.new(wire.level), title: String.new(present(wire.title, wire.hasTitle)), greet: String.new(present(wire.greet, wire.hasGreet)), salute: String.new(present(wire.salute, wire.hasSalute)), introLines: Array<String>.new(wire.introLines.len() + 1), outroLines: Array<String>.new(wire.outroLines.len() + 1), actionText: String.new(present(wire.actionText, wire.hasAction)), actionUrl: String.new(present(wire.actionUrl, wire.hasAction)), custom: nullptr, payload: String.new(present(wire.payload, wire.hasPayload)), view: String.new(present(wire.view, wire.hasView)) };
         loop (local i: int = 0; i < wire.introLines.len(); i = i + 1) {
             notification.introLines.push(String.new(wire.introLines.get(i)));
         }
@@ -720,6 +816,13 @@ struct Notifier {
         local message: MailMessage = notification.toMail(notifiable, this.appName.data);
         local owner: *MailMessage = &message;
         defer owner.destroy();
+        if (notification.custom == nullptr) {
+            if (this.rendersMail) {
+                this.mailRenderer(notification, &message);
+            } else if (notification.view.data != nullptr) {
+                throw "Markdown notification views need MailMarkdown.forNotifications";
+            }
+        }
         this.mailer.send(&message);
     }
 

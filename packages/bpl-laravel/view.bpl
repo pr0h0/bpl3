@@ -1,6 +1,6 @@
 import [Request], [Response], [Routes], [RouteInfo], [RouteGroup], [RouteDefinition] from "./index.bpl";
 import session, csrfToken, oldInput from "./session.bpl";
-import [Translator], [Replacements] from "./translation.bpl";
+import [Translator], [Replacements], makeReplacements from "./translation.bpl";
 import [ViewRecorder] from "./src/view_recorder.bpl";
 import phpIsNumericText, phpNumberText from "./src/php_value.bpl";
 import configLookup from "./src/config_store.bpl";
@@ -301,6 +301,11 @@ global EXPR_METHOD: int = 10;
 global EXPR_ESCAPE: int = 11;
 # An attribute value with echoes: `args` are concatenated.
 global EXPR_INTERPOLATE: int = 12;
+# PHP's match: `left` is the subject, `args` the arm results and `keys`
+# each arm's conditions as an EXPR_ARRAY, or nullptr for `default`.
+global EXPR_MATCH: int = 13;
+# Array access: `left[right]`.
+global EXPR_INDEX: int = 14;
 
 global OP_OR: int = 1;
 global OP_AND: int = 2;
@@ -674,6 +679,22 @@ struct ExprParser {
         loop {
             this.skip();
             local member: bool = false;
+            if (this.peek() == '[') {
+                this.position = this.position + 1;
+                local index: *Expr = newExpr(EXPR_INDEX);
+                index.left = expr;
+                try {
+                    index.right = this.parse();
+                    if (!this.accept("]")) {
+                        this.fail();
+                    }
+                } catch (message: string) {
+                    freeExpr(index);
+                    throw message;
+                }
+                expr = index;
+                continue;
+            }
             if ((this.peek() == '-') && (this.at(1) == '>')) {
                 this.position = this.position + 2;
                 member = true;
@@ -821,6 +842,10 @@ struct ExprParser {
             name = String.new(qualified.toString());
             qualified.destroy();
         }
+        if ((strcmp(name.data, "match") == 0) && this.accept("(")) {
+            name.destroy();
+            return this.matchArms();
+        }
         if ((strcmp(name.data, "true") == 0) || (strcmp(name.data, "false") == 0) || (strcmp(name.data, "null") == 0)) {
             local literal: *Expr = newExpr(EXPR_LITERAL);
             if (strcmp(name.data, "null") != 0) {
@@ -841,6 +866,51 @@ struct ExprParser {
             throw message;
         }
         return call;
+    }
+
+    # match ($subject) { a, b => x, default => y } after "match(".
+    frame matchArms(this: *ExprParser) ret *Expr {
+        local expr: *Expr = newExpr(EXPR_MATCH);
+        try {
+            expr.left = this.parse();
+            if (!this.accept(")") || !this.accept("{")) {
+                this.fail();
+            }
+            loop (!this.accept("}")) {
+                this.skip();
+                if (startsAt(this.text, this.position, "default") && !identifierPart(this.at(7))) {
+                    this.position = this.position + 7;
+                    expr.keys.push(nullptr);
+                } else {
+                    local conditions: *Expr = newExpr(EXPR_ARRAY);
+                    expr.keys.push(conditions);
+                    loop {
+                        conditions.args.push(this.parse());
+                        if (!this.accept(",")) {
+                            break;
+                        }
+                        this.skip();
+                        if (startsAt(this.text, this.position, "=>")) {
+                            break;
+                        }
+                    }
+                }
+                if (!this.accept("=>")) {
+                    this.fail();
+                }
+                expr.args.push(this.parse());
+                if (!this.accept(",")) {
+                    if (!this.accept("}")) {
+                        this.fail();
+                    }
+                    break;
+                }
+            }
+        } catch (message: string) {
+            freeExpr(expr);
+            throw message;
+        }
+        return expr;
     }
 
     # Parses call arguments after the opening parenthesis.
@@ -938,6 +1008,9 @@ global NODE_FLAG: int = 25;
 global NODE_FOR: int = 26;
 # @aware: `expr` is the array of names and defaults.
 global NODE_AWARE: int = 27;
+# A PHP statement from @php or <?php: assigns `expr` to the variable
+# `keyName`, or evaluates it when keyName is null.
+global NODE_ASSIGN: int = 28;
 
 # Iterations allowed for one @for or @while, standing in for PHP's
 # execution time limit.
@@ -1069,9 +1142,9 @@ frame splitOn(text: string, start: int, end: int, separator: char, out: *Array<i
         }
         if ((ch == '\'') || (ch == '"')) {
             quote = ch;
-        } else if ((ch == '(') || (ch == '[')) {
+        } else if ((ch == '(') || (ch == '[') || (ch == '{')) {
             depth = depth + 1;
-        } else if ((ch == ')') || (ch == ']')) {
+        } else if ((ch == ')') || (ch == ']') || (ch == '}')) {
             depth = depth - 1;
         } else if ((ch == separator) && (depth == 0)) {
             out.push(segment);
@@ -1081,6 +1154,63 @@ frame splitOn(text: string, start: int, end: int, separator: char, out: *Array<i
     }
     out.push(segment);
     out.push(end);
+}
+
+# The PHP code in source[start, end) with its comments blanked out, so
+# statement splitting and parsing see only code.
+frame phpCode(source: string, start: int, end: int) ret String {
+    local out: StringBuilder = StringBuilder.new((end - start) + 1);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    local quote: char = cast<char>(0);
+    local i: int = start;
+    loop (i < end) {
+        local ch: char = source[i];
+        if (quote != 0) {
+            out.appendChar(ch);
+            if ((ch == '\\') && ((i + 1) < end)) {
+                out.appendChar(source[i + 1]);
+                i = i + 2;
+                continue;
+            }
+            if (ch == quote) {
+                quote = cast<char>(0);
+            }
+            i = i + 1;
+            continue;
+        }
+        if ((ch == '\'') || (ch == '"')) {
+            quote = ch;
+            out.appendChar(ch);
+            i = i + 1;
+            continue;
+        }
+        if (((ch == '/') && ((i + 1) < end) && (source[i + 1] == '/')) || ((ch == '#') && (((i + 1) >= end) || (source[i + 1] != '[')))) {
+            loop ((i < end) && (source[i] != '\n')) {
+                out.appendChar(' ');
+                i = i + 1;
+            }
+            continue;
+        }
+        if ((ch == '/') && ((i + 1) < end) && (source[i + 1] == '*')) {
+            local close: int = findToken(source, i + 2, "*/");
+            if ((close < 0) || ((close + 2) > end)) {
+                throw "Unclosed comment in a PHP block";
+            }
+            loop (i < (close + 2)) {
+                if (source[i] == '\n') {
+                    out.appendChar('\n');
+                } else {
+                    out.appendChar(' ');
+                }
+                i = i + 1;
+            }
+            continue;
+        }
+        out.appendChar(ch);
+        i = i + 1;
+    }
+    return String.new(out.toString());
 }
 
 # A quoted string literal argument such as 'layouts.app'.
@@ -1417,9 +1547,113 @@ struct TemplateParser {
     }
 
     # Directive arguments are the balanced parenthesized text after the name.
+    # The statements of a @php or <?php block: `$name = expr;`, the
+    # compound forms `.=`, `+=`, `-=`, `*=`, `/=` and `??=`, and expressions
+    # evaluated for nothing; `echo a, b;` writes its values unescaped.
+    # `//`, `#` and `/* */` comments are skipped.
+    frame phpStatements(this: *TemplateParser, start: int, end: int) {
+        local code: String = phpCode(this.source, start, end);
+        local codeOwner: *String = &code;
+        defer codeOwner.destroy();
+        local text: string = code.data;
+        local statements: Array<int> = Array<int>.new(4);
+        local statementsOwner: *Array<int> = &statements;
+        defer statementsOwner.destroy();
+        splitOn(text, 0, end - start, ';', &statements);
+        loop (local i: int = 0; i < statements.len(); i = i + 2) {
+            local first: int = statements.get(i);
+            local last: int = statements.get(i + 1);
+            loop ((first < last) && isBlank(text[first])) {
+                first = first + 1;
+            }
+            loop ((last > first) && isBlank(text[last - 1])) {
+                last = last - 1;
+            }
+            if (first == last) {
+                continue;
+            }
+            if (startsAt(text, first, "echo") && ((first + 4) < last) && !identifierPart(text[first + 4])) {
+                local values: Array<int> = Array<int>.new(2);
+                local valuesOwner: *Array<int> = &values;
+                defer valuesOwner.destroy();
+                splitOn(text, first + 4, last, ',', &values);
+                loop (local v: int = 0; v < values.len(); v = v + 2) {
+                    local echoed: *Node = newNode(NODE_RAW, this.line);
+                    this.append(echoed);
+                    echoed.expr = parseExpression(text, values.get(v), values.get(v + 1));
+                }
+                continue;
+            }
+            local statement: *Node = newNode(NODE_ASSIGN, this.line);
+            this.append(statement);
+            local at: int = first;
+            if ((text[at] == '$') && identifierStart(text[at + 1])) {
+                local nameEnd: int = at + 1;
+                loop (identifierPart(text[nameEnd])) {
+                    nameEnd = nameEnd + 1;
+                }
+                local operator: int = nameEnd;
+                loop ((operator < last) && isBlank(text[operator])) {
+                    operator = operator + 1;
+                }
+                local op: int = -1;
+                local width: int = 0;
+                local next: char = text[operator + 1];
+                if ((text[operator] == '=') && (next != '=') && (next != '>')) {
+                    op = 0;
+                    width = 1;
+                } else if (next == '=') {
+                    local symbol: char = text[operator];
+                    width = 2;
+                    if (symbol == '.') {
+                        op = OP_CONCAT;
+                    } else if (symbol == '+') {
+                        op = OP_ADD;
+                    } else if (symbol == '-') {
+                        op = OP_SUBTRACT;
+                    } else if (symbol == '*') {
+                        op = OP_MULTIPLY;
+                    } else if (symbol == '/') {
+                        op = OP_DIVIDE;
+                    }
+                } else if (startsAt(text, operator, "??=")) {
+                    op = OP_COALESCE;
+                    width = 3;
+                }
+                if (op >= 0) {
+                    statement.keyName = copyRange(text, at + 1, nameEnd);
+                    local value: *Expr = parseExpression(text, operator + width, last);
+                    if (op == 0) {
+                        statement.expr = value;
+                    } else {
+                        local current: *Expr = newExpr(EXPR_VARIABLE);
+                        current.name = String.new(statement.keyName.data);
+                        local combined: *Expr = newExpr(EXPR_BINARY);
+                        combined.op = op;
+                        combined.left = current;
+                        combined.right = value;
+                        statement.expr = combined;
+                    }
+                    continue;
+                }
+            }
+            statement.expr = parseExpression(text, first, last);
+        }
+    }
+
     frame directive(this: *TemplateParser, name: String, argsStart: int, argsEnd: int, hasArgs: bool) {
         local n: string = name.data;
         local line: int = this.line;
+        if (strcmp(n, "php") == 0) {
+            if (!hasArgs) {
+                throw "Unexpected @php";
+            }
+            this.phpStatements(argsStart, argsEnd);
+            return;
+        }
+        if (strcmp(n, "endphp") == 0) {
+            throw "Unexpected @endphp";
+        }
         if ((strcmp(n, "if") == 0) || (strcmp(n, "unless") == 0) || (strcmp(n, "isset") == 0) || (strcmp(n, "hasSection") == 0) || (strcmp(n, "error") == 0) || ((strcmp(n, "empty") == 0) && hasArgs)) {
             if (!hasArgs) {
                 throw "Blade directive expects arguments";
@@ -2284,6 +2518,29 @@ struct TemplateParser {
                     continue;
                 }
             }
+            if (startsAt(this.source, p, "<?php") || startsAt(this.source, p, "<?=")) {
+                # Raw PHP blocks: statements, or <?= an unescaped echo.
+                local closeTag: int = findToken(this.source, p + 3, "?>");
+                if (closeTag < 0) {
+                    throw "Unclosed PHP block";
+                }
+                this.flushText();
+                if (this.source[p + 2] == '=') {
+                    local shortEcho: *Node = newNode(NODE_RAW, this.line);
+                    this.append(shortEcho);
+                    local echoEnd: int = closeTag;
+                    loop ((echoEnd > (p + 3)) && (isBlank(this.source[echoEnd - 1]) || (this.source[echoEnd - 1] == ';'))) {
+                        echoEnd = echoEnd - 1;
+                    }
+                    shortEcho.expr = parseExpression(this.source, p + 3, echoEnd);
+                } else {
+                    this.phpStatements(p + 5, closeTag);
+                }
+                this.advance((closeTag + 2) - p);
+                # PHP's closing tag consumes the newline after it.
+                this.skipNewline();
+                continue;
+            }
             if ((ch == '@') && (this.source[p + 1] == '@')) {
                 this.addText('@');
                 this.advance(2);
@@ -2300,6 +2557,22 @@ struct TemplateParser {
                 if (!this.known(name.data)) {
                     this.addText(ch);
                     this.advance(1);
+                    continue;
+                }
+                local afterName: int = end;
+                loop ((this.source[afterName] == ' ') || (this.source[afterName] == '\t')) {
+                    afterName = afterName + 1;
+                }
+                if ((strcmp(name.data, "php") == 0) && (this.source[afterName] != '(')) {
+                    # @php ... @endphp compiles to one PHP block.
+                    local phpEnd: int = findToken(this.source, end, "@endphp");
+                    if (phpEnd < 0) {
+                        throw "Unclosed Blade @php";
+                    }
+                    this.flushText();
+                    this.phpStatements(end, phpEnd);
+                    this.advance((phpEnd + 7) - p);
+                    this.skipNewline();
                     continue;
                 }
                 if (strcmp(name.data, "verbatim") == 0) {
@@ -2814,6 +3087,49 @@ struct RenderContext {
         if (expr.kind == EXPR_ARRAY) {
             this.fail("Array literals are only supported as directive and attribute method arguments");
         }
+        if (expr.kind == EXPR_INDEX) {
+            # $list[0] reads an element; $value['name'] a field, as for ->.
+            local container: Value = this.evaluateMode(expr.left, soft);
+            local key: Value = this.evaluate(expr.right);
+            if (key.kind == VALUE_INT) {
+                local sequence: Sequence = sequenceOf(container);
+                if (sequence.valid) {
+                    if ((key.number >= 0) && (key.number < cast<long>(sequence.count))) {
+                        return elementAt(sequence, cast<int>(key.number));
+                    }
+                    if (!soft) {
+                        this.fail("Undefined array key");
+                    }
+                    return nullValue();
+                }
+            }
+            if (container.kind == VALUE_NULL) {
+                return nullValue();
+            }
+            local name: Value = this.stringify(key);
+            return this.member(container, name.text, soft);
+        }
+        if (expr.kind == EXPR_MATCH) {
+            # Arms compare with ===, in order; only the chosen result runs.
+            local subject: Value = this.evaluate(expr.left);
+            local fallback: int = -1;
+            loop (local i: int = 0; i < expr.keys.len(); i = i + 1) {
+                local conditions: *Expr = expr.keys.get(i);
+                if (conditions == nullptr) {
+                    fallback = i;
+                    continue;
+                }
+                loop (local j: int = 0; j < conditions.args.len(); j = j + 1) {
+                    if (this.equal(subject, this.evaluate(conditions.args.get(j)), true)) {
+                        return this.evaluate(expr.args.get(i));
+                    }
+                }
+            }
+            if (fallback < 0) {
+                this.fail("Unhandled match case");
+            }
+            return this.evaluate(expr.args.get(fallback));
+        }
         local op: int = expr.op;
         if (op == OP_COALESCE) {
             local candidate: Value = this.evaluateMode(expr.left, true);
@@ -3149,12 +3465,7 @@ struct RenderContext {
             first = 2;
         }
         this.argumentCount(expr, first, first + 1);
-        if (this.views.translator == nullptr) {
-            # Without language files, __('key') is the key, as Laravel's
-            # translator returns it.
-            if (!choice && (expr.args.len() == 1)) {
-                return this.stringify(this.evaluate(expr.args.get(0)));
-            }
+        if ((this.views.translator == nullptr) && choice) {
             this.fail("Translation helpers require Views.useTranslator()");
         }
         local key: Value = this.stringify(this.evaluate(expr.args.get(0)));
@@ -3196,6 +3507,15 @@ struct RenderContext {
                 }
                 replace.set(name.text, text);
             }
+        }
+        if (this.views.translator == nullptr) {
+            # Without language files, __('key') is the key with its
+            # replacements, as Laravel's translator returns it.
+            local keyText: string = key.text;
+            if (keyText == nullptr) {
+                keyText = "";
+            }
+            return this.keep(makeReplacements(keyText, &replace, nullptr));
         }
         try {
             if (choice) {
@@ -3404,6 +3724,8 @@ struct RenderContext {
             this.renderClass(node, out);
         } else if (kind == NODE_AWARE) {
             this.applyAware(node);
+        } else if (kind == NODE_ASSIGN) {
+            this.assign(node);
         } else if (kind == NODE_FLAG) {
             if (truthy(this.evaluate(node.expr))) {
                 out.append(node.text.data);
@@ -3966,6 +4288,24 @@ struct RenderContext {
                 out.append(pushed.content.data);
             }
         }
+    }
+
+    # A @php statement. Assigned variables live until the enclosing view,
+    # component or loop scope ends.
+    frame assign(this: *RenderContext, node: *Node) {
+        local value: Value = this.evaluate(node.expr);
+        if (node.keyName.data == nullptr) {
+            return;
+        }
+        local i: int = this.scope.len() - 1;
+        loop (i >= this.scopeBase) {
+            if (strcmp(this.scope.getRef(i).name, node.keyName.data) == 0) {
+                this.scope.getRef(i).value = value;
+                return;
+            }
+            i = i - 1;
+        }
+        this.scope.push(Binding { name: node.keyName.data, value: value });
     }
 
     frame renderFor(this: *RenderContext, node: *Node, out: *StringBuilder) {

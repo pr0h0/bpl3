@@ -12,6 +12,8 @@
 
 import [Views] from "./view.bpl";
 import [MailMessage] from "./mail.bpl";
+import [Notification], [Notifier] from "./notifications.bpl";
+import [Array] from "std/array.bpl";
 import cssInline from "./src/css_inliner.bpl";
 import [Markdown], [MarkdownOptions] from "bpl-markdown";
 import [String] from "std/string.bpl";
@@ -39,6 +41,8 @@ frame mailMarkdownTemplates(views: *Views) {
     views.addTemplate("__mail.text.subcopy", "{{ $slot }}\n");
     views.addTemplate("__mail.text.table", "{{ $slot }}\n");
     views.addTemplate("__mail.html.themes.default", "/* Base */\n\nbody,\nbody *:not(html):not(style):not(br):not(tr):not(code) {\n    box-sizing: border-box;\n    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif,\n        'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol';\n    position: relative;\n}\n\nbody {\n    -webkit-text-size-adjust: none;\n    background-color: #ffffff;\n    color: #52525b;\n    height: 100%;\n    line-height: 1.4;\n    margin: 0;\n    padding: 0;\n    width: 100% !important;\n}\n\np,\nul,\nol,\nblockquote {\n    line-height: 1.4;\n    text-align: start;\n}\n\na {\n    color: #18181b;\n}\n\na img {\n    border: none;\n}\n\n/* Typography */\n\nh1 {\n    color: #18181b;\n    font-size: 18px;\n    font-weight: bold;\n    margin-top: 0;\n    text-align: start;\n}\n\nh2 {\n    font-size: 16px;\n    font-weight: bold;\n    margin-top: 0;\n    text-align: start;\n}\n\nh3 {\n    font-size: 14px;\n    font-weight: bold;\n    margin-top: 0;\n    text-align: left;\n}\n\np {\n    font-size: 16px;\n    line-height: 1.5em;\n    margin-top: 0;\n    text-align: left;\n}\n\np.sub {\n    font-size: 12px;\n}\n\nimg {\n    max-width: 100%;\n}\n\n/* Layout */\n\n.wrapper {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 100%;\n    background-color: #fafafa;\n    margin: 0;\n    padding: 0;\n    width: 100%;\n}\n\n.content {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 100%;\n    margin: 0;\n    padding: 0;\n    width: 100%;\n}\n\n/* Header */\n\n.header {\n    padding: 25px 0;\n    text-align: center;\n}\n\n.header a {\n    color: #18181b;\n    font-size: 19px;\n    font-weight: bold;\n    text-decoration: none;\n}\n\n/* Logo */\n\n.logo {\n    height: 75px;\n    margin-top: 15px;\n    margin-bottom: 10px;\n    max-height: 75px;\n    width: 75px;\n}\n\n/* Body */\n\n.body {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 100%;\n    background-color: #fafafa;\n    border-bottom: 1px solid #fafafa;\n    border-top: 1px solid #fafafa;\n    margin: 0;\n    padding: 0;\n    width: 100%;\n}\n\n.inner-body {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 570px;\n    background-color: #ffffff;\n    border-color: #e4e4e7;\n    border-radius: 4px;\n    border-width: 1px;\n    box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);\n    margin: 0 auto;\n    padding: 0;\n    width: 570px;\n}\n\n.inner-body a {\n    word-break: break-all;\n}\n\n/* Subcopy */\n\n.subcopy {\n    border-top: 1px solid #e4e4e7;\n    margin-top: 25px;\n    padding-top: 25px;\n}\n\n.subcopy p {\n    font-size: 14px;\n}\n\n/* Footer */\n\n.footer {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 570px;\n    margin: 0 auto;\n    padding: 0;\n    text-align: center;\n    width: 570px;\n}\n\n.footer p {\n    color: #a1a1aa;\n    font-size: 12px;\n    text-align: center;\n}\n\n.footer a {\n    color: #a1a1aa;\n    text-decoration: underline;\n}\n\n/* Tables */\n\n.table table {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 100%;\n    margin: 30px auto;\n    width: 100%;\n}\n\n.table th {\n    border-bottom: 1px solid #e4e4e7;\n    margin: 0;\n    padding-bottom: 8px;\n}\n\n.table td {\n    color: #52525b;\n    font-size: 15px;\n    line-height: 18px;\n    margin: 0;\n    padding: 10px 0;\n}\n\n.content-cell {\n    max-width: 100vw;\n    padding: 32px;\n}\n\n/* Buttons */\n\n.action {\n    -premailer-cellpadding: 0;\n    -premailer-cellspacing: 0;\n    -premailer-width: 100%;\n    margin: 30px auto;\n    padding: 0;\n    text-align: center;\n    width: 100%;\n    float: unset;\n}\n\n.button {\n    -webkit-text-size-adjust: none;\n    border-radius: 4px;\n    color: #fff;\n    display: inline-block;\n    overflow: hidden;\n    text-decoration: none;\n}\n\n.button-blue,\n.button-primary {\n    background-color: #18181b;\n    border-bottom: 8px solid #18181b;\n    border-left: 18px solid #18181b;\n    border-right: 18px solid #18181b;\n    border-top: 8px solid #18181b;\n}\n\n.button-green,\n.button-success {\n    background-color: #16a34a;\n    border-bottom: 8px solid #16a34a;\n    border-left: 18px solid #16a34a;\n    border-right: 18px solid #16a34a;\n    border-top: 8px solid #16a34a;\n}\n\n.button-red,\n.button-error {\n    background-color: #dc2626;\n    border-bottom: 8px solid #dc2626;\n    border-left: 18px solid #dc2626;\n    border-right: 18px solid #dc2626;\n    border-top: 8px solid #dc2626;\n}\n\n/* Panels */\n\n.panel {\n    border-left: #18181b solid 4px;\n    margin: 21px 0;\n}\n\n.panel-content {\n    background-color: #fafafa;\n    color: #52525b;\n    padding: 16px;\n}\n\n.panel-content p {\n    color: #52525b;\n}\n\n.panel-item {\n    padding: 0;\n}\n\n.panel-item p:last-of-type {\n    margin-bottom: 0;\n    padding-bottom: 0;\n}\n\n/* Utilities */\n\n.break-all {\n    word-break: break-all;\n}\n");
+    # Illuminate/Notifications/resources/views/email.blade.php.
+    views.addTemplate("__notifications.email", "<x-mail::message>\n{{-- Greeting --}}\n@if (! empty($greeting))\n# {{ $greeting }}\n@else\n@if ($level === 'error')\n# @lang('Whoops!')\n@else\n# @lang('Hello!')\n@endif\n@endif\n\n{{-- Intro Lines --}}\n@foreach ($introLines as $line)\n{{ $line }}\n\n@endforeach\n\n{{-- Action Button --}}\n@isset($actionText)\n<?php\n    $color = match ($level) {\n        'success', 'error' => $level,\n        default => 'primary',\n    };\n?>\n<x-mail::button :url=\"$actionUrl\" :color=\"$color\">\n{{ $actionText }}\n</x-mail::button>\n@endisset\n\n{{-- Outro Lines --}}\n@foreach ($outroLines as $line)\n{{ $line }}\n\n@endforeach\n\n{{-- Salutation --}}\n@if (! empty($salutation))\n{{ $salutation }}\n@else\n@lang('Regards,')<br>\n{{ config('app.name') }}\n@endif\n\n{{-- Subcopy --}}\n@isset($actionText)\n<x-slot:subcopy>\n@lang(\n    \"If you're having trouble clicking the \\\":actionText\\\" button, copy and paste the URL below\\n\".\n    'into your web browser:',\n    [\n        'actionText' => $actionText,\n    ]\n) <span class=\"break-all\">[{{ $displayableActionUrl }}]({{ $actionUrl }})</span>\n</x-slot:subcopy>\n@endisset\n</x-mail::message>\n");
 }
 
 frame mailAppendUtf8(out: *StringBuilder, code: int) {
@@ -130,6 +134,40 @@ frame mailDecodeEntities(out: *StringBuilder, text: string) {
     }
 }
 
+# SimpleMessage::toArray(), the data notifications::email reads.
+struct NotificationMailData {
+    level: string,
+    subject: string,
+    greeting: string,
+    salutation: string,
+    introLines: Array<String>,
+    outroLines: Array<String>,
+    actionText: string,
+    actionUrl: string,
+    displayableActionUrl: string,
+}
+
+# str_replace(['mailto:', 'tel:'], '', $url).
+frame displayableUrl(url: string) ret String {
+    local out: StringBuilder = StringBuilder.new(64);
+    local owner: *StringBuilder = &out;
+    defer owner.destroy();
+    if (url != nullptr) {
+        local i: int = 0;
+        loop (url[i] != 0) {
+            if (strncmp(&url[i], "mailto:", 7) == 0) {
+                i = i + 7;
+            } else if (strncmp(&url[i], "tel:", 4) == 0) {
+                i = i + 4;
+            } else {
+                out.appendChar(url[i]);
+                i = i + 1;
+            }
+        }
+    }
+    return String.new(out.toString());
+}
+
 struct MailMarkdown {
     views: *Views,
     themeName: String,
@@ -139,6 +177,7 @@ struct MailMarkdown {
     frame new(views: *Views) ret MailMarkdown {
         mailMarkdownTemplates(views);
         views.replaceNamespace("mail", "vendor.mail.html,__mail.html");
+        views.replaceNamespace("notifications", "vendor.notifications,__notifications");
         return MailMarkdown { views: views, themeName: String.new("default") };
     }
 
@@ -273,6 +312,28 @@ struct MailMarkdown {
         local textOwner: *String = &text;
         defer textOwner.destroy();
         message.html(html.data).text(text.data);
+    }
+
+    # Renders `notifier`'s simple mail messages with notifications::email
+    # (or the notification's markdown view) and this theme, as Laravel's
+    # MailChannel does. Both stay borrowed: keep this alive while the
+    # notifier sends.
+    frame forNotifications(this: *MailMarkdown, notifier: *Notifier) {
+        notifier.renderMailWith(this.renderNotification);
+    }
+
+    # Sets `message`'s HTML and text bodies from `notification`.
+    frame renderNotification(this: *MailMarkdown, notification: *Notification, message: *MailMessage) {
+        local displayable: String = displayableUrl(notification.actionUrl.data);
+        local displayableOwner: *String = &displayable;
+        defer displayableOwner.destroy();
+        local greeting: string = notification.greet.data;
+        local data: NotificationMailData = NotificationMailData { level: notification.level.data, subject: message.getSubject(), greeting: greeting, salutation: notification.salute.data, introLines: notification.introLines, outroLines: notification.outroLines, actionText: notification.actionText.data, actionUrl: notification.actionUrl.data, displayableActionUrl: displayable.data };
+        local view: string = notification.markdownView();
+        if (view == nullptr) {
+            view = "notifications::email";
+        }
+        this.build<NotificationMailData>(message, view, &data);
     }
 
     frame destroy(this: *MailMarkdown) {

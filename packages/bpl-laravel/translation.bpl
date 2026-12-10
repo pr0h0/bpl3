@@ -12,6 +12,7 @@ export [Replacements];
 export [Lang];
 export __;
 export transChoice;
+export makeReplacements;
 
 # Named values for :placeholders in a translation line, as the replace
 # array of __('key', ['name' => 'Dayle']). Names and values are borrowed.

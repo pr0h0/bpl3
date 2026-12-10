@@ -266,9 +266,11 @@ describes shipped APIs.
       structs registered with Views.component (attributes fill fields with
       PHP coercion, mount and shouldRender hooks). View namespaces
       (`ns::name`, addNamespace/replaceNamespace), source-registered
-      package views, named slots inside directives, and the `config`,
+      package views, named slots inside directives, `@php`/`<?php`
+      assignments and echo, array access, `match`, and the `config`,
       `date`, string and Markdown helpers are implemented; component
-      methods callable from views remain open.
+      methods callable from views and PHP control structures inside
+      `@php` remain open.
       POST method overrides, typed URL-encoded requests, SQLite sessions with
       flash data and idle expiry, CSRF form and header tokens, and validation
       redirects to configured local paths with errors and selected old input
@@ -374,8 +376,9 @@ describes shipped APIs.
       transports (retry_after, "All transports failed.",
       MAIL_MAILER=failover). Markdown mail renders Laravel 13's mail
       components and default theme, with CssToInlineStyles-style CSS
-      inlining and `make:mail --markdown`; markdown notifications,
-      DOMDocument re-serialization, SES/Postmark transports and
+      inlining and `make:mail --markdown`, and renders notifications
+      through `notifications::email` or a per-notification markdown view;
+      MailMessage themes per notification, DOMDocument re-serialization, SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its

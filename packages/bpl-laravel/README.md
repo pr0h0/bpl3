@@ -2467,8 +2467,19 @@ value)`, `@yield('name', default)`, and layout sections ending in
 null pointers are `null`. Displaying a struct or array is an error.
 Like Blade, a directive or component tag consumes the newline that follows
 it. Syntax and runtime errors throw, and `views.lastError` holds the view
-name, line, and message. `@php` and the `@component` directive are not
-supported and are reported as errors.
+name, line, and message. The `@component` directive is not supported and
+is reported as an error.
+
+`@php($total = $price * 2)`, `@php ... @endphp`, and `<?php ... ?>` run
+PHP statements: assignments (`=`, `.=`, `+=`, `-=`, `*=`, `/=`, and
+`??=`), `echo` (unescaped), and expressions. `<?= $value ?>` echoes
+unescaped. Comments are skipped, and PHP's closing tag consumes the
+newline after it. Assigned variables are view variables until the
+enclosing view or component ends; unlike PHP, a variable first assigned
+inside a loop ends with that loop. Expressions also support array access
+(`$lines[0]`, `$user['name']`) and PHP's `match (...) { a, b => x,
+default => y }`, which compares with `===` and throws `Unhandled match
+case` when no arm matches.
 
 These PHP helpers are available in expressions: `config('key',
 default)`, which reads the loaded configuration; `date(format)` with PHP's
@@ -2478,7 +2489,8 @@ seconds) for the time; `trim`, `ltrim`, `rtrim`, `strip_tags`,
 `Illuminate\Mail\Markdown::parse` and `Str::markdown`, which return
 rendered Markdown (`Str::markdown` escapes nothing and adds
 strikethrough); and `app()->getLocale()`, `app()->currentLocale()`, and
-`app()->environment()`. Without a translator, `__('key')` returns the key.
+`app()->environment()`. Without a translator, `__('key', [...])` returns
+the key with its `:name` replacements applied.
 
 `views.addNamespace("mail", "vendor.mail.html,components.mail")` makes
 `mail::button` look for `vendor.mail.html.button`, then
@@ -2744,6 +2756,20 @@ button colored by level (`success()`, `error()`), then the outro lines and
 the salutation (`Regards,` and `APP_NAME` by default). When there is an
 action, a subcopy repeats its URL. HTML parts escape every value. The
 subject defaults to the type's base name in title case (`Invoice Paid`).
+As `SimpleMessage::line` does, each line's own lines are trimmed and
+joined with spaces.
+
+`markdown.forNotifications(&notifier)` renders those messages as Laravel
+does, through the `notifications::email` Markdown view (see Markdown mail)
+with the `MailMarkdown` theme. The view receives `SimpleMessage::toArray()`
+as a struct: `level`, `subject`, `greeting`, `salutation`, `introLines`,
+`outroLines`, `actionText`, `actionUrl`, and `displayableActionUrl`.
+`resources/views/vendor/notifications/email.blade.html` overrides it, and
+`notification.markdown("mail.invoice.paid")` names another view for one
+notification. Without `forNotifications`, a notification with a markdown
+view throws when the mail channel sends it, and the others use the plain
+layout described above. The `MailMarkdown` must outlive the notifier's
+sends.
 `mailUsing(&message)` sends a copy of your own `MailMessage` instead, as
 `toMail()` returning a mailable. Notifiables without an address get no
 mail, as in Laravel.

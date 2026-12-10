@@ -83,7 +83,7 @@ test.skipIf(skip)(
 @foreach ($notes as $note)
 @endif
 `,
-        "errors.unsupported": `@php echo 1; @endphp`,
+        "errors.unsupported": `@component('alert') x @endcomponent`,
         "errors.expression": `{{ $title + }}`,
         "errors.variable": `<p>
 {{ $nope }}</p>`,
