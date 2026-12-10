@@ -49,9 +49,96 @@ struct Replacements {
 # otherwise `lang/<locale>/<group>.php` (or `.json`). `value` is null for a
 # missing file.
 struct LanguageFile {
+    namespace: String,
     locale: String,
     group: String,
     value: *JsonValue,
+}
+
+# A package namespace (Translator::addNamespace) and its lang directory.
+struct LanguageNamespace {
+    name: String,
+    hint: String,
+}
+
+# array_replace_recursive($base, $override) on parsed language files:
+# nested arrays merge key by key (lists by index), anything else is
+# replaced. `base` takes copies of `override`'s values.
+frame languageReplace(base: *JsonValue, override: *JsonValue) {
+    if (base.isObject() && override.isObject()) {
+        loop (local i: int = 0; i < override.len(); i = i + 1) {
+            local key: string = override.keyAt(i);
+            local incoming: *JsonValue = override.at(i);
+            local existing: *JsonValue = base.get(key);
+            if ((existing != nullptr) && ((existing.isObject() && incoming.isObject()) || (existing.isArray() && incoming.isArray()))) {
+                languageReplace(existing, incoming);
+            } else {
+                base.set(key, incoming.clone());
+            }
+        }
+        return;
+    }
+    loop (local i: int = 0; i < override.len(); i = i + 1) {
+        local incoming: *JsonValue = override.at(i);
+        if (i < base.len()) {
+            local existing: *JsonValue = base.at(i);
+            if ((existing.isObject() && incoming.isObject()) || (existing.isArray() && incoming.isArray())) {
+                languageReplace(existing, incoming);
+            } else {
+                existing.destroy();
+                base.items.set(i, incoming.clone());
+            }
+        } else {
+            base.push(incoming.clone());
+        }
+    }
+}
+
+# A group file under `directory`: <locale>/<group>.php (Laravel's
+# FileLoader) or, as a bpl-laravel extension, <locale>/<group>.json; or
+# the JSON strings file <locale>.json when `group` is empty. nullptr when
+# there is none.
+frame languageRead(directory: string, locale: string, group: string) ret *JsonValue {
+    local target: StringBuilder = StringBuilder.new(64);
+    local owner: *StringBuilder = &target;
+    defer owner.destroy();
+    target.append(directory);
+    target.appendChar('/');
+    target.append(locale);
+    if (group[0] != 0) {
+        target.appendChar('/');
+        target.append(group);
+        local base: int = target.len();
+        target.append(".php");
+        if (FS.exists(target.toString())) {
+            local source: String = FS.readFile(target.toString());
+            local value: *JsonValue = nullptr;
+            try {
+                value = phpArrayFile(source.data);
+            } catch (message: string) {
+                source.destroy();
+                throw message;
+            }
+            source.destroy();
+            return value;
+        }
+        target.truncate(base);
+    }
+    target.append(".json");
+    if (!FS.exists(target.toString())) {
+        return nullptr;
+    }
+    local text: String = FS.readFile(target.toString());
+    local parsed: *JsonValue = Json.parse(text.data);
+    text.destroy();
+    if (parsed == nullptr) {
+        throw "Invalid JSON language file";
+    }
+    return parsed;
+}
+
+frame languageNameChar(ch: char) ret bool {
+    return isLowerLetter(ch) || isUpperLetter(ch) || ((ch >= '0') && (ch <= '9')) || (ch == '_') || (ch == '-');
 }
 
 frame localeSafe(locale: string) ret bool {
@@ -95,12 +182,14 @@ struct Translator {
     locale: String,
     fallback: String,
     files: Array<LanguageFile>,
+    namespaces: Array<LanguageNamespace>,
+    jsonPaths: Array<String>,
 
     frame new(path: string, locale: string) ret Translator {
         if ((path == nullptr) || !localeSafe(locale)) {
             throw "Invalid translator path or locale";
         }
-        return Translator { path: String.new(path), locale: String.new(locale), fallback: String.new(locale), files: Array<LanguageFile>.new(4) };
+        return Translator { path: String.new(path), locale: String.new(locale), fallback: String.new(locale), files: Array<LanguageFile>.new(4), namespaces: Array<LanguageNamespace>.new(0), jsonPaths: Array<String>.new(0) };
     }
 
     # A translator for APP_LOCALE and APP_FALLBACK_LOCALE (both "en" by
@@ -122,6 +211,7 @@ struct Translator {
         this.fallback.destroy();
         loop (local i: int = 0; i < this.files.len(); i = i + 1) {
             local file: *LanguageFile = this.files.getRef(i);
+            file.namespace.destroy();
             file.locale.destroy();
             file.group.destroy();
             if (file.value != nullptr) {
@@ -129,6 +219,60 @@ struct Translator {
             }
         }
         this.files.destroy();
+        loop (local i: int = 0; i < this.namespaces.len(); i = i + 1) {
+            this.namespaces.getRef(i).name.destroy();
+            this.namespaces.getRef(i).hint.destroy();
+        }
+        this.namespaces.destroy();
+        loop (local i: int = 0; i < this.jsonPaths.len(); i = i + 1) {
+            this.jsonPaths.getRef(i).destroy();
+        }
+        this.jsonPaths.destroy();
+    }
+
+    # Translator::addNamespace: "name::group.key" reads `hint`'s
+    # <locale>/<group>.php, with lang/vendor/<name>/<locale>/<group>.php
+    # replacing its lines recursively.
+    frame addNamespace(this: *Translator, name: string, hint: string) {
+        if ((name == nullptr) || (name[0] == 0) || (hint == nullptr)) {
+            throw "Invalid translation namespace";
+        }
+        loop (local i: int = 0; name[i] != 0; i = i + 1) {
+            if (!languageNameChar(name[i]) && (name[i] != '.')) {
+                throw "Invalid translation namespace";
+            }
+        }
+        loop (local i: int = 0; i < this.namespaces.len(); i = i + 1) {
+            local existing: *LanguageNamespace = this.namespaces.getRef(i);
+            if (strcmp(existing.name.data, name) == 0) {
+                existing.hint.destroy();
+                existing.hint = String.new(hint);
+                this.flush();
+                return;
+            }
+        }
+        this.namespaces.push(LanguageNamespace { name: String.new(name), hint: String.new(hint) });
+        this.flush();
+    }
+
+    # Translator::addJsonPath: a package's <locale>.json strings, which
+    # the application's own file overrides.
+    frame addJsonPath(this: *Translator, path: string) {
+        if (path == nullptr) {
+            throw "Invalid translation path";
+        }
+        this.jsonPaths.push(String.new(path));
+        this.flush();
+    }
+
+    # The registered namespace hints, as getLoader()->namespaces().
+    frame namespaceHint(this: *Translator, name: string) ret string {
+        loop (local i: int = 0; i < this.namespaces.len(); i = i + 1) {
+            if (strcmp(this.namespaces.getRef(i).name.data, name) == 0) {
+                return this.namespaces.getRef(i).hint.data;
+            }
+        }
+        return nullptr;
     }
 
     frame setLocale(this: *Translator, locale: string) {
@@ -159,6 +303,7 @@ struct Translator {
     frame flush(this: *Translator) {
         loop (local i: int = 0; i < this.files.len(); i = i + 1) {
             local file: *LanguageFile = this.files.getRef(i);
+            file.namespace.destroy();
             file.locale.destroy();
             file.group.destroy();
             if (file.value != nullptr) {
@@ -168,79 +313,120 @@ struct Translator {
         this.files.clear();
     }
 
-    frame load(this: *Translator, locale: string, group: string) ret *JsonValue {
+    # FileLoader::load for the application ("*") or a package namespace.
+    # An empty `group` is the JSON strings file, merged from the
+    # addJsonPath directories and then the application's.
+    frame load(this: *Translator, namespace: string, locale: string, group: string) ret *JsonValue {
         loop (local i: int = 0; i < this.files.len(); i = i + 1) {
             local file: *LanguageFile = this.files.getRef(i);
-            if ((strcmp(file.locale.data, locale) == 0) && (strcmp(file.group.data, group) == 0)) {
+            if ((strcmp(file.namespace.data, namespace) == 0) && (strcmp(file.locale.data, locale) == 0) && (strcmp(file.group.data, group) == 0)) {
                 return file.value;
             }
         }
-        local target: StringBuilder = StringBuilder.new(64);
-        local owner: *StringBuilder = &target;
-        defer owner.destroy();
-        target.append(this.path.data);
-        target.appendChar('/');
-        target.append(locale);
-        if (group[0] != 0) {
-            target.appendChar('/');
-            target.append(group);
-        }
         local value: *JsonValue = nullptr;
-        # Laravel's FileLoader reads a group from <locale>/<group>.php; the
-        # JSON form of a group is a bpl-laravel extension tried next.
-        if (group[0] != 0) {
-            local base: int = target.len();
-            target.append(".php");
-            if (FS.exists(target.toString())) {
-                local source: String = FS.readFile(target.toString());
-                try {
-                    value = phpArrayFile(source.data);
-                } catch (message: string) {
-                    source.destroy();
-                    throw message;
+        try {
+            if (group[0] == 0) {
+                loop (local i: int = 0; i <= this.jsonPaths.len(); i = i + 1) {
+                    local directory: string = this.path.data;
+                    if (i < this.jsonPaths.len()) {
+                        directory = this.jsonPaths.getRef(i).data;
+                    }
+                    local strings: *JsonValue = languageRead(directory, locale, "");
+                    if (strings != nullptr) {
+                        if (value == nullptr) {
+                            value = strings;
+                        } else {
+                            # array_merge: later files replace whole lines.
+                            loop (local k: int = 0; k < strings.len(); k = k + 1) {
+                                value.set(strings.keyAt(k), strings.at(k).clone());
+                            }
+                            strings.destroy();
+                        }
+                    }
                 }
-                source.destroy();
-                this.files.push(LanguageFile { locale: String.new(locale), group: String.new(group), value: value });
-                return value;
+            } else if (strcmp(namespace, "*") == 0) {
+                value = languageRead(this.path.data, locale, group);
+            } else {
+                local hint: string = this.namespaceHint(namespace);
+                if (hint != nullptr) {
+                    value = languageRead(hint, locale, group);
+                    local vendor: StringBuilder = StringBuilder.new(64);
+                    vendor.append(this.path.data);
+                    vendor.append("/vendor/");
+                    vendor.append(namespace);
+                    local override: *JsonValue = nullptr;
+                    try {
+                        override = languageRead(vendor.toString(), locale, group);
+                    } catch (message: string) {
+                        vendor.destroy();
+                        throw message;
+                    }
+                    vendor.destroy();
+                    if (override != nullptr) {
+                        if (value == nullptr) {
+                            value = override;
+                        } else {
+                            languageReplace(value, override);
+                            override.destroy();
+                        }
+                    }
+                }
             }
-            target.truncate(base);
-        }
-        target.append(".json");
-        if (FS.exists(target.toString())) {
-            local text: String = FS.readFile(target.toString());
-            value = Json.parse(text.data);
-            text.destroy();
-            if (value == nullptr) {
-                throw "Invalid JSON language file";
+        } catch (message: string) {
+            if (value != nullptr) {
+                value.destroy();
             }
+            throw message;
         }
-        this.files.push(LanguageFile { locale: String.new(locale), group: String.new(group), value: value });
+        this.files.push(LanguageFile { namespace: String.new(namespace), locale: String.new(locale), group: String.new(group), value: value });
         return value;
     }
 
     # The raw line for `key` in `locale`, or nullptr.
     frame groupLine(this: *Translator, key: string, locale: string) ret string {
-        local dot: int = -1;
+        # NamespacedItemResolver::parseKey: "namespace::group.item".
+        local namespace: StringBuilder = StringBuilder.new(16);
+        local namespaceOwner: *StringBuilder = &namespace;
+        defer namespaceOwner.destroy();
+        local start: int = 0;
         loop (local i: int = 0; key[i] != 0; i = i + 1) {
+            if ((key[i] == ':') && (key[i + 1] == ':')) {
+                if (i == 0) {
+                    return nullptr;
+                }
+                loop (local j: int = 0; j < i; j = j + 1) {
+                    if (!languageNameChar(key[j]) && (key[j] != '.')) {
+                        return nullptr;
+                    }
+                    namespace.appendChar(key[j]);
+                }
+                start = i + 2;
+                break;
+            }
+        }
+        if (namespace.len() == 0) {
+            namespace.appendChar('*');
+        }
+        local dot: int = -1;
+        loop (local i: int = start; key[i] != 0; i = i + 1) {
             if (key[i] == '.') {
                 dot = i;
                 break;
             }
         }
-        if (dot <= 0) {
+        if (dot <= start) {
             return nullptr;
         }
         local group: StringBuilder = StringBuilder.new(32);
         local owner: *StringBuilder = &group;
         defer owner.destroy();
-        loop (local i: int = 0; i < dot; i = i + 1) {
-            local ch: char = key[i];
-            if (!(isLowerLetter(ch) || isUpperLetter(ch) || ((ch >= '0') && (ch <= '9')) || (ch == '_') || (ch == '-'))) {
+        loop (local i: int = start; i < dot; i = i + 1) {
+            if (!languageNameChar(key[i])) {
                 return nullptr;
             }
-            group.appendChar(ch);
+            group.appendChar(key[i]);
         }
-        local values: *JsonValue = this.load(locale, group.toString());
+        local values: *JsonValue = this.load(namespace.toString(), locale, group.toString());
         if (values == nullptr) {
             return nullptr;
         }
@@ -258,7 +444,7 @@ struct Translator {
         if (key == nullptr) {
             throw "Missing translation key";
         }
-        local strings: *JsonValue = this.load(locale, "");
+        local strings: *JsonValue = this.load("*", locale, "");
         if (strings != nullptr) {
             local direct: *JsonValue = strings.get(key);
             if ((direct != nullptr) && direct.isString()) {

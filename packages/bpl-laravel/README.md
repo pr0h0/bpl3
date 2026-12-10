@@ -3475,6 +3475,17 @@ In Blade, `views.useTranslator(&translator)` enables `{{ __('key') }}`,
 `{{ trans_choice('key', $count) }}` (a collection counts its items), and
 the unescaped `@lang('key')` and `@choice('key', $count)` directives.
 
+Packages register their lines as Laravel's service providers do.
+`translator.addNamespace("courier", "vendor/courier/lang")` makes
+`courier::messages.welcome` read `vendor/courier/lang/<locale>/messages.php`.
+The application's `lang/vendor/courier/<locale>/messages.php` overrides
+those lines with `array_replace_recursive`, so nested arrays merge key by
+key and lists merge by index. Fallback locales apply. A namespace that
+was never added leaves the key untranslated.
+`translator.addJsonPath("vendor/courier/lang")` adds a package's
+`<locale>.json` strings, which the application's `lang/<locale>.json`
+overrides line by line.
+
 ## Providers and ownership
 
 Define a typed services struct for the dependencies your application uses.
