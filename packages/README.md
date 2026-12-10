@@ -33,6 +33,7 @@ packages/package-name -o packages/package-name` before distributing them.
 | [bpl-cron](bpl-cron/README.md)                     | Cron expressions with Laravel's syntax: next/previous runs, `L`/`W`/`#`       | None                                   |
 | [bpl-mime](bpl-mime/README.md)                     | MIME email: encoded headers, quoted-printable, alternatives, attachments      | None                                   |
 | [bpl-smtp](bpl-smtp/README.md)                     | SMTP client with STARTTLS, smtps and AUTH PLAIN/LOGIN                         | OpenSSL 3 runtime (TLS), loaded on use |
+| [bpl-css-inliner](bpl-css-inliner/README.md)       | Inline `<style>` rules into style attributes for HTML email                   | None                                   |
 | [bpl-jwt](bpl-jwt/README.md)                       | HS256/HS512 JSON Web Tokens with pinned algorithms and claim checks           | None                                   |
 | [bpl-cache](bpl-cache/README.md)                   | In-memory LRU cache with TTLs, byte budget and compute-on-miss                | None                                   |
 | [bpl-metrics](bpl-metrics/README.md)               | Prometheus counters, gauges and histograms for a /metrics route               | None                                   |

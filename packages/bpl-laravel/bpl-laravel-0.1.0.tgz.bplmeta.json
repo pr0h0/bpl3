@@ -3,10 +3,10 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "aa6d3e9cc9d06995a79c50a528789095ffc791c4dea9a1e4c949449946c552c2",
-  "packageHash": "79eb6895d46a78b19751f037acdb0ece1b3cef0261fe17cf6def2f0d52c1c4d9",
-  "sizeBytes": 448530,
-  "createdAt": "2026-12-10T15:41:27.536Z",
+  "archiveSha256": "0ec4c7e4ec5c56832b53985a41346e156e7177d5f0236bc483945a4840c9b4c6",
+  "packageHash": "056ecea90e970b761c8ecb46d9579535f5eed389c798e32867a3e87aa9cf878b",
+  "sizeBytes": 440494,
+  "createdAt": "2026-12-10T16:02:49.274Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
@@ -27,7 +27,8 @@
       "bpl-ip": "file:../bpl-ip/bpl-ip-0.1.0.tgz",
       "bpl-cron": "file:../bpl-cron/bpl-cron-0.1.0.tgz",
       "bpl-mime": "file:../bpl-mime/bpl-mime-0.1.0.tgz",
-      "bpl-smtp": "file:../bpl-smtp/bpl-smtp-0.1.0.tgz"
+      "bpl-smtp": "file:../bpl-smtp/bpl-smtp-0.1.0.tgz",
+      "bpl-css-inliner": "file:../bpl-css-inliner/bpl-css-inliner-0.1.0.tgz"
     },
     "exports": [
       "index.bpl",

@@ -401,7 +401,7 @@ describes shipped APIs.
       transports (retry_after, "All transports failed.",
       MAIL_MAILER=failover). Markdown mail renders Laravel 13's mail
       components and default theme, with CssToInlineStyles-style CSS
-      inlining and `make:mail --markdown`, and renders notifications
+      inlining (the standalone `bpl-css-inliner` package) and `make:mail --markdown`, and renders notifications
       through `notifications::email` or a per-notification markdown view
       and theme; DOMDocument re-serialization, SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks

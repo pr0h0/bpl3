@@ -2911,8 +2911,8 @@ does. `render<T>` and `renderText<T>` return either part as an owned
 
 - The HTML part renders with the HTML components, which parse their slots
   as CommonMark with tables and raw HTML (`Markdown::parse`). The theme's
-  CSS is then inlined into `style` attributes, following
-  CssToInlineStyles: rules apply in specificity order, `!important` wins,
+  CSS is then inlined into `style` attributes by the standalone
+  `bpl-css-inliner` package, following CssToInlineStyles: rules apply in specificity order, `!important` wins,
   and the element's own `style` comes last. Type, `*`, class, id and
   attribute selectors, `:not()`, `:first-child`, `:last-child`,
   `:only-child`, `:first-of-type`, `:last-of-type`, and the descendant and

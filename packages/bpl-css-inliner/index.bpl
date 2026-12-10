@@ -1,6 +1,7 @@
-# CssToInlineStyles, as Laravel's Markdown mail uses it: the rules of the
-# page's <style> tags and of the theme stylesheet are written into each
-# matching element's style attribute.
+# CSS inlining for HTML email, following tijsverkoyen/CssToInlineStyles
+# (which Laravel's Markdown mail uses): the rules of the page's <style>
+# tags and of an extra stylesheet are written into each matching element's
+# style attribute.
 #
 # - CSS is cleaned up as the PHP library does: comments, @charset and
 #   @media blocks are removed, `"` becomes `'` and whitespace collapses.
@@ -24,7 +25,7 @@ import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp from "std/c.bpl";
 
-export cssInline;
+export [CssInliner];
 
 struct CssProperty {
     name: String,
@@ -1091,4 +1092,13 @@ frame cssInline(html: string, css: string) ret String {
     }
     out.append(&html[copied]);
     return String.new(out.toString());
+}
+
+struct CssInliner {
+    # CssToInlineStyles::convert($html, $css): `html` with the rules of its
+    # <style> tags and of `css` (which may be null) inlined. Returns an
+    # owned String.
+    frame inline(html: string, css: string) ret String {
+        return cssInline(html, css);
+    }
 }

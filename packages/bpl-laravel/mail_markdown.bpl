@@ -14,7 +14,7 @@ import [Views] from "./view.bpl";
 import [MailMessage] from "./mail.bpl";
 import [Notification], [Notifier] from "./notifications.bpl";
 import [Array] from "std/array.bpl";
-import cssInline from "./src/css_inliner.bpl";
+import [CssInliner] from "bpl-css-inliner";
 import [Markdown], [MarkdownOptions] from "bpl-markdown";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
@@ -255,7 +255,7 @@ struct MailMarkdown {
         local css: String = this.views.render<T>(themeName.data, data);
         local cssOwner: *String = &css;
         defer cssOwner.destroy();
-        return cssInline(unescaped.toString(), css.data);
+        return CssInliner.inline(unescaped.toString(), css.data);
     }
 
     # Markdown::renderText($view, $data): the text part. Runs of line

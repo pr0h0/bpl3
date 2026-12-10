@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-css-inliner",
+  "version": "0.1.0",
+  "archiveFile": "bpl-css-inliner-0.1.0.tgz",
+  "archiveSha256": "643ac063d5bf8af2aabae53f80c505511d0ddfaaeb11de54d1cde4ddfbe13391",
+  "packageHash": "47a9d22c59657fb10783d2678022d7e19c31690e31a4066dbd4a37d9877a71e0",
+  "sizeBytes": 9294,
+  "createdAt": "2026-12-10T16:02:39.858Z",
+  "manifest": {
+    "name": "bpl-css-inliner",
+    "version": "0.1.0",
+    "description": "Inline <style> and stylesheet rules into style attributes for HTML email (CssToInlineStyles)",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

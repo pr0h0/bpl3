@@ -1,0 +1,7 @@
+{
+  "name": "bpl-css-inliner",
+  "version": "0.1.0",
+  "description": "Inline <style> and stylesheet rules into style attributes for HTML email (CssToInlineStyles)",
+  "main": "index.bpl",
+  "license": "MIT"
+}

@@ -15,6 +15,7 @@ const README_PACKAGES = [
   "bpl-ip",
   "bpl-mime",
   "bpl-smtp",
+  "bpl-css-inliner",
   "bpl-cache",
   "bpl-csv",
   "bpl-express",
@@ -82,6 +83,7 @@ test("new package archives install with their dependencies and run outside the c
       "bpl-cron",
       "bpl-mime",
       "bpl-smtp",
+      "bpl-css-inliner",
     ]) {
       const install = spawnSync(
         "bun",
@@ -112,6 +114,7 @@ import [Ip] from "bpl-ip";
 import [CronExpression] from "bpl-cron";
 import [MimeMessage] from "bpl-mime";
 import [SmtpClient] from "bpl-smtp";
+import [CssInliner] from "bpl-css-inliner";
 import [App], [Request] from "bpl-express";
 import [String] from "std/string.bpl";
 extern strcmp(a: string, b: string) ret int;
@@ -176,6 +179,9 @@ frame main() ret int {
     mail.destroy();
     local smtp: SmtpClient = SmtpClient.new("127.0.0.1", 25);
     smtp.destroy();
+    local inlined: String = CssInliner.inline("<p>x</p>", "p { margin: 0 }");
+    if (strcmp(inlined.data, "<p style=\"margin: 0;\">x</p>") != 0) { return 13; }
+    inlined.destroy();
     return 0;
 }`,
     );
