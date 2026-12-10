@@ -4,6 +4,27 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-860: Interpolating a method result or field could fail with "Cannot access member 'toString'"
+
+**Status**: Fixed
+
+Interpolating a primitive calls the primitive's `toString` method, which
+lives in `lib/primitives.bpl`. The module resolver loads that file only
+when a syntax scan, run before type checking, finds a primitive that may
+need it. The scan recognized literals, locals declared with a primitive
+type and calls to local functions returning one. It did not recognize
+method results (`${items.len()}`), field reads (`${point.x}`), array
+elements or imported functions (`${strlen(s)}`). Unless something else in
+the program loaded the file, such an interpolation failed with `Cannot
+access member 'toString' on type 'int'`. Found while writing bpl-laravel
+examples (`${notes.len()}`).
+
+The scan now counts any expression whose type it cannot know as a
+possible primitive: method and imported-function calls, member and index
+reads, and names not declared in the module. Loading the file
+needlessly only costs one module. `tests/ModuleResolver.test.ts` and
+`examples/interpolation_primitive_sources` cover the cases.
+
 ### BUG-859: Scheduled tasks with `*/1` in a day field ran on the wrong days
 
 **Status**: Fixed
