@@ -4,6 +4,28 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-854: Containers of callable types pass `check` but fail to build
+
+**Status**: Open
+
+A generic container whose element type is a `Func`, `Lambda` or tuple
+type type-checks, then fails code generation inside the library:
+
+```bpl
+local handlers: Array<Func<void>(int)> = Array<Func<void>(int)>.new(1);
+```
+
+`bpl check` reports success. `bpl build` reports
+`BPL_TYPE_ALIAS_POINTER_UNSUPPORTED` at `lib/array.bpl:47`, where
+`Array<T>` declares `data: *T`, instead of at the user's declaration. A
+pointer to a callable or tuple type has no AST form, so any generic that
+holds `*T` cannot be instantiated with one.
+
+Workaround: wrap the callable in a struct (`struct Listener { run:
+Func<void>(int) }`) and store the struct, as `bpl-laravel/log` does for
+its listeners. A fix would either support pointers to callable and tuple
+types or report the instantiation during type checking.
+
 ### BUG-853: Whether a program links without a library depends on unrelated code
 
 **Status**: Open

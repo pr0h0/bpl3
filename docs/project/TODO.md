@@ -179,6 +179,13 @@ describes shipped APIs.
       modules (one definition function stands in for config/*.php),
       `config:publish`, and repository use by the remaining components
       that take settings as arguments (database paths, session options).
+      `bpl-laravel/log` has Laravel's LogManager and Log facade over
+      config/logging.php: single, daily (with rotation), stack, errorlog and
+      monolog stream/null channels, Monolog's line format, placeholders,
+      channel and shared context, MessageLogged listeners and the
+      emergency logger. Still open: syslog, Slack/Papertrail handlers,
+      custom drivers and `tap`, non-UTC timezones, and exception stack
+      traces in context.
 - [ ] Full HTTP dispatch and testing, resource
       routing options and nested binding, model binding, request validation, responses, and exception
       handling. Nested route middleware, named routes, method discovery, QUERY,

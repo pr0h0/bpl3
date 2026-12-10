@@ -76,7 +76,8 @@ configuration files under the application's. The defaults are `app.name`,
 `app.previous_keys`, `cache.default`, `cache.prefix`,
 `filesystems.default`, `mail.default`, `mail.from.*`,
 `mail.mailers.smtp.*` and `mail.mailers.log.path`, each from the variable
-the framework read before. The loaded repository is bound as the one
+the framework read before, plus `logging.*` as `config/logging.php` sets
+it (see Logging). The loaded repository is bound as the one
 `config()` reads, so the encrypter, URL generator, cache, mailer,
 notifier, storage, `Environment` and `key:generate` read their settings
 from it. With no repository bound they read the process environment, as
@@ -120,6 +121,86 @@ then every leaf in dot notation with `⇁` between segments, dot leaders to
 `COLUMNS` (at most 150), booleans and null as words, floats with PHP's 14
 digits, and empty arrays as `[]`. An unknown key prints `Configuration
 file or key <name> does not exist.` and exits 1.
+
+## Logging
+
+`bpl-laravel/log` provides Laravel's `LogManager` over a port of the
+Monolog behaviour Laravel configures. Channels come from `logging.*` in the
+bound configuration (see Configuration), whose defaults follow
+`config/logging.php`: `LOG_CHANNEL` (`stack`), a stack of the `LOG_STACK`
+channels (`single`), `LOG_LEVEL` (`debug`), `LOG_DAILY_DAYS` (14), and the
+`single`, `daily`, `stderr`, `syslog`, `errorlog`, `null` and `emergency`
+channels. Without a bound repository the manager uses those defaults.
+Relative paths are under the project directory, and missing directories
+are created.
+
+```bpl
+import [Log], [LogManager], [LogRecord] from "bpl-laravel/log";
+
+local logs: LogManager = LogManager.new(".");
+local owner: *LogManager = &logs;
+defer owner.destroy();
+logs.bind(); # the Log facade now uses it
+logs.info("User {id} signed in", context); # context: *JsonValue or nullptr
+logs.channel("daily").warning("Disk almost full", nullptr);
+logs.stack("single,daily").error("Payment failed", nullptr);
+Log.info("From anywhere", nullptr);
+```
+
+Do not move a manager after its first channel is created, because channels
+keep a pointer to it.
+
+**Channels.**
+
+- Drivers: `single`, `daily`, `stack`, `errorlog`, and `monolog` with the
+  `StreamHandler` (`with.stream` set to a path, `php://stderr` or
+  `php://stdout`) or `NullHandler`. Handler and processor names may be
+  short or fully qualified.
+- `daily` writes `laravel-YYYY-MM-DD.log` beside the configured path. After
+  creating a new day's file it keeps the newest `days` dated files, as
+  `RotatingFileHandler` does.
+- A stack combines its channels' handlers, each with its own level.
+- `errorlog` writes to stderr with the extra line break PHP's CLI
+  `error_log` adds.
+- `syslog` is not supported.
+
+**Format.** Each record is Monolog's
+`[%datetime%] %channel%.%level_name%: %message% %context% %extra%` with
+Laravel's `Y-m-d H:i:s` date in UTC. The channel is `app.env`. An empty
+context leaves two trailing spaces, as in `laravel.log`. Context JSON keeps
+slashes, Unicode and zero fractions, and lists stay lists. Inline line
+breaks are allowed, so `\n` escapes in a context that starts with `{` or
+`[` become real line breaks. With `replace_placeholders` (or the
+`PsrLogMessageProcessor`), `{key}` takes the context value: `true` is `1`,
+`false` and null are empty, floats use PHP's 14 digits, and arrays are
+`array` followed by their JSON. The context is still written in full.
+
+**Context and events.**
+
+- `withContext(ctx)` and `withoutContext()` change the default channel's
+  context, as `Logger::withContext` does.
+- `shareContext(ctx)` adds to every channel, existing and future, and
+  `flushSharedContext()` clears the shared copy.
+- Contexts merge like `array_merge`: string keys replace and integer keys
+  append.
+- `listen(handler)` receives every MessageLogged event: the level, the
+  unreplaced message and the merged context. It fires whatever the
+  channel's level.
+
+**Levels and errors.**
+
+- `debug` through `emergency`, and `log(level, ...)` with a Laravel level
+  name. An unknown name throws Monolog's undefined-method error.
+- A channel that cannot be created (`Log [x] is not defined.`,
+  `Driver [x] is not supported.`, `Invalid log level.`, or a handler that
+  is not a Monolog handler) writes "Unable to create configured logger.
+  Using emergency logger." to `logging.channels.emergency.path` and
+  returns the emergency logger. The exception context omits PHP's file,
+  line and stack trace.
+- A file that cannot be opened throws `The stream or file "<path>" could
+not be opened in append mode`.
+
+`logs.clock` sets the time source for tests.
 
 ## Encryption
 

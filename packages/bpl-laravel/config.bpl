@@ -251,6 +251,59 @@ struct Config {
             fromName = Env.getOr("APP_NAME", "Example");
         }
         config.setString("mail.from.name", fromName);
+        Config.loggingDefaults(config);
+    }
+
+    # config/logging.php: the stack of LOG_STACK channels by default, and
+    # the single, daily, stderr, syslog, errorlog, null and emergency
+    # channels. Paths are relative to the project directory.
+    frame loggingDefaults(config: *Config) {
+        config.set("logging.default", configEnvValue("LOG_CHANNEL", JsonValue.newString("stack")));
+        config.set("logging.deprecations.channel", configEnvValue("LOG_DEPRECATIONS_CHANNEL", JsonValue.newString("null")));
+        config.set("logging.deprecations.trace", configEnvValue("LOG_DEPRECATIONS_TRACE", JsonValue.newBool(false)));
+        config.setString("logging.channels.stack.driver", "stack");
+        # explode(',', env('LOG_STACK', 'single')).
+        local stack: *JsonValue = JsonValue.newArray();
+        local names: string = Env.getOr("LOG_STACK", "single");
+        local start: int = 0;
+        loop (local i: int = 0; ; i = i + 1) {
+            if ((names[i] == ',') || (names[i] == 0)) {
+                stack.push(JsonValue.adoptString(configCopy(names + start, cast<long>(i - start))));
+                start = i + 1;
+                if (names[i] == 0) {
+                    break;
+                }
+            }
+        }
+        config.set("logging.channels.stack.channels", stack);
+        config.setBool("logging.channels.stack.ignore_exceptions", false);
+        config.setString("logging.channels.single.driver", "single");
+        config.setString("logging.channels.single.path", "storage/logs/laravel.log");
+        config.set("logging.channels.single.level", configEnvValue("LOG_LEVEL", JsonValue.newString("debug")));
+        config.setBool("logging.channels.single.replace_placeholders", true);
+        config.setString("logging.channels.daily.driver", "daily");
+        config.setString("logging.channels.daily.path", "storage/logs/laravel.log");
+        config.set("logging.channels.daily.level", configEnvValue("LOG_LEVEL", JsonValue.newString("debug")));
+        config.set("logging.channels.daily.days", configEnvValue("LOG_DAILY_DAYS", JsonValue.newInt(14)));
+        config.setBool("logging.channels.daily.replace_placeholders", true);
+        config.setString("logging.channels.stderr.driver", "monolog");
+        config.set("logging.channels.stderr.level", configEnvValue("LOG_LEVEL", JsonValue.newString("debug")));
+        config.setString("logging.channels.stderr.handler", "Monolog\\Handler\\StreamHandler");
+        config.set("logging.channels.stderr.formatter", configEnvValue("LOG_STDERR_FORMATTER", nullptr));
+        config.setString("logging.channels.stderr.with.stream", "php://stderr");
+        local processors: *JsonValue = JsonValue.newArray();
+        processors.push(JsonValue.newString("Monolog\\Processor\\PsrLogMessageProcessor"));
+        config.set("logging.channels.stderr.processors", processors);
+        config.setString("logging.channels.syslog.driver", "syslog");
+        config.set("logging.channels.syslog.level", configEnvValue("LOG_LEVEL", JsonValue.newString("debug")));
+        config.set("logging.channels.syslog.facility", configEnvValue("LOG_SYSLOG_FACILITY", JsonValue.newInt(8)));
+        config.setBool("logging.channels.syslog.replace_placeholders", true);
+        config.setString("logging.channels.errorlog.driver", "errorlog");
+        config.set("logging.channels.errorlog.level", configEnvValue("LOG_LEVEL", JsonValue.newString("debug")));
+        config.setBool("logging.channels.errorlog.replace_placeholders", true);
+        config.setString("logging.channels.null.driver", "monolog");
+        config.setString("logging.channels.null.handler", "Monolog\\Handler\\NullHandler");
+        config.setString("logging.channels.emergency.path", "storage/logs/laravel.log");
     }
 
     # A repository over `items`, which must be an object; ownership moves.
