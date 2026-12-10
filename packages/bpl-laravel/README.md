@@ -554,7 +554,7 @@ not trimmed. `Validator.make(&json)` copies a `JsonValue`, and
   `prohibits`, `regex`, `required` (with `_if`, `_if_accepted`,
   `_if_declined`, `_unless`, `_with`, `_with_all`, `_without` and
   `_without_all`), `required_array_keys`, `same`, `size`, `starts_with`,
-  `string`, `unique`, `uppercase`, `url`, `ulid` and `uuid`.
+  `string`, `timezone`, `unique`, `uppercase`, `url`, `ulid` and `uuid`.
 - **Rule errors:** an unknown rule throws
   `Method Illuminate\Validation\Validator::validateX does not exist.` A
   rule given too few parameters throws Laravel's
@@ -584,6 +584,27 @@ not trimmed. `Validator.make(&json)` copies a `JsonValue`, and
 - **Validated data:** `validated()` returns only attributes that have
   rules. An `array` or `list` with element rules keeps only the validated
   keys. `validatedJson()` encodes the result as `json_encode()` does.
+
+**Rule details.**
+
+- `timezone`, `timezone:europe` and `timezone:all_with_bc` list
+  `DateTimeZone` groups. `timezone:per_country,US` filters by country.
+- An unknown group throws `Undefined constant DateTimeZone::...`. A
+  missing country throws PHP's `timezone_identifiers_list()` argument
+  error.
+
+**Password rules.** `rulePassword(attribute, Password.min(8).letters().mixedCase().numbers().symbols())`
+adds Laravel's `Password` rule object. `max(size)` and
+`rules("not_in:...")` add more rules.
+
+- It runs an inner validator over the same data, custom messages and
+  attributes with `string|min|max` and the extra rules.
+- It then adds `password.mixed`, `password.letters`, `password.symbols`
+  and `password.numbers` failures in that order. The mixed-case check
+  needs both cases on one line.
+- A custom message for the attribute and
+  `Illuminate\Validation\Rules\Password` (or the attribute alone)
+  replaces all of its messages.
 
 **Extending.** `extend(name, check, message)` and
 `extendImplicit(name, check, message)` add named rules. Each check receives
@@ -631,8 +652,13 @@ It runs Laravel's `getCount` and `getMultiCount` queries:
   approximate Unicode. Case checks cover Latin-1, Latin Extended-A, Greek
   and Cyrillic.
 - **Email modes:** `email:dns` and `email:spoof` throw.
-- **Not implemented:** file, image, password, `current_password`, `enum`,
-  `can`, `any_of` and `timezone` rules.
+- **Time zones:** `timezone` uses the system tz database. Its
+  `zone.tab` gives the canonical names and countries that PHP's
+  `timezone_identifiers_list()` returns, so the PHP release's database
+  may differ slightly.
+- **Not implemented:** file and image rules, `current_password`, `enum`,
+  `can`, `any_of`, and `Password::uncompromised()` and
+  `Password::defaults()`.
 
 ## SQLite sessions and flash data
 

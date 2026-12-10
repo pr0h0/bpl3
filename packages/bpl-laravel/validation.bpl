@@ -19,18 +19,20 @@ import [Array] from "std/array.bpl";
 import [Regex] from "std/regex.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import strcmp, strlen, strncmp, malloc, free from "std/c.bpl";
+import strcmp, strlen, strncmp, malloc, free, atoi from "std/c.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
 import phpJsonQuote, phpJsonWrite from "./src/php_json.bpl";
 import phpIsNull, phpIsArray, phpIsList, phpIsString, phpIsBool, phpIsNumber, phpCount, phpAppendKey, phpAppendString, phpIsNumericText, phpIsNumeric, phpNumber, phpNumberText, phpTruthy, phpLooseEqualsText, phpLooseEquals, phpIdentical, phpIsBlank, phpIsIntegerText, phpFilterInt, phpCompareNumericTexts from "./src/php_value.bpl";
-import utf8Length, lettersMatch, textHasCase, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
+import utf8Length, lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
 import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
 import defaultValidationMessage, appendStudly, appendSnake, appendUpper, appendUcfirst from "./src/validation_messages.bpl";
 import requestInput, parseQueryString from "./src/request_input.bpl";
+import timezoneGroup, timezoneListed from "./src/timezones.bpl";
 
 export [Validator];
 export [MessageBag];
 export [PresenceQuery];
+export [Password];
 export requestInput;
 export parseQueryString;
 
@@ -682,6 +684,73 @@ struct MessageBag {
     }
 }
 
+global PASSWORD_RULE_CLASS: string = "Illuminate\\Validation\\Rules\\Password";
+
+# Laravel's Illuminate\Validation\Rules\Password rule object, built as
+# Password.min(8).letters().mixedCase().numbers().symbols() and added with
+# Validator.rulePassword. `rules()` text is borrowed until then.
+struct Password {
+    minimum: int,
+    maximum: int,
+    needLetters: bool,
+    needMixed: bool,
+    needNumbers: bool,
+    needSymbols: bool,
+    extra: string,
+
+    # Password::min($size); sizes below 1 become 1.
+    frame min(size: int) ret Password {
+        local minimum: int = size;
+        if (minimum < 1) {
+            minimum = 1;
+        }
+        return Password { minimum: minimum, maximum: 0, needLetters: false, needMixed: false, needNumbers: false, needSymbols: false, extra: nullptr };
+    }
+
+    # ->max($size): at most `size` characters.
+    frame max(this: Password, size: int) ret Password {
+        local copy: Password = this;
+        copy.maximum = size;
+        return copy;
+    }
+
+    # ->letters(): at least one letter (\pL).
+    frame letters(this: Password) ret Password {
+        local copy: Password = this;
+        copy.needLetters = true;
+        return copy;
+    }
+
+    # ->mixedCase(): an uppercase and a lowercase letter.
+    frame mixedCase(this: Password) ret Password {
+        local copy: Password = this;
+        copy.needMixed = true;
+        return copy;
+    }
+
+    # ->numbers(): at least one number (\pN).
+    frame numbers(this: Password) ret Password {
+        local copy: Password = this;
+        copy.needNumbers = true;
+        return copy;
+    }
+
+    # ->symbols(): a separator, symbol or punctuation character.
+    frame symbols(this: Password) ret Password {
+        local copy: Password = this;
+        copy.needSymbols = true;
+        return copy;
+    }
+
+    # ->rules([...]): further rules, as a rule string, checked with the
+    # length rules.
+    frame rules(this: Password, rules: string) ret Password {
+        local copy: Password = this;
+        copy.extra = rules;
+        return copy;
+    }
+}
+
 struct Validator {
     data: *JsonValue,
     attributeRules: Array<AttributeRules>,
@@ -861,6 +930,113 @@ struct Validator {
         target.rules.push(ValidationRule { name: String.new("Closure"), key: String.new("closure"), canonical: String.new("closure"), parameters: Array<String>.new(0), closure: this.closures.len() - 1 });
         this.changed();
         return this;
+    }
+
+    # A Password rule object, run where it was added in the rule order.
+    frame rulePassword(this: *Validator, attribute: string, password: Password) ret *Validator {
+        local target: *AttributeRules = this.rulesFor(attribute);
+        local parameters: Array<String> = Array<String>.new(4);
+        local number: StringBuilder = StringBuilder.new(16);
+        local numberOwner: *StringBuilder = &number;
+        defer numberOwner.destroy();
+        number.appendInt(password.minimum);
+        parameters.push(String.new(number.toString()));
+        number.clear();
+        number.appendInt(password.maximum);
+        parameters.push(String.new(number.toString()));
+        local flags: int = 0;
+        if (password.needMixed) {
+            flags = flags | 1;
+        }
+        if (password.needLetters) {
+            flags = flags | 2;
+        }
+        if (password.needSymbols) {
+            flags = flags | 8;
+        }
+        if (password.needNumbers) {
+            flags = flags | 4;
+        }
+        number.clear();
+        number.appendInt(flags);
+        parameters.push(String.new(number.toString()));
+        if (password.extra != nullptr) {
+            parameters.push(String.new(password.extra));
+        } else {
+            parameters.push(String.new(""));
+        }
+        target.rules.push(ValidationRule { name: String.new(PASSWORD_RULE_CLASS), key: String.new(PASSWORD_RULE_CLASS), canonical: String.new("password"), parameters: parameters, closure: -2 });
+        this.changed();
+        return this;
+    }
+
+    # Password::passes(): an inner validator over the same data, custom
+    # messages and attributes runs string, min, max and the extra rules,
+    # then adds password.mixed, password.letters, password.symbols and
+    # password.numbers failures in that order. Its messages become this
+    # attribute's errors, unless a custom message for the attribute and
+    # the rule class replaces them.
+    frame validatePassword(this: *Validator, entry: *ExpandedAttribute, rule: *ValidationRule) {
+        local name: string = entry.name.data;
+        local inner: Validator = Validator.make(this.data);
+        local innerOwner: *Validator = &inner;
+        defer innerOwner.destroy();
+        inner.translator = this.translator;
+        loop (local i: int = 0; i < this.customMessages.len(); i = i + 1) {
+            setPair(&inner.customMessages, this.customMessages.getRef(i).key.data, this.customMessages.getRef(i).value.data);
+        }
+        loop (local i: int = 0; i < this.customAttributes.len(); i = i + 1) {
+            setPair(&inner.customAttributes, this.customAttributes.getRef(i).key.data, this.customAttributes.getRef(i).value.data);
+        }
+        local rules: StringBuilder = StringBuilder.new(64);
+        local rulesOwner: *StringBuilder = &rules;
+        defer rulesOwner.destroy();
+        rules.append("string|min:");
+        rules.append(rule.parameters.getRef(0).data);
+        if (strcmp(rule.parameters.getRef(1).data, "0") != 0) {
+            rules.append("|max:");
+            rules.append(rule.parameters.getRef(1).data);
+        }
+        if (rule.parameters.getRef(3).length > 0) {
+            rules.appendChar('|');
+            rules.append(rule.parameters.getRef(3).data);
+        }
+        inner.rule(name, rules.toString());
+        local flags: int = atoi(rule.parameters.getRef(2).data);
+        local target: *AttributeRules = inner.rulesFor(name);
+        local checks: string[4] = ["password.mixed", "password.letters", "password.symbols", "password.numbers"];
+        local bits: int[4] = [1, 2, 8, 4];
+        loop (local c: int = 0; c < 4; c = c + 1) {
+            if ((flags & bits[c]) != 0) {
+                target.rules.push(ValidationRule { name: String.new(checks[c]), key: String.new(checks[c]), canonical: String.new(checks[c]), parameters: Array<String>.new(0), closure: -1 });
+            }
+        }
+        if (inner.passes()) {
+            return;
+        }
+        local empty: Array<String> = Array<String>.new(0);
+        local emptyOwner: *Array<String> = &empty;
+        defer emptyOwner.destroy();
+        local custom: string = this.localMessage(&this.customMessages, name, PASSWORD_RULE_CLASS, nullptr);
+        if (custom != nullptr) {
+            local message: String = String.new(custom);
+            local messageOwner: *String = &message;
+            defer messageOwner.destroy();
+            this.makeReplacements(&message, entry, rule, &empty);
+            this.messages.add(name, message.data);
+        } else {
+            local failures: *Array<String> = inner.messages.get(name);
+            if (failures != nullptr) {
+                loop (local i: int = 0; i < failures.len(); i = i + 1) {
+                    local message: String = String.new(failures.getRef(i).data);
+                    local messageOwner: *String = &message;
+                    defer messageOwner.destroy();
+                    this.makeReplacements(&message, entry, rule, &empty);
+                    this.messages.add(name, message.data);
+                }
+            }
+        }
+        this.failedRules.push(FailedRule { attribute: String.new(name), rule: String.new("password") });
     }
 
     # $validator->sometimes(): adds `rules` when `condition` holds for the
@@ -1360,6 +1536,12 @@ struct Validator {
     frame validateRule(this: *Validator, entry: *ExpandedAttribute, rule: *ValidationRule) {
         this.currentRule = rule;
         local value: *JsonValue = this.value(entry.name.data);
+        if (rule.closure == -2) {
+            if (this.isValidatable(entry, rule, value)) {
+                this.validatePassword(entry, rule);
+            }
+            return;
+        }
         if (rule.closure >= 0) {
             if (!this.isValidatable(entry, rule, value)) {
                 return;
@@ -2499,6 +2681,33 @@ struct Validator {
         return true;
     }
 
+    # in_array($value, timezone_identifiers_list(constant(DateTimeZone::GROUP),
+    # COUNTRY), true): the group defaults to ALL and PER_COUNTRY needs a
+    # two-letter country.
+    frame timezoneOk(this: *Validator, value: *JsonValue, parameters: *Array<String>) ret bool {
+        local groupName: string = "ALL";
+        if (parameters.len() > 0) {
+            groupName = parameters.getRef(0).data;
+        }
+        local group: int = timezoneGroup(groupName);
+        if (group < 0) {
+            local message: StringBuilder = StringBuilder.new(64);
+            local messageOwner: *StringBuilder = &message;
+            defer messageOwner.destroy();
+            message.append("Undefined constant DateTimeZone::");
+            appendUpper(&message, groupName);
+            this.raise(message.toString());
+        }
+        local country: string = "";
+        if (parameters.len() > 1) {
+            country = parameters.getRef(1).data;
+        }
+        if ((group == 4096) && (strlen(country) != 2)) {
+            this.raise("timezone_identifiers_list(): Argument #2 ($countryCode) must be a two-letter ISO 3166-1 compatible country code when argument #1 ($timezoneGroup) is DateTimeZone::PER_COUNTRY");
+        }
+        return phpIsString(value) && timezoneListed(value.text, group, country);
+    }
+
     frame uuidOk(this: *Validator, value: *JsonValue, parameters: *Array<String>) ret bool {
         if (!phpIsString(value)) {
             return false;
@@ -2646,6 +2855,23 @@ struct Validator {
         local name: string = entry.name.data;
         if (inRuleList("bail,nullable,sometimes", kind)) {
             return true;
+        }
+        if (strncmp(kind, "password.", 9) == 0) {
+            # Password's after hook skips values that are not strings.
+            if (!phpIsString(value)) {
+                return true;
+            }
+            local classes: int = passwordClasses(value.text);
+            if (strcmp(kind, "password.mixed") == 0) {
+                return (classes & 1) != 0;
+            }
+            if (strcmp(kind, "password.letters") == 0) {
+                return (classes & 2) != 0;
+            }
+            if (strcmp(kind, "password.numbers") == 0) {
+                return (classes & 4) != 0;
+            }
+            return (classes & 8) != 0;
         }
         if (strcmp(kind, "required") == 0) {
             return !phpIsBlank(value);
@@ -3000,6 +3226,9 @@ struct Validator {
         }
         if (strcmp(kind, "ulid") == 0) {
             return phpIsString(value) && validUlid(value.text);
+        }
+        if (strcmp(kind, "timezone") == 0) {
+            return this.timezoneOk(value, parameters);
         }
         if (inRuleList("ip,ipv4,ipv6,macaddress,hexcolor", kind)) {
             local text: StringBuilder = StringBuilder.new(32);

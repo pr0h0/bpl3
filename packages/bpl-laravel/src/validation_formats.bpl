@@ -11,6 +11,7 @@ export utf8Length;
 export utf8Decode;
 export lettersMatch;
 export textHasCase;
+export passwordClasses;
 export validEmail;
 export validUrl;
 export validIpv4;
@@ -209,6 +210,69 @@ frame textHasCase(text: string, wanted: int) ret bool {
         }
     }
     return false;
+}
+
+# \pN outside the decimal digits: superscripts, Latin-1 fractions,
+# super- and subscript digits, number forms (Roman numerals) and the
+# enclosed and dingbat circled numbers.
+frame isUnicodeNumber(point: int) ret bool {
+    if (isUnicodeDigit(point)) {
+        return true;
+    }
+    if ((point == 178) || (point == 179) || (point == 185) || ((point >= 188) && (point <= 190))) {
+        return true;
+    }
+    return ((point >= 8304) && (point <= 8329)) || ((point >= 8528) && (point <= 8584)) || ((point >= 9312) && (point <= 9471)) || ((point >= 10102) && (point <= 10131));
+}
+
+# Password rule character classes of `text`: 1 when one line holds both a
+# lowercase and an uppercase letter (/(\p{Ll}+.*\p{Lu})|(\p{Lu}+.*\p{Ll})/u,
+# where "." stops at a newline), 2 a letter (\pL), 4 a number (\pN) and 8
+# a separator, symbol or punctuation character (\p{Z}|\p{S}|\p{P}).
+# Invalid UTF-8 matches nothing, as preg_match fails on it.
+frame passwordClasses(text: string) ret int {
+    local classes: int = 0;
+    local lower: bool = false;
+    local upper: bool = false;
+    local at: int = 0;
+    loop (text[at] != 0) {
+        local point: int = utf8Decode(text, &at);
+        if (point < 0) {
+            return 0;
+        }
+        if (point == 10) {
+            lower = false;
+            upper = false;
+            continue;
+        }
+        local letterKind: int = letterCase(point);
+        if (letterKind == 1) {
+            upper = true;
+        } else if (letterKind == 2) {
+            lower = true;
+        }
+        if (lower && upper) {
+            classes = classes | 1;
+        }
+        if (point < 128) {
+            if (isAsciiLetter(point)) {
+                classes = classes | 2;
+            } else if (isAsciiDigit(point)) {
+                classes = classes | 4;
+            } else if ((point >= 32) && (point < 127)) {
+                classes = classes | 8;
+            }
+        } else if (isUnicodeNumber(point)) {
+            classes = classes | 4;
+        } else if (point >= 160) {
+            if (isUnicodeLetter(point)) {
+                classes = classes | 2;
+            } else {
+                classes = classes | 8;
+            }
+        }
+    }
+    return classes;
 }
 
 frame isAtext(ch: char) ret bool {
