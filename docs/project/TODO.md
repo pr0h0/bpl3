@@ -303,8 +303,9 @@ describes shipped APIs.
       and withoutEvents) and the built-in attribute casts (bpl-laravel/
       casts: boolean, json, datetime/date/timestamp, decimal, encrypted)
       are implemented, as are observer classes (ModelObserver<T> with
-      events.observe and make:observer); custom cast classes and enum
-      casts remain open. Laravel's RateLimiter and the
+      events.observe and make:observer), custom cast classes
+      (CastsAttributes<T>) and enum casts (EnumCast<E> with PHP backing
+      values or variant names). Laravel's RateLimiter and the
       `throttle` route middleware (numeric and named limits) are
       implemented. Model queries can use Eloquent
       timestamps and SoftDeletes (withTrashed, onlyTrashed, restore,

@@ -1551,6 +1551,24 @@ Dates are stored as `Y-m-d H:i:s`. Reading also accepts a bare date or a
 Unix timestamp. Write casts that return a `String` must keep it alive
 until the row that borrows it through `SqlValue.Text` is written.
 
+`EnumCast<E>` is an enum cast (`'status' => Status::class`) for an enum of
+unit variants. PHP enums store their backing values, so
+`EnumCast<Status>.backedBy("draft,published,archived")` lists them in
+variant order (integer-backed enums list their numbers). With those values,
+data written by Laravel reads back unchanged. `EnumCast<Status>.names()`
+stores the variant names instead.
+
+- `get(row, i)` returns `Option<E>`: NULL is None, and an unknown value
+  throws PHP's `"x" is not a valid backing value for enum Status`.
+- `set(&value)` returns the `SqlValue` to store, borrowed from the cast.
+- `fromValue(text)` is `Enum::from()` and `valueOf(variant)` is `->value`.
+- An enum with payload variants is rejected.
+
+A custom cast class implements `CastsAttributes<T>`, Laravel's interface:
+`get(row, column) ret T` for the decoder and `set(&value) ret SqlValue` for
+writes. `EnumCast<E>` implements `CastsAttributes<Option<E>>`, so generic
+code constrained by the spec (`<T, C: CastsAttributes<T>>`) accepts either.
+
 ## Cache
 
 `bpl-laravel/cache` provides Laravel's cache repository with the `database`,

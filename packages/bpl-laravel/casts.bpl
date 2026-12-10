@@ -11,10 +11,133 @@ import [Date], [DateTime] from "std/date.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
+import [Array] from "std/array.bpl";
+import [TypeInfo] from "std/reflection.bpl";
 import phpJsonQuote from "./src/php_json.bpl";
 import snprintf, strcmp, strlen from "std/c.bpl";
 
 export [Cast];
+export [CastsAttributes];
+export [EnumCast];
+
+# The message of the last failed enum cast; thrown strings must outlive
+# the throw.
+global ENUM_CAST_ERROR: char[256];
+
+# Laravel's CastsAttributes: a custom cast class. get() reads the column
+# for the decoder and set() returns the value to store; text it returns
+# must outlive the write that borrows it.
+spec CastsAttributes<T> {
+    frame get(this: *Self, row: *Statement, column: int) ret T;
+    frame set(this: *Self, value: *T) ret SqlValue;
+}
+
+# An enum cast ('status' => Status::class) for an enum of unit variants.
+# PHP enums store their backing value: backedBy() takes those values in
+# variant order (a Laravel database reads back unchanged), and names()
+# stores the variant names. NULL reads as None; an unknown value throws
+# PHP's ValueError message.
+struct EnumCast<E>: CastsAttributes<Option<E>> {
+    values: Array<String>,
+
+    frame names() ret EnumCast<E> {
+        local info: *TypeInfo = EnumCast<E>.unitEnum();
+        local result: EnumCast<E> = EnumCast<E> { values: Array<String>.new(info.num_fields) };
+        loop (local i: int = 0; i < info.num_fields; i = i + 1) {
+            result.values.push(String.new(info.fields[i].name));
+        }
+        return result;
+    }
+
+    # backedBy("draft,published,archived"): one backing value per variant,
+    # in declaration order. Integer-backed enums list their numbers.
+    frame backedBy(list: string) ret EnumCast<E> {
+        local info: *TypeInfo = EnumCast<E>.unitEnum();
+        local result: EnumCast<E> = EnumCast<E> { values: Array<String>.new(info.num_fields) };
+        local item: StringBuilder = StringBuilder.new(16);
+        local itemOwner: *StringBuilder = &item;
+        defer itemOwner.destroy();
+        local i: int = 0;
+        loop (list != nullptr) {
+            if ((list[i] == ',') || (list[i] == 0)) {
+                result.values.push(String.new(item.toString()));
+                item.clear();
+                if (list[i] == 0) {
+                    break;
+                }
+            } else {
+                item.appendChar(list[i]);
+            }
+            i = i + 1;
+        }
+        if (result.values.len() != info.num_fields) {
+            result.destroy();
+            throw "EnumCast.backedBy needs one value per enum variant";
+        }
+        return result;
+    }
+
+    frame unitEnum() ret *TypeInfo {
+        local info: *TypeInfo = typeof<E>();
+        if ((info.num_fields == 0) || (sizeof<E>() != sizeof<int>())) {
+            throw "EnumCast needs an enum of unit variants";
+        }
+        return info;
+    }
+
+    frame destroy(this: *EnumCast<E>) {
+        loop (local i: int = 0; i < this.values.len(); i = i + 1) {
+            this.values.getRef(i).destroy();
+        }
+        this.values.destroy();
+    }
+
+    # Status::from($stored), or None for NULL.
+    frame get(this: *EnumCast<E>, row: *Statement, column: int) ret Option<E> {
+        if (row.isNull(column)) {
+            return Option<E>.None;
+        }
+        return Option<E>.Some(this.fromValue(row.text(column)));
+    }
+
+    # Enum::from($value): the variant whose backing value is `text`.
+    frame fromValue(this: *EnumCast<E>, text: string) ret E {
+        local info: *TypeInfo = typeof<E>();
+        loop (local i: int = 0; i < this.values.len(); i = i + 1) {
+            if (strcmp(this.values.getRef(i).data, text) == 0) {
+                local value: E;
+                # A unit-variant enum is its tag, which reflection records
+                # as the variant's offset (as std/json reads enums).
+                *cast<*int>(cast<*void>(&value)) = cast<int>(info.fields[i].offset);
+                return value;
+            }
+        }
+        snprintf(cast<string>(&ENUM_CAST_ERROR[0]), 256, "\"%s\" is not a valid backing value for enum %s", text, info.name);
+        throw cast<string>(&ENUM_CAST_ERROR[0]);
+    }
+
+    # The backing value of `value` (borrowed from the cast).
+    frame valueOf(this: *EnumCast<E>, value: E) ret string {
+        local copy: E = value;
+        local tag: int = *cast<*int>(cast<*void>(&copy));
+        local info: *TypeInfo = typeof<E>();
+        loop (local i: int = 0; i < info.num_fields; i = i + 1) {
+            if (cast<int>(info.fields[i].offset) == tag) {
+                return this.values.getRef(i).data;
+            }
+        }
+        throw "Unknown enum variant";
+    }
+
+    # The stored form: the backing value, or NULL for None. The text is
+    # borrowed from the cast, which must outlive the write.
+    frame set(this: *EnumCast<E>, value: *Option<E>) ret SqlValue {
+        if (!value.isSome()) {
+            return SqlValue.Null;
+        }
+        return SqlValue.Text(this.valueOf(value.unwrap()));
+    }
+}
 
 frame castJson(out: *StringBuilder, value: *JsonValue) {
     if ((value == nullptr) || value.isNull()) {
