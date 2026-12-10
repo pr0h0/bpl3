@@ -2951,7 +2951,9 @@ as a struct: `level`, `subject`, `greeting`, `salutation`, `introLines`,
 `outroLines`, `actionText`, `actionUrl`, and `displayableActionUrl`.
 `resources/views/vendor/notifications/email.blade.html` overrides it, and
 `notification.markdown("mail.invoice.paid")` names another view for one
-notification. Without `forNotifications`, a notification with a markdown
+notification, and `notification.theme("custom")` (`MailMessage::theme`)
+renders that notification with another theme and leaves the
+`MailMarkdown` theme unchanged. Both survive queueing. Without `forNotifications`, a notification with a markdown
 view throws when the mail channel sends it, and the others use the plain
 layout described above. The `MailMarkdown` must outlive the notifier's
 sends.

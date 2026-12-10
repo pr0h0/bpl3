@@ -124,6 +124,10 @@ frame main(_argc: int, argv: *string) ret int {
         local noticeOwner: *Notification = &notice;
         defer noticeOwner.destroy();
         notice.via("mail").markdown("emails.notice").line("First").line("Second");
+        local themedNotice: Notification = Notification.new("Themed");
+        local themedOwner: *Notification = &themedNotice;
+        defer themedOwner.destroy();
+        themedNotice.via("mail").theme("custom").line("Styled");
         local first: String = notifier.send(&user, &paid);
         first.destroy();
         local second: String = notifier.send(&user, &plain);
@@ -134,6 +138,9 @@ frame main(_argc: int, argv: *string) ret int {
         printf("=== NOTIFY HTML\n%s", mailer.sent().get(0).getHtml());
         printf("=== NOTIFY PLAIN\n%s", mailer.sent().get(1).getText());
         printf("=== NOTIFY VIEW\n%s=== END\n", mailer.sent().get(2).getText());
+        local fourth: String = notifier.send(&user, &themedNotice);
+        fourth.destroy();
+        printf("=== NOTIFY THEME\n%s\n=== AFTER %s\n", mailer.sent().get(3).getHtml(), markdown.getTheme());
     } catch (message: string) {
         printf("error: %s (%s)\n", message, views.lastError.data);
         return 1;
@@ -273,7 +280,12 @@ test.skipIf(skip)(
       });
       expect(result.stderr).toBe("");
       expect(result.status).toBe(0);
-      const out = result.stdout;
+      // The footers and date('Y') print the current year; the expected
+      // text was written in 2026.
+      const year = new Date().getUTCFullYear();
+      const out = result.stdout
+        .replaceAll(`\u00a9 ${year} Laravel`, "\u00a9 2026 Laravel")
+        .replace(`| ${year}\n`, "| 2026\n");
       const html = out.split("=== HTML\n")[1]!.split("=== TEXT\n")[0]!;
       const text = out.split("=== TEXT\n")[1]!.split("=== THEMED\n")[0]!;
       const themed = out.split("=== THEMED\n")[1]!.split("=== HELPERS\n")[0]!;
@@ -291,6 +303,12 @@ test.skipIf(skip)(
       }
       expect(section("NOTIFY PLAIN", "NOTIFY VIEW")).toBe(expectedNotifyPlain);
       expect(section("NOTIFY VIEW", "END")).toBe(expectedNotifyView);
+      // MailMessage::theme renders that notification with mail.custom and
+      // leaves the renderer's theme as it was.
+      const notifyTheme = section("NOTIFY THEME", "AFTER default");
+      expect(notifyTheme).toContain("#b91c1c");
+      expect(notifyTheme).not.toContain("box-shadow");
+      expect(section("NOTIFY HTML", "NOTIFY PLAIN")).toContain("box-shadow");
       expect(html.replace(/ style="[^"]*"/g, " style=…")).toBe(expectedHtml);
       for (const fragment of expectedStyles) {
         expect(html).toContain(fragment);

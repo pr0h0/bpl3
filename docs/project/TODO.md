@@ -392,8 +392,8 @@ describes shipped APIs.
       MAIL_MAILER=failover). Markdown mail renders Laravel 13's mail
       components and default theme, with CssToInlineStyles-style CSS
       inlining and `make:mail --markdown`, and renders notifications
-      through `notifications::email` or a per-notification markdown view;
-      MailMessage themes per notification, DOMDocument re-serialization, SES/Postmark transports and
+      through `notifications::email` or a per-notification markdown view
+      and theme; DOMDocument re-serialization, SES/Postmark transports and
       broadcast/SMS/Slack channels remain open. Local storage disks
       follow the Storage facade (Flysystem path normalization, put/get,
       append/prepend, copy/move, listings, URLs), Storage::fake() with its

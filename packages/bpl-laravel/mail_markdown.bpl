@@ -333,7 +333,23 @@ struct MailMarkdown {
         if (view == nullptr) {
             view = "notifications::email";
         }
-        this.build<NotificationMailData>(message, view, &data);
+        # MailChannel::markdownRenderer: the message's theme, if any.
+        local theme: string = notification.themeName();
+        if (theme == nullptr) {
+            this.build<NotificationMailData>(message, view, &data);
+            return;
+        }
+        local saved: String = this.themeName;
+        this.themeName = String.new(theme);
+        try {
+            this.build<NotificationMailData>(message, view, &data);
+        } catch (failure: string) {
+            this.themeName.destroy();
+            this.themeName = saved;
+            throw failure;
+        }
+        this.themeName.destroy();
+        this.themeName = saved;
     }
 
     frame destroy(this: *MailMarkdown) {

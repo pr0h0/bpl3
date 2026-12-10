@@ -60,6 +60,8 @@ struct WireNotification {
     hasPayload: bool,
     view: string,
     hasView: bool,
+    theme: string,
+    hasTheme: bool,
 }
 
 struct QueuedNotification {
@@ -250,6 +252,9 @@ struct Notification {
     # The Markdown view MailMessage::markdown() names, or nullptr for
     # notifications::email.
     view: String,
+    # The mail theme MailMessage::theme() names, or nullptr for the
+    # renderer's theme.
+    mailTheme: String,
 
     # `kind` is the notification's type, such as "App\\Notifications\\InvoicePaid"
     # or "InvoicePaid"; assertions match it.
@@ -257,7 +262,7 @@ struct Notification {
         if ((kind == nullptr) || (kind[0] == 0)) {
             throw "Notification type is required";
         }
-        return Notification { kind: String.new(kind), channels: 0, level: String.new("info"), title: String.new(nullptr), greet: String.new(nullptr), salute: String.new(nullptr), introLines: Array<String>.new(2), outroLines: Array<String>.new(2), actionText: String.new(nullptr), actionUrl: String.new(nullptr), custom: nullptr, payload: String.new(nullptr), view: String.new(nullptr) };
+        return Notification { kind: String.new(kind), channels: 0, level: String.new("info"), title: String.new(nullptr), greet: String.new(nullptr), salute: String.new(nullptr), introLines: Array<String>.new(2), outroLines: Array<String>.new(2), actionText: String.new(nullptr), actionUrl: String.new(nullptr), custom: nullptr, payload: String.new(nullptr), view: String.new(nullptr), mailTheme: String.new(nullptr) };
     }
 
     frame destroy(this: *Notification) {
@@ -273,6 +278,7 @@ struct Notification {
         this.clearCustom();
         this.payload.destroy();
         this.view.destroy();
+        this.mailTheme.destroy();
     }
 
     frame clearCustom(this: *Notification) {
@@ -373,6 +379,19 @@ struct Notification {
 
     frame markdownView(this: *Notification) ret string {
         return this.view.data;
+    }
+
+    # MailMessage::theme($theme): the Markdown mail theme for this
+    # notification, in place of the renderer's (mail.markdown.theme).
+    frame theme(this: *Notification, name: string) ret *Notification {
+        if ((name == nullptr) || (name[0] == 0)) {
+            throw "Notification mail theme is required";
+        }
+        return this.replace(&this.mailTheme, name);
+    }
+
+    frame themeName(this: *Notification) ret string {
+        return this.mailTheme.data;
     }
 
     frame lineIf(this: *Notification, condition: bool, text: string) ret *Notification {
@@ -750,7 +769,7 @@ struct Notifier {
         if (notification.custom != nullptr) {
             custom = notification.custom.toJson();
         }
-        local job: QueuedNotification = QueuedNotification { id: id, channel: channel, notifiable: WireNotifiable { morphType: notifiable.morphType.data, id: notifiable.id, email: blank(notifiable.email.data), hasEmail: notifiable.email.data != nullptr, name: blank(notifiable.name.data), hasName: notifiable.name.data != nullptr }, notification: WireNotification { kind: notification.kind.data, level: notification.level.data, title: blank(notification.title.data), hasTitle: notification.title.data != nullptr, greet: blank(notification.greet.data), hasGreet: notification.greet.data != nullptr, salute: blank(notification.salute.data), hasSalute: notification.salute.data != nullptr, introLines: borrowedStrings(&notification.introLines), outroLines: borrowedStrings(&notification.outroLines), actionText: blank(notification.actionText.data), actionUrl: blank(notification.actionUrl.data), hasAction: notification.actionText.data != nullptr, custom: blank(custom.data), hasCustom: custom.data != nullptr, payload: blank(notification.payload.data), hasPayload: notification.payload.data != nullptr, view: blank(notification.view.data), hasView: notification.view.data != nullptr } };
+        local job: QueuedNotification = QueuedNotification { id: id, channel: channel, notifiable: WireNotifiable { morphType: notifiable.morphType.data, id: notifiable.id, email: blank(notifiable.email.data), hasEmail: notifiable.email.data != nullptr, name: blank(notifiable.name.data), hasName: notifiable.name.data != nullptr }, notification: WireNotification { kind: notification.kind.data, level: notification.level.data, title: blank(notification.title.data), hasTitle: notification.title.data != nullptr, greet: blank(notification.greet.data), hasGreet: notification.greet.data != nullptr, salute: blank(notification.salute.data), hasSalute: notification.salute.data != nullptr, introLines: borrowedStrings(&notification.introLines), outroLines: borrowedStrings(&notification.outroLines), actionText: blank(notification.actionText.data), actionUrl: blank(notification.actionUrl.data), hasAction: notification.actionText.data != nullptr, custom: blank(custom.data), hasCustom: custom.data != nullptr, payload: blank(notification.payload.data), hasPayload: notification.payload.data != nullptr, view: blank(notification.view.data), hasView: notification.view.data != nullptr, theme: blank(notification.mailTheme.data), hasTheme: notification.mailTheme.data != nullptr } };
         local json: String = JSON.stringify<QueuedNotification>(&job);
         job.notification.introLines.destroy();
         job.notification.outroLines.destroy();
@@ -780,7 +799,7 @@ struct Notifier {
         }
         local wire: *WireNotification = &job.notification;
         local notifiable: Notifiable = Notifiable { morphType: String.new(job.notifiable.morphType), id: job.notifiable.id, email: String.new(present(job.notifiable.email, job.notifiable.hasEmail)), name: String.new(present(job.notifiable.name, job.notifiable.hasName)) };
-        local notification: Notification = Notification { kind: String.new(wire.kind), channels: job.channel, level: String.new(wire.level), title: String.new(present(wire.title, wire.hasTitle)), greet: String.new(present(wire.greet, wire.hasGreet)), salute: String.new(present(wire.salute, wire.hasSalute)), introLines: Array<String>.new(wire.introLines.len() + 1), outroLines: Array<String>.new(wire.outroLines.len() + 1), actionText: String.new(present(wire.actionText, wire.hasAction)), actionUrl: String.new(present(wire.actionUrl, wire.hasAction)), custom: nullptr, payload: String.new(present(wire.payload, wire.hasPayload)), view: String.new(present(wire.view, wire.hasView)) };
+        local notification: Notification = Notification { kind: String.new(wire.kind), channels: job.channel, level: String.new(wire.level), title: String.new(present(wire.title, wire.hasTitle)), greet: String.new(present(wire.greet, wire.hasGreet)), salute: String.new(present(wire.salute, wire.hasSalute)), introLines: Array<String>.new(wire.introLines.len() + 1), outroLines: Array<String>.new(wire.outroLines.len() + 1), actionText: String.new(present(wire.actionText, wire.hasAction)), actionUrl: String.new(present(wire.actionUrl, wire.hasAction)), custom: nullptr, payload: String.new(present(wire.payload, wire.hasPayload)), view: String.new(present(wire.view, wire.hasView)), mailTheme: String.new(present(wire.theme, wire.hasTheme)) };
         loop (local i: int = 0; i < wire.introLines.len(); i = i + 1) {
             notification.introLines.push(String.new(wire.introLines.get(i)));
         }
