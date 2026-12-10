@@ -3579,6 +3579,7 @@ starter layout under `basePath`:
 | `make:class Slugger [--invokable]`                                       | `app/slugger.bpl`                                                                 |
 | `make:interface Shape`                                                   | `app/contracts/shape.bpl` (or `app/interfaces/`, or `app/`)                       |
 | `make:exception NotFoundException [--render] [--report]`                 | `app/exceptions/not_found_exception.bpl`                                          |
+| `make:test UserTest [--unit]`                                            | `tests/feature/user_test.bpl` (or `tests/unit/`)                                  |
 | `lang:publish [--existing] [--force]`                                    | `lang/en/{auth,pagination,passwords,validation}.php`                              |
 
 Class names are StudlyCase and file names are their snake_case form.
@@ -3648,6 +3649,11 @@ The remaining generators follow Laravel's stubs:
   callback that stops the default logging, as a `report()` method does.
   `--render` adds a `render` callback that falls back until it sends a
   response. Either flag adds `register(exceptions)`.
+- `make:test` writes a file of `bpl test` frames. The feature stub sends
+  `GET /` through a `TestClient` and asserts status 200 against a
+  placeholder route, to be replaced by the application's own routes; the
+  `--unit` stub asserts with `std/assert.bpl`. Names ending in `Test`
+  give the `*_test.bpl` files `bpl test tests` runs.
 
 BPL cannot discover modules at run time, so `make:migration` also rewrites
 `database/migrations.bpl`. That file imports every migration in

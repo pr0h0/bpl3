@@ -335,6 +335,26 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       );
       ok("make:exception", "PlainException");
       expect(run("make:exception", "Bad", "--other").status).toBe(2);
+      // make:test writes bpl test files; both stubs pass under bpl test.
+      expect(ok("make:test", "UserTest")).toBe(
+        "Test [tests/feature/user_test.bpl] created successfully.\n",
+      );
+      expect(ok("make:test", "MathTest", "--unit")).toBe(
+        "Test [tests/unit/math_test.bpl] created successfully.\n",
+      );
+      expect(run("make:test", "UserTest").status).toBe(1);
+      expect(run("make:test", "Other", "--pest").status).toBe(2);
+      const tested = spawnSync(
+        "bun",
+        [resolve("index.ts"), "test", "tests", "--json"],
+        { cwd: app, encoding: "utf8", timeout: 180_000 },
+      );
+      expect(tested.status, tested.stdout + tested.stderr).toBe(0);
+      const summary = JSON.parse(tested.stdout) as {
+        passed: number;
+        failed: number;
+      };
+      expect([summary.passed, summary.failed]).toEqual([2, 0]);
       expect(ok("make:observer", "CategoryObserver")).toBe(
         "Observer [app/observers/category_observer.bpl] created successfully.\n",
       );
@@ -470,6 +490,8 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "app", "contracts", "shape.bpl"),
         join(app, "app", "exceptions", "not_found_exception.bpl"),
         join(app, "app", "exceptions", "plain_exception.bpl"),
+        join(app, "tests", "feature", "user_test.bpl"),
+        join(app, "tests", "unit", "math_test.bpl"),
       ];
       const format = spawnSync(
         "bun",

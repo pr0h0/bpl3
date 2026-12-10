@@ -29,6 +29,8 @@ global STUB_INTERFACE: string = "export [%N];\n\nspec %N {\n}\n";
 global STUB_EXCEPTION: string = "import strcmp, strncmp, strlen from \"std/c.bpl\";\n\nexport raise;\nexport matches;\n\n# The App\\Exceptions\\%N exception. Exceptions are thrown strings: the\n# message is the class name, optionally followed by \": \" and details.\nframe raise() {\n    throw \"App\\\\Exceptions\\\\%N\";\n}\n\n# Whether a thrown message is this exception.\nframe matches(message: string) ret bool {\n    local name: string = \"App\\\\Exceptions\\\\%N\";\n    local length: ulong = strlen(name);\n    return (message != nullptr) && ((strcmp(message, name) == 0) || ((strncmp(message, name, length) == 0) && (message[length] == ':')));\n}\n%I";
 global STUB_EXCEPTION_REPORT: string = "\n# Report the exception. Returning false stops the default logging, as a\n# report() method does.\nframe report(message: string) ret bool {\n    if (!matches(message)) {\n        return true;\n    }\n    return false;\n}\n";
 global STUB_EXCEPTION_RENDER: string = "\n# Render the exception into an HTTP response. Return true once the\n# response is sent; false falls back to the default rendering.\nframe render(_req: *Request, _res: *Response, _status: int, message: string) ret bool {\n    if (!matches(message)) {\n        return false;\n    }\n    return false;\n}\n";
+global STUB_TEST: string = "import [Application], [RouteGroup], [Request], [Response] from \"bpl-laravel\";\nimport [TestClient], [TestResponse] from \"bpl-laravel/testing\";\n\n# The route under test. Register your application's routes instead, as\n# bootstrap/app.bpl does.\nframe welcome(_req: *Request, res: *Response) {\n    res.text(\"ok\");\n}\n\n# A basic feature test example.\nframe testExample() {\n    local app: Application = Application.new();\n    local appOwner: *Application = &app;\n    defer appOwner.destroy();\n    local web: RouteGroup = app.group(\"\");\n    web.get(\"/\", \"welcome\", welcome);\n    local client: TestClient = TestClient.new(&app);\n    local clientOwner: *TestClient = &client;\n    defer clientOwner.destroy();\n    local response: TestResponse = client.get(\"/\");\n    local responseOwner: *TestResponse = &response;\n    defer responseOwner.destroy();\n    response.assertStatus(200);\n}\n";
+global STUB_UNIT_TEST: string = "import [Assert] from \"std/assert.bpl\";\n\n# A basic unit test example.\nframe testThatTrueIsTrue() {\n    Assert.isTrue(true, \"Failed asserting that false is true.\");\n}\n";
 global STUB_COMPONENT_VIEW: string = "<div>\n    <!-- Simplicity is the essence of happiness. - Cedric Bledsoe -->\n</div>\n";
 
 frame isUpper(ch: char) ret bool {
@@ -336,6 +338,7 @@ struct MakeCommands {
         console.register("make:class", "Create a new class <Name> [--invokable]", this.makeClass);
         console.register("make:interface", "Create a new interface (spec) <Name>", this.makeInterface);
         console.register("make:exception", "Create a new custom exception <Name> [--render] [--report]", this.makeException);
+        console.register("make:test", "Create a new test file <Name> [--unit]", this.makeTest);
         console.register("lang:publish", "Publish all language files that are available for customization [--existing] [--force]", this.langPublish);
     }
 
@@ -551,6 +554,26 @@ struct MakeCommands {
             return this.usage("make:interface <StudlyName>");
         }
         if (!this.generate(this.appDirectory("app/contracts", "app/interfaces"), "Interface", STUB_INTERFACE, argv[0], "", "", "")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:test: a `bpl test` file of test frames,
+    # tests/feature/<snake>.bpl (a TestClient request against an
+    # application) or, with --unit, tests/unit/<snake>.bpl. Names ending
+    # in Test give the *_test.bpl files `bpl test` discovers.
+    frame makeTest(this: *MakeCommands, argc: int, argv: *string) ret int {
+        if ((argc < 1) || !validStudly(argv[0]) || !onlyOptions(argc, argv, "--unit")) {
+            return this.usage("make:test <StudlyName> [--unit]");
+        }
+        local directory: string = "tests/feature";
+        local template: string = STUB_TEST;
+        if (hasFlag(argc, argv, 1, "--unit")) {
+            directory = "tests/unit";
+            template = STUB_UNIT_TEST;
+        }
+        if (!this.generate(directory, "Test", template, argv[0], "", "", "")) {
             return 1;
         }
         return 0;
