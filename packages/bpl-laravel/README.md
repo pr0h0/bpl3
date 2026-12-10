@@ -598,6 +598,24 @@ table, column and value, the ignored id for `unique:table,column,id,idColumn`,
 the distinct values for an array, and any extra column/value conditions.
 Without a verifier these rules throw `Presence verifier has not been set.`
 
+`DatabasePresenceVerifier` from `bpl-laravel/presence` is Laravel's
+database verifier for a borrowed SQLite connection:
+
+```bpl
+local presence: DatabasePresenceVerifier = DatabasePresenceVerifier.new(&db);
+v.usePresenceVerifier(presence.count).rule("email", "required|email|unique:users,email").rule("team_id", "exists:teams,id");
+```
+
+It runs Laravel's `getCount` and `getMultiCount` queries:
+
+- `exists` counts matching rows. For an array value it counts distinct
+  matches.
+- `unique` excludes the ignored id, using the `id` column unless another
+  is named.
+- Extra conditions are `NULL`, `NOT_NULL`, `!value` or a value.
+  Identifiers are quoted, so `main.users` names a schema-qualified table.
+- A missing table or column throws when the statement is prepared.
+
 **Limits.**
 
 - **Dates:** dates are parsed in UTC. Supported forms are ISO dates and

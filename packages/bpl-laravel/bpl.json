@@ -35,6 +35,7 @@
     "url.bpl",
     "testing.bpl",
     "casts.bpl",
-    "validation.bpl"
+    "validation.bpl",
+    "presence.bpl"
   ]
 }

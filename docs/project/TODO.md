@@ -194,7 +194,8 @@ describes shipped APIs.
       `bpl-laravel/validation` provides Laravel's `Validator`. It handles
       rule strings with wildcards, `bail`, `sometimes` and `nullable`,
       exclusion rules, and about 100 built-in rules, including `exists`
-      and `unique` through a presence-verifier callback. It produces
+      and `unique` through a presence-verifier callback or the SQLite
+      `DatabasePresenceVerifier`. It produces
       Laravel's English messages and placeholders, custom messages,
       attributes and translator lookups, MessageBag, `validated()`, the
       422 ValidationException JSON, extensions, closure rules and after
