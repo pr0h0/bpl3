@@ -3023,14 +3023,34 @@ it called `etc()`. A root list is not checked.
 ## Localization
 
 Import `Translator`, `Replacements`, and `Lang` from
-`bpl-laravel/translation`. As Laravel's JSON translation files, language
-lines live in `lang/<locale>.json`, keyed by the whole string, and in
-`lang/<locale>/<group>.json`, read with keys such as `messages.welcome` or
-nested `validation.custom.email.required`:
+`bpl-laravel/translation`. As in Laravel, whole-string lines live in
+`lang/<locale>.json`, and short-key lines live in group files read with keys
+such as `messages.welcome` or nested `validation.custom.email.required`. A
+group is Laravel's PHP file `lang/<locale>/<group>.php`:
 
-```json
-{ "welcome": "Welcome, :name!", "apples": "{0} None|[1,19] Some|[20,*] Many" }
+```php
+<?php
+
+return [
+    'welcome' => 'Welcome, :name!',
+    'apples' => '{0} None|[1,19] Some|[20,*] Many',
+    'states' => ['draft' => 'Draft', 'published' => 'Published'],
+];
 ```
+
+The PHP reader supports the subset these files use:
+
+- the `<?php` tag, `declare(...)` and comments;
+- `return [...]` or `array(...)`;
+- single- and double-quoted strings with PHP's escapes, and `.`
+  concatenation of literals;
+- integers, floats, booleans and null;
+- nested arrays, with PHP's implicit and integer keys (`list.0`).
+
+Any other PHP, such as variables or function calls, throws `Invalid PHP
+array file: <reason> on line <n>`. When a group has no `.php` file,
+`lang/<locale>/<group>.json` with the same structure is read instead (a
+bpl-laravel extension).
 
 `Translator.new("lang", "en")` or `Translator.fromEnvironment("lang")`
 (`APP_LOCALE` and `APP_FALLBACK_LOCALE`, both `en` by default) loads files on

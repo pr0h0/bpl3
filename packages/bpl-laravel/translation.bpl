@@ -5,6 +5,7 @@ import [FS] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp from "std/c.bpl";
+import phpArrayFile from "./src/php_array.bpl";
 
 export [Translator];
 export [Replacements];
@@ -44,8 +45,8 @@ struct Replacements {
 }
 
 # A parsed language file: `lang/<locale>.json` when `group` is empty,
-# otherwise `lang/<locale>/<group>.json`. `value` is null for a missing or
-# invalid file.
+# otherwise `lang/<locale>/<group>.php` (or `.json`). `value` is null for a
+# missing file.
 struct LanguageFile {
     locale: String,
     group: String,
@@ -83,8 +84,9 @@ frame isLowerLetter(ch: char) ret bool {
     return (ch >= 'a') && (ch <= 'z');
 }
 
-# Laravel's translator (Illuminate\Translation\Translator) over the JSON
+# Laravel's translator (Illuminate\Translation\Translator) over the
 # language files in `path`: `<locale>.json` holds whole-string keys, and
+# `<locale>/<group>.php` (Laravel's `return [...]` files) or
 # `<locale>/<group>.json` holds a group's (possibly nested) lines, read as
 # "group.key.subkey". Files load on first use and stay cached.
 struct Translator {
@@ -182,8 +184,27 @@ struct Translator {
             target.appendChar('/');
             target.append(group);
         }
-        target.append(".json");
         local value: *JsonValue = nullptr;
+        # Laravel's FileLoader reads a group from <locale>/<group>.php; the
+        # JSON form of a group is a bpl-laravel extension tried next.
+        if (group[0] != 0) {
+            local base: int = target.len();
+            target.append(".php");
+            if (FS.exists(target.toString())) {
+                local source: String = FS.readFile(target.toString());
+                try {
+                    value = phpArrayFile(source.data);
+                } catch (message: string) {
+                    source.destroy();
+                    throw message;
+                }
+                source.destroy();
+                this.files.push(LanguageFile { locale: String.new(locale), group: String.new(group), value: value });
+                return value;
+            }
+            target.truncate(base);
+        }
+        target.append(".json");
         if (FS.exists(target.toString())) {
             local text: String = FS.readFile(target.toString());
             value = Json.parse(text.data);

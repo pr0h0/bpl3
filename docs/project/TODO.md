@@ -394,10 +394,11 @@ describes shipped APIs.
       (assertJsonWith/AssertableJson with scopes and the interaction
       check, plus hasAll/hasAny/missingAll/whereAll/whereContains);
       Dusk-style browser tests and parallel testing remain open. The translator reads
-      Laravel-style JSON locale and group files with fallback locales,
+      Laravel's JSON locale files and PHP group files (lang/<locale>/
+      <group>.php, with group JSON as a fallback) with fallback locales,
       :placeholder replacements, `trans_choice` conditions and plural
       rules, and Blade's `__`, `trans`, `trans_choice`, `@lang` and
-      `@choice`; PHP language files, `lang:publish` and package namespaces
+      `@choice`; `lang:publish` and package namespaces
       remain open.
 
 ### Near-term reliability
