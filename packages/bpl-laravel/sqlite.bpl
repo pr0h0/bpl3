@@ -21,6 +21,7 @@ export [BelongsTo];
 export [BelongsToMany];
 export [ModelClock];
 export [ModelEvents];
+export [ModelObserver];
 
 global MODEL_TEST_NOW: long = 0;
 
@@ -488,8 +489,52 @@ struct ModelListener<T> {
     call: Lambda<bool>(*T),
 }
 
-struct ModelObserver<T> {
+struct ModelHook<T> {
     call: Lambda<void>(*T),
+}
+
+# An observer class (php artisan make:observer): extend it, override the
+# events you handle and pass the observer to ModelEvents.observe. The
+# "-ing" methods return false to cancel, as their listeners do.
+#
+#     struct NoteObserver: ModelObserver<Note> {
+#         frame created(this: *NoteObserver, note: *Note) { ... }
+#     }
+struct ModelObserver<T> {
+    frame retrieved(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame creating(this: *ModelObserver<T>, _row: *SqlRow) ret bool {
+        return true;
+    }
+    frame created(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame updating(this: *ModelObserver<T>, _model: *T, _changes: *SqlRow) ret bool {
+        return true;
+    }
+    frame updated(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame saving(this: *ModelObserver<T>, _row: *SqlRow) ret bool {
+        return true;
+    }
+    frame saved(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame deleting(this: *ModelObserver<T>, _model: *T) ret bool {
+        return true;
+    }
+    frame deleted(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame trashed(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame forceDeleting(this: *ModelObserver<T>, _model: *T) ret bool {
+        return true;
+    }
+    frame forceDeleted(this: *ModelObserver<T>, _model: *T) {
+    }
+    frame restoring(this: *ModelObserver<T>, _model: *T) ret bool {
+        return true;
+    }
+    frame restored(this: *ModelObserver<T>, _model: *T) {
+    }
 }
 
 # Eloquent's model events for one model type. Attach them with
@@ -510,18 +555,18 @@ struct ModelEvents<T> {
     deletingHooks: Array<ModelListener<T>>,
     restoringHooks: Array<ModelListener<T>>,
     forceDeletingHooks: Array<ModelListener<T>>,
-    createdHooks: Array<ModelObserver<T>>,
-    updatedHooks: Array<ModelObserver<T>>,
-    savedHooks: Array<ModelObserver<T>>,
-    deletedHooks: Array<ModelObserver<T>>,
-    trashedHooks: Array<ModelObserver<T>>,
-    restoredHooks: Array<ModelObserver<T>>,
-    forceDeletedHooks: Array<ModelObserver<T>>,
-    retrievedHooks: Array<ModelObserver<T>>,
+    createdHooks: Array<ModelHook<T>>,
+    updatedHooks: Array<ModelHook<T>>,
+    savedHooks: Array<ModelHook<T>>,
+    deletedHooks: Array<ModelHook<T>>,
+    trashedHooks: Array<ModelHook<T>>,
+    restoredHooks: Array<ModelHook<T>>,
+    forceDeletedHooks: Array<ModelHook<T>>,
+    retrievedHooks: Array<ModelHook<T>>,
     muted: int,
 
     frame new() ret ModelEvents<T> {
-        return ModelEvents<T> { creatingHooks: Array<RowListener>.new(0), savingHooks: Array<RowListener>.new(0), updatingHooks: Array<ChangeListener<T>>.new(0), deletingHooks: Array<ModelListener<T>>.new(0), restoringHooks: Array<ModelListener<T>>.new(0), forceDeletingHooks: Array<ModelListener<T>>.new(0), createdHooks: Array<ModelObserver<T>>.new(0), updatedHooks: Array<ModelObserver<T>>.new(0), savedHooks: Array<ModelObserver<T>>.new(0), deletedHooks: Array<ModelObserver<T>>.new(0), trashedHooks: Array<ModelObserver<T>>.new(0), restoredHooks: Array<ModelObserver<T>>.new(0), forceDeletedHooks: Array<ModelObserver<T>>.new(0), retrievedHooks: Array<ModelObserver<T>>.new(0), muted: 0 };
+        return ModelEvents<T> { creatingHooks: Array<RowListener>.new(0), savingHooks: Array<RowListener>.new(0), updatingHooks: Array<ChangeListener<T>>.new(0), deletingHooks: Array<ModelListener<T>>.new(0), restoringHooks: Array<ModelListener<T>>.new(0), forceDeletingHooks: Array<ModelListener<T>>.new(0), createdHooks: Array<ModelHook<T>>.new(0), updatedHooks: Array<ModelHook<T>>.new(0), savedHooks: Array<ModelHook<T>>.new(0), deletedHooks: Array<ModelHook<T>>.new(0), trashedHooks: Array<ModelHook<T>>.new(0), restoredHooks: Array<ModelHook<T>>.new(0), forceDeletedHooks: Array<ModelHook<T>>.new(0), retrievedHooks: Array<ModelHook<T>>.new(0), muted: 0 };
     }
 
     frame destroy(this: *ModelEvents<T>) {
@@ -572,43 +617,67 @@ struct ModelEvents<T> {
     }
 
     frame created(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.createdHooks.push(ModelObserver<T> { call: listener });
+        this.createdHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     frame updated(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.updatedHooks.push(ModelObserver<T> { call: listener });
+        this.updatedHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     frame saved(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.savedHooks.push(ModelObserver<T> { call: listener });
+        this.savedHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     frame deleted(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.deletedHooks.push(ModelObserver<T> { call: listener });
+        this.deletedHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     # trashed: after a soft delete.
     frame trashed(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.trashedHooks.push(ModelObserver<T> { call: listener });
+        this.trashedHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     frame restored(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.restoredHooks.push(ModelObserver<T> { call: listener });
+        this.restoredHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     frame forceDeleted(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.forceDeletedHooks.push(ModelObserver<T> { call: listener });
+        this.forceDeletedHooks.push(ModelHook<T> { call: listener });
         return this;
     }
 
     frame retrieved(this: *ModelEvents<T>, listener: Lambda<void>(*T)) ret *ModelEvents<T> {
-        this.retrievedHooks.push(ModelObserver<T> { call: listener });
+        this.retrievedHooks.push(ModelHook<T> { call: listener });
+        return this;
+    }
+
+    # Model::observe($observer): registers every event method of the
+    # observer (a ModelObserver<T> subclass; methods it does not override
+    # do nothing) after the listeners already registered. The observer is
+    # borrowed.
+    frame observe(this: *ModelEvents<T>, observer: *ModelObserver<T>) ret *ModelEvents<T> {
+        # Bound methods dispatch to the subclass overrides and, unlike
+        # capturing lambdas (BUG-850), allocate nothing.
+        this.retrieved(observer.retrieved);
+        this.creating(observer.creating);
+        this.created(observer.created);
+        this.updating(observer.updating);
+        this.updated(observer.updated);
+        this.saving(observer.saving);
+        this.saved(observer.saved);
+        this.deleting(observer.deleting);
+        this.deleted(observer.deleted);
+        this.trashed(observer.trashed);
+        this.forceDeleting(observer.forceDeleting);
+        this.forceDeleted(observer.forceDeleted);
+        this.restoring(observer.restoring);
+        this.restored(observer.restored);
         return this;
     }
 
@@ -667,7 +736,7 @@ struct ModelEvents<T> {
         return true;
     }
 
-    frame fire(this: *ModelEvents<T>, hooks: *Array<ModelObserver<T>>, model: *T) {
+    frame fire(this: *ModelEvents<T>, hooks: *Array<ModelHook<T>>, model: *T) {
         if (!this.active()) {
             return;
         }

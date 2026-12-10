@@ -196,6 +196,7 @@ struct MakeCommands {
         console.register("make:notification", "Create a notification <Name>", this.makeNotification);
         console.register("make:notifications-table", "Create a migration for the notifications table", this.makeNotificationsTable);
         console.register("make:factory", "Create a model factory <Name>Factory [--model=Name]", this.makeFactory);
+        console.register("make:observer", "Create an observer <Name>Observer [--model=Name]", this.makeObserver);
         console.register("make:queue-table", "Create a migration for the queue jobs database table", this.makeQueueTable);
         console.register("make:queue-failed-table", "Create a migration for the failed queue jobs database table", this.makeQueueFailedTable);
         console.register("make:queue-batches-table", "Create a migration for the batches database table", this.makeQueueBatchesTable);
@@ -860,6 +861,93 @@ struct MakeCommands {
         line(&out, ">.new(repository.query, definition);");
         line(&out, "}");
         if (!this.create("database/factories", &file, &out, "Factory")) {
+            return 1;
+        }
+        return 0;
+    }
+
+    # Laravel's make:observer with --model: app/observers/<snake>.bpl with a
+    # ModelObserver<Model> subclass handling created, updated, deleted,
+    # restored and forceDeleted. The model is --model, or the name without
+    # "Observer".
+    frame makeObserver(this: *MakeCommands, argc: int, argv: *string) ret int {
+        local model: StringBuilder = StringBuilder.new(32);
+        local modelOwner: *StringBuilder = &model;
+        defer modelOwner.destroy();
+        if ((argc == 2) && (strncmp(argv[1], "--model=", 8) == 0)) {
+            model.append(&argv[1][8]);
+        } else if ((argc == 1) && endsWith(argv[0], "Observer") && (strlen(argv[0]) > 8)) {
+            local length: int = cast<int>(strlen(argv[0])) - 8;
+            loop (local i: int = 0; i < length; i = i + 1) {
+                model.appendChar(argv[0][i]);
+            }
+        }
+        if ((argc < 1) || (argc > 2) || !validStudly(argv[0]) || (model.len() == 0) || !validStudly(model.toString())) {
+            return this.usage("make:observer <StudlyName>Observer [--model=Name]");
+        }
+        local name: string = argv[0];
+        local modelName: string = model.toString();
+        local snake: StringBuilder = StringBuilder.new(32);
+        local snakeOwner: *StringBuilder = &snake;
+        defer snakeOwner.destroy();
+        appendSnake(&snake, modelName);
+        # The parameter is the model name in camelCase, unused in the stub.
+        local parameter: StringBuilder = StringBuilder.new(32);
+        local parameterOwner: *StringBuilder = &parameter;
+        defer parameterOwner.destroy();
+        parameter.appendChar('_');
+        parameter.appendChar(cast<char>(modelName[0] + 32));
+        parameter.append(&modelName[1]);
+        local file: StringBuilder = StringBuilder.new(32);
+        local fileOwner: *StringBuilder = &file;
+        defer fileOwner.destroy();
+        appendSnake(&file, name);
+        file.append(".bpl");
+        local out: StringBuilder = StringBuilder.new(1024);
+        local outOwner: *StringBuilder = &out;
+        defer outOwner.destroy();
+        line(&out, "import [ModelObserver] from \"bpl-laravel/sqlite\";");
+        out.append("import [");
+        out.append(modelName);
+        out.append("] from \"../models/");
+        out.append(snake.toString());
+        line(&out, ".bpl\";");
+        line(&out, "");
+        out.append("export [");
+        out.append(name);
+        line(&out, "];");
+        line(&out, "");
+        line(&out, "# Register it with events.observe(&observer) on the model's ModelEvents.");
+        line(&out, "# Override any other ModelObserver event the same way.");
+        out.append("struct ");
+        out.append(name);
+        out.append(": ModelObserver<");
+        out.append(modelName);
+        line(&out, "> {");
+        local events: string[5] = ["created", "updated", "deleted", "restored", "forceDeleted"];
+        local labels: string[5] = ["created", "updated", "deleted", "restored", "force deleted"];
+        loop (local i: int = 0; i < 5; i = i + 1) {
+            if (i > 0) {
+                line(&out, "");
+            }
+            out.append("    # Handle the ");
+            out.append(modelName);
+            out.append(" \"");
+            out.append(labels[i]);
+            line(&out, "\" event.");
+            out.append("    frame ");
+            out.append(events[i]);
+            out.append("(this: *");
+            out.append(name);
+            out.append(", ");
+            out.append(parameter.toString());
+            out.append(": *");
+            out.append(modelName);
+            line(&out, ") {");
+            line(&out, "    }");
+        }
+        line(&out, "}");
+        if (!this.create("app/observers", &file, &out, "Observer")) {
             return 1;
         }
         return 0;

@@ -154,6 +154,9 @@ loop. Tests that run under LeakSanitizer use top-level functions or
 bound methods instead. Found while testing `PendingResource` in
 `bpl-laravel`, whose probe used capturing lambdas to collect
 registration errors. The lambda guide now states the limitation.
+`ModelEvents.observe` in `bpl-laravel` hit it again (one 8-byte context
+per event and observer). It registers bound methods of the observer, which
+dispatch to subclass overrides without allocating.
 
 ### BUG-849: One thrown error in an imported module hid all its exports
 

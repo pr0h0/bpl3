@@ -302,7 +302,8 @@ describes shipped APIs.
       deleteModel/forceDeleteModel/restoreModel, retrieved, cancellation
       and withoutEvents) and the built-in attribute casts (bpl-laravel/
       casts: boolean, json, datetime/date/timestamp, decimal, encrypted)
-      are implemented; observer classes, custom cast classes and enum
+      are implemented, as are observer classes (ModelObserver<T> with
+      events.observe and make:observer); custom cast classes and enum
       casts remain open. Laravel's RateLimiter and the
       `throttle` route middleware (numeric and named limits) are
       implemented. Model queries can use Eloquent

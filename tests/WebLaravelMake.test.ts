@@ -33,6 +33,8 @@ import [Factory] from "bpl-laravel/factory";
 import * as categoryFactory from "./database/factories/category_factory.bpl";
 import * as orderShipped from "./app/mail/order_shipped.bpl";
 import * as invoicePaid from "./app/notifications/invoice_paid.bpl";
+import [CategoryObserver] from "./app/observers/category_observer.bpl";
+import [ModelEvents] from "bpl-laravel/sqlite";
 import [Notifiable], [Notification], [Notifier] from "bpl-laravel/notifications";
 import [Mailer], [MailMessage] from "bpl-laravel/mail";
 import [String] from "std/string.bpl";
@@ -73,6 +75,11 @@ frame main() ret int {
     user.destroy();
     notifier.destroy();
     mailer.destroy();
+    local events: ModelEvents<Category> = ModelEvents<Category>.new();
+    local observer: CategoryObserver = CategoryObserver {};
+    events.observe(&observer);
+    printf("observer=%d\n", events.createdHooks.len());
+    events.destroy();
     local posts: PostController = PostController { status: 200 };
     local _web: RouteHandler[7] = [posts.index, posts.create, posts.store, posts.show, posts.edit, posts.update, posts.destroy];
     local photos: ApiPhotoController = ApiPhotoController { status: 200 };
@@ -161,6 +168,10 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         "Factory [database/factories/category_factory.bpl] created successfully.\n",
       );
       expect(run("make:factory", "Category").status).toBe(2);
+      expect(ok("make:observer", "CategoryObserver")).toBe(
+        "Observer [app/observers/category_observer.bpl] created successfully.\n",
+      );
+      expect(run("make:observer", "Category").status).toBe(2);
       expect(ok("make:notification", "InvoicePaid")).toBe(
         "Notification [app/notifications/invoice_paid.bpl] created successfully.\n",
       );
@@ -245,6 +256,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         join(app, "database", "factories", "category_factory.bpl"),
         join(app, "app", "mail", "order_shipped.bpl"),
         join(app, "app", "notifications", "invoice_paid.bpl"),
+        join(app, "app", "observers", "category_observer.bpl"),
       ];
       const format = spawnSync(
         "bun",
@@ -278,7 +290,7 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       });
       expect(probeRun.status, probeRun.stderr).toBe(0);
       expect(probeRun.stdout).toBe(
-        "categories=1\nfactory=2 count=3\nmail=Order Shipped\nnotification=Invoice Paid\n",
+        "categories=1\nfactory=2 count=3\nmail=Order Shipped\nnotification=Invoice Paid\nobserver=1\n",
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

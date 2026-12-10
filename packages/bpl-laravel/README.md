@@ -1501,6 +1501,30 @@ callback runs. Query-builder writes (`insert`, `update`, `delete`,
 `restore`, `forceDelete`) fire nothing, just as Laravel's mass updates
 fire nothing.
 
+Observer classes extend `ModelObserver<T>` and override the events they
+handle. The base methods do nothing, and the "-ing" methods return true.
+`events.observe(&observer)` is `Model::observe()`. It registers every event
+of the observer after the listeners already registered, so observers and
+listeners run in registration order. The observer is borrowed.
+`make:observer PostObserver [--model=Post]` writes one with Laravel's
+created, updated, deleted, restored and forceDeleted stubs.
+
+```bpl
+struct PostObserver: ModelObserver<Post> {
+    frame creating(this: *PostObserver, row: *SqlRow) ret bool {
+        row.set("slug", SqlValue.Text("generated-slug"));
+        return true;
+    }
+
+    frame deleted(this: *PostObserver, post: *Post) {
+        printf("post %ld deleted\n", post.id);
+    }
+}
+
+local observer: PostObserver = PostObserver {};
+events.observe(&observer);
+```
+
 ### Attribute casts
 
 `bpl-laravel/casts` provides Laravel's built-in casts for typed models.
@@ -3054,6 +3078,7 @@ starter layout under `basePath`:
 | `make:job SendWelcomeEmail`                          | `app/jobs/send_welcome_email.bpl`, plus the `app/jobs.bpl` registry    |
 | `make:seeder UserSeeder`                             | `database/seeders/user_seeder.bpl`, plus `database/seeders.bpl`        |
 | `make:factory PostFactory [--model=Post]`            | `database/factories/post_factory.bpl`                                  |
+| `make:observer PostObserver [--model=Post]`          | `app/observers/post_observer.bpl`                                      |
 | `make:mail OrderShipped`                             | `app/mail/order_shipped.bpl`                                           |
 | `make:notification InvoicePaid`                      | `app/notifications/invoice_paid.bpl`                                   |
 | `make:notifications-table`                           | a `create_notifications_table` migration for the database channel      |
