@@ -5,7 +5,6 @@ import [FS] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp from "std/c.bpl";
-import phpArrayFile from "./src/php_array.bpl";
 
 export [Translator];
 export [Replacements];
@@ -46,7 +45,7 @@ struct Replacements {
 }
 
 # A parsed language file: `lang/<locale>.json` when `group` is empty,
-# otherwise `lang/<locale>/<group>.php` (or `.json`). `value` is null for a
+# otherwise `lang/<locale>/<group>.json`. `value` is null for a
 # missing file.
 struct LanguageFile {
     namespace: String,
@@ -94,10 +93,10 @@ frame languageReplace(base: *JsonValue, override: *JsonValue) {
     }
 }
 
-# A group file under `directory`: <locale>/<group>.php (Laravel's
-# FileLoader) or, as a bpl-laravel extension, <locale>/<group>.json; or
-# the JSON strings file <locale>.json when `group` is empty. nullptr when
-# there is none.
+# A group file under `directory`: <locale>/<group>.json (Laravel's
+# FileLoader reads <group>.php; PHP files are not read here), or the JSON
+# strings file <locale>.json when `group` is empty. nullptr when there is
+# none.
 frame languageRead(directory: string, locale: string, group: string) ret *JsonValue {
     local target: StringBuilder = StringBuilder.new(64);
     local owner: *StringBuilder = &target;
@@ -108,21 +107,6 @@ frame languageRead(directory: string, locale: string, group: string) ret *JsonVa
     if (group[0] != 0) {
         target.appendChar('/');
         target.append(group);
-        local base: int = target.len();
-        target.append(".php");
-        if (FS.exists(target.toString())) {
-            local source: String = FS.readFile(target.toString());
-            local value: *JsonValue = nullptr;
-            try {
-                value = phpArrayFile(source.data);
-            } catch (message: string) {
-                source.destroy();
-                throw message;
-            }
-            source.destroy();
-            return value;
-        }
-        target.truncate(base);
     }
     target.append(".json");
     if (!FS.exists(target.toString())) {
@@ -174,8 +158,8 @@ frame isLowerLetter(ch: char) ret bool {
 
 # Laravel's translator (Illuminate\Translation\Translator) over the
 # language files in `path`: `<locale>.json` holds whole-string keys, and
-# `<locale>/<group>.php` (Laravel's `return [...]` files) or
-# `<locale>/<group>.json` holds a group's (possibly nested) lines, read as
+# `<locale>/<group>.json` (in place of Laravel's `return [...]` PHP files)
+# holds a group's (possibly nested) lines, read as
 # "group.key.subkey". Files load on first use and stay cached.
 struct Translator {
     path: String,
@@ -231,7 +215,7 @@ struct Translator {
     }
 
     # Translator::addNamespace: "name::group.key" reads `hint`'s
-    # <locale>/<group>.php, with lang/vendor/<name>/<locale>/<group>.php
+    # <locale>/<group>.json, with lang/vendor/<name>/<locale>/<group>.json
     # replacing its lines recursively.
     frame addNamespace(this: *Translator, name: string, hint: string) {
         if ((name == nullptr) || (name[0] == 0) || (hint == nullptr)) {

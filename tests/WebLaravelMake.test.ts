@@ -375,25 +375,22 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       const published = "Language files published successfully.\n";
       expect(ok("lang:publish")).toBe(published);
       const langFile = (name: string) => join(app, "lang", "en", name);
-      const auth = readFileSync(langFile("auth.php"), "utf8");
-      expect(auth).toContain(
-        "'failed' => 'These credentials do not match our records.',",
+      const auth = readFileSync(langFile("auth.json"), "utf8");
+      expect(JSON.parse(auth).failed).toBe(
+        "These credentials do not match our records.",
       );
-      expect(readFileSync(langFile("validation.php"), "utf8")).toContain(
-        "'required' => 'The :attribute field is required.',",
-      );
-      writeFileSync(
-        langFile("auth.php"),
-        "<?php\nreturn ['failed' => 'Edited'];\n",
-      );
+      expect(
+        JSON.parse(readFileSync(langFile("validation.json"), "utf8")).required,
+      ).toBe("The :attribute field is required.");
+      writeFileSync(langFile("auth.json"), '{"failed": "Edited"}\n');
       ok("lang:publish");
-      expect(readFileSync(langFile("auth.php"), "utf8")).toContain("Edited");
-      rmSync(langFile("pagination.php"));
+      expect(readFileSync(langFile("auth.json"), "utf8")).toContain("Edited");
+      rmSync(langFile("pagination.json"));
       ok("lang:publish", "--existing", "--force");
-      expect(existsSync(langFile("pagination.php"))).toBe(false);
-      expect(readFileSync(langFile("auth.php"), "utf8")).toBe(auth);
+      expect(existsSync(langFile("pagination.json"))).toBe(false);
+      expect(readFileSync(langFile("auth.json"), "utf8")).toBe(auth);
       ok("lang:publish", "--force");
-      expect(existsSync(langFile("pagination.php"))).toBe(true);
+      expect(existsSync(langFile("pagination.json"))).toBe(true);
       expect(run("lang:publish", "--bogus").status).toBe(2);
       expect(ok("make:seeder", "CategorySeeder")).toBe(
         "Seeder [database/seeders/category_seeder.bpl] created successfully.\n",

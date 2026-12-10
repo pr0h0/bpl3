@@ -176,14 +176,11 @@ describes shipped APIs.
       application's definition, `config:cache`/`config:clear`/`config:show`,
       and a cached boot that skips `.env`. The bound repository feeds the
       encrypter, URL generator, cache, mailer, notifier, storage,
-      `Environment` and `key:generate`. `config/*.php` files are evaluated
-      by a PHP expression subset (env(), casts, `::class`, *_path(),
-      spreads, `fn` callbacks, Str::slug, parse_url and string/array
-      helpers) and merged as LoadConfiguration does, mergeable options
-      included, with subdirectories as dotted names; Laravel 13's skeleton
-      files load unchanged. Still open: closures other than arrow
-      functions, PHP
-      functions outside the subset, `config:publish`, and repository use
+      `Environment` and `key:generate`. `config/*.json` files are merged as
+      LoadConfiguration merges config/*.php, mergeable options included,
+      with subdirectories as dotted names; PHP config files are not read
+      (as in Laravel's Go and Rust ports, environment-driven settings are
+      code). Still open: `config:publish`, and repository use
       by the remaining components
       that take settings as arguments (database paths, session options).
       `bpl-laravel/log` has Laravel's LogManager and Log facade over
@@ -438,11 +435,11 @@ describes shipped APIs.
       (assertJsonWith/AssertableJson with scopes and the interaction
       check, plus hasAll/hasAny/missingAll/whereAll/whereContains);
       Dusk-style browser tests and parallel testing remain open. The translator reads
-      Laravel's JSON locale files and PHP group files (lang/<locale>/
-      <group>.php, with group JSON as a fallback) with fallback locales,
+      Laravel's JSON locale files and JSON group files (lang/<locale>/
+      <group>.json; PHP group files are not read) with fallback locales,
       :placeholder replacements, `trans_choice` conditions and plural
       rules, and Blade's `__`, `trans`, `trans_choice`, `@lang` and
-      `@choice`, `lang:publish` writes Laravel's lang/en files, and
+      `@choice`, `lang:publish` writes Laravel's lang/en lines as JSON, and
       package namespaces (addNamespace with lang/vendor overrides,
       addJsonPath) are implemented.
 

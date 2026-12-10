@@ -25,7 +25,7 @@ extern usleep(microseconds: uint) ret int;
 export [PasswordBroker];
 export [ResetPassword];
 
-# PasswordBroker's status keys, translated by lang/en/passwords.php.
+# PasswordBroker's status keys, translated by lang/en/passwords.json.
 global PASSWORD_RESET_LINK_SENT: string = "passwords.sent";
 global PASSWORD_RESET: string = "passwords.reset";
 global PASSWORD_INVALID_USER: string = "passwords.user";

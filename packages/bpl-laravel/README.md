@@ -47,8 +47,8 @@ as `laravel new` runs `key:generate`.
 
 `bpl-laravel/config` provides Laravel's configuration repository and the
 `config:cache`, `config:clear` and `config:show` commands. An application
-describes its configuration files as one definition function, which reads
-the environment the way `config/*.php` files call `env()`:
+describes its configuration as one definition function, which reads the
+environment the way Laravel's `config/*.php` files call `env()`:
 
 ```bpl
 import [Config], [ConfigCommands] from "bpl-laravel/config";
@@ -86,68 +86,38 @@ before. `Config.current()` returns a borrowed view of the bound repository
 (destroying the view does nothing) and throws when none is bound.
 `loadedFromCache` says which path the boot took.
 
-### config/\*.php files
+### config/\*.json files
 
 Between the defaults and `define`, `Config.load` reads the application's
-`config/*.php` files the way LoadConfiguration does. Laravel's own skeleton
-files load unchanged. Each `<name>.php` is merged over the defaults under
-`<name>`, so its top-level options replace them. The mergeable options
+`config/*.json` files the way LoadConfiguration reads `config/*.php`.
+PHP configuration files are not read. Laravel's Go and Rust ports also
+configure the application in code, so settings that come from the
+environment belong in `define`.
+
+Each `<name>.json` is merged over the defaults under `<name>`, so its
+top-level options replace them. The mergeable options
 (`logging.channels`, `database.connections`, `cache.stores`,
 `filesystems.disks`, `mail.mailers`, `queue.connections`,
 `broadcasting.connections`, `auth.guards`, `auth.providers` and
 `auth.passwords`) add their entries instead, so a file with one extra
-logging channel keeps the framework's other channels. Lists become JSON
-arrays, and `config:cache` includes the files.
+logging channel keeps the framework's other channels. `config:cache`
+includes the files.
 
-The files are evaluated rather than run, by a PHP expression subset:
-
-```php
-<?php
-
-use App\Models\Product as Item;
-
-return [
-    'model' => Item::class,
-    'debug' => (bool) env('APP_DEBUG', false),
-    'prefix' => env('CACHE_PREFIX', Str::slug((string) env('APP_NAME', 'laravel')).'-cache-'),
-    'keys' => [...array_filter(explode(',', (string) env('APP_PREVIOUS_KEYS', '')))],
-    'path' => storage_path('logs/audit.log'),
-    'ttl' => 60 * 60 * 24,
-    'options' => extension_loaded('pdo_mysql') ? array_filter([...], fn ($value) => $value !== null) : [],
-];
+```json
+{
+  "channels": {
+    "audit": { "driver": "single", "path": "storage/logs/audit.log" }
+  }
+}
 ```
 
-- **Values:** literals, arrays (with `...` unpacking) and `use` imports
-  with `X::class`.
-- **Operators:** `.`, `+`, `-`, `*`, `/`, `%`, `===`, `!==`, `==`, `!=`,
-  `!`, `&&`, `||`, `??`, `?:`, ternaries and the `(int)`, `(bool)`,
-  `(string)`, `(float)` and `(array)` casts.
-- **Constants:** the syslog facilities (`LOG_USER`, `LOG_LOCAL0`–`7`),
-  `PHP_URL_*`, `PHP_EOL`, `DIRECTORY_SEPARATOR`, `PHP_INT_MAX` and
-  `ARRAY_FILTER_USE_*`. Class constants such as `Mysql::ATTR_SSL_CA`
-  evaluate to their own name.
-- **Functions:**
-  - `env()`, which also strips surrounding quotes from the value.
-  - The `*_path()` helpers. Their paths are project-relative when the base
-    is `.` and absolute under an absolute base.
-  - `trim`, `rtrim`, `ltrim`, `explode`, `implode`, `array_filter` (with an
-    `fn` callback and `ARRAY_FILTER_USE_KEY`/`BOTH`), `array_merge`,
-    `array_values` and `str_replace`.
-  - `strtolower`, `strtoupper`, `ucfirst`, `lcfirst`, `parse_url`, and
-    `intval`, `boolval`, `strval` and `floatval`.
-  - `extension_loaded`, which is always false.
-  - `Str::slug` (ASCII; other letters are dropped, not transliterated),
-    `Str::lower` and `Str::upper`.
-- **Evaluation:** both branches of a ternary are evaluated, since nothing
-  has side effects.
-- **Errors:** anything else stops the boot with
-  `config/<file>: Invalid PHP array file: unsupported function name() on
-line <n>`.
 - **Subdirectories:** a file in a subdirectory loads under a dotted name,
-  as `getNestedDirectory` names it. `config/services/mail.php` becomes
-  `services.mail` and replaces that key after `config/services.php`
+  as `getNestedDirectory` names it. `config/services/mail.json` becomes
+  `services.mail` and replaces that key after `config/services.json`
   loads. Files load in natural name order, and dotfiles and hidden
   directories are skipped, as Finder skips them.
+- **Errors:** a file that is not JSON stops the boot with
+  `config/<file>: Invalid JSON at line <l>, column <c>: <reason>`.
 
 The repository follows `Illuminate\Config\Repository` over JSON values:
 objects are associative arrays and arrays are lists.
@@ -517,7 +487,7 @@ local done: string = broker.reset(email, token, password, savePassword);
   `passwords.token` when validation fails. Otherwise `apply` receives the
   user and the new password, the token is deleted, and the result is
   `passwords.reset`. The status keys translate through
-  `lang/en/passwords.php`; see `lang:publish`.
+  `lang/en/passwords.json`; see `lang:publish`.
 - Both calls take at least the timebox, as Laravel's `Timebox` does. A
   successful reset returns early.
 - `register(&console)` adds `auth:clear-resets`, which deletes expired
@@ -3494,36 +3464,22 @@ Import `Translator`, `Replacements`, and `Lang` from
 `bpl-laravel/translation`. As in Laravel, whole-string lines live in
 `lang/<locale>.json`, and short-key lines live in group files read with keys
 such as `messages.welcome` or nested `validation.custom.email.required`. A
-group is Laravel's PHP file `lang/<locale>/<group>.php`:
+group is the JSON file `lang/<locale>/<group>.json`, in place of
+Laravel's PHP file `lang/<locale>/<group>.php` (PHP files are not read):
 
-```php
-<?php
-
-return [
-    'welcome' => 'Welcome, :name!',
-    'apples' => '{0} None|[1,19] Some|[20,*] Many',
-    'states' => ['draft' => 'Draft', 'published' => 'Published'],
-];
+```json
+{
+  "welcome": "Welcome, :name!",
+  "apples": "{0} None|[1,19] Some|[20,*] Many",
+  "states": { "draft": "Draft", "published": "Published" }
+}
 ```
 
 `lang:publish`, registered by `MakeCommands`, writes Laravel 13's
-`auth.php`, `pagination.php`, `passwords.php`, and `validation.php` to
-`lang/en`. It keeps files that exist unless `--force` is given, and
-`--existing` overwrites only the files already published.
-
-The PHP reader supports the subset these files use:
-
-- the `<?php` tag, `declare(...)` and comments;
-- `return [...]` or `array(...)`;
-- single- and double-quoted strings with PHP's escapes, and `.`
-  concatenation of literals;
-- integers, floats, booleans and null;
-- nested arrays, with PHP's implicit and integer keys (`list.0`).
-
-Any other PHP, such as variables or function calls, throws `Invalid PHP
-array file: <reason> on line <n>`. When a group has no `.php` file,
-`lang/<locale>/<group>.json` with the same structure is read instead (a
-bpl-laravel extension).
+`auth`, `pagination`, `passwords`, and `validation` lines to
+`lang/en/*.json`. It keeps files that exist unless `--force` is given,
+and `--existing` overwrites only the files already published. A group
+file that is not JSON throws `Invalid JSON language file`.
 
 `Translator.new("lang", "en")` or `Translator.fromEnvironment("lang")`
 (`APP_LOCALE` and `APP_FALLBACK_LOCALE`, both `en` by default) loads files on
@@ -3546,8 +3502,8 @@ the unescaped `@lang('key')` and `@choice('key', $count)` directives.
 
 Packages register their lines as Laravel's service providers do.
 `translator.addNamespace("courier", "vendor/courier/lang")` makes
-`courier::messages.welcome` read `vendor/courier/lang/<locale>/messages.php`.
-The application's `lang/vendor/courier/<locale>/messages.php` overrides
+`courier::messages.welcome` read `vendor/courier/lang/<locale>/messages.json`.
+The application's `lang/vendor/courier/<locale>/messages.json` overrides
 those lines with `array_replace_recursive`, so nested arrays merge key by
 key and lists merge by index. Fallback locales apply. A namespace that
 was never added leaves the key untranslated.

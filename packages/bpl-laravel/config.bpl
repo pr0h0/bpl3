@@ -7,7 +7,6 @@ import [Console] from "./src/console.bpl";
 import [Environment] from "./src/environment.bpl";
 import phpAppendFloat, phpIsIntegerText from "./src/php_value.bpl";
 import phpJsonWrite from "./src/php_json.bpl";
-import phpConfigFile from "./src/php_array.bpl";
 import configBind, configUnbind, configBound, configEnvValue, configLookupRoot from "./src/config_store.bpl";
 import [Json], [JsonError], [JsonKind], [JsonValue] from "bpl-json";
 import [Env] from "std/env.bpl";
@@ -181,8 +180,8 @@ frame configNextIndex(array: *JsonValue) ret long {
 
 global CONFIG_FILE_ERROR: char[320];
 
-# Finder::create()->files()->name('*.php')->in($configPath): the .php files
-# under `directory`, named with their subdirectories joined by dots.
+# Finder::create()->files()->name('*.json')->in($configPath): the .json
+# files under `directory`, named with their subdirectories joined by dots.
 # Dotfiles and hidden directories are skipped, as Finder ignores them.
 frame configCollectFiles(directory: string, prefix: string, names: *Array<String>, paths: *Array<String>, depth: int) {
     if (depth > 16) {
@@ -207,10 +206,10 @@ frame configCollectFiles(directory: string, prefix: string, names: *Array<String
             nextPrefix.appendChar('.');
             configCollectFiles(path.toString(), nextPrefix.toString(), names, paths, depth + 1);
             nextPrefix.destroy();
-        } else if (info.isFile && (length > 4) && (strncmp(&entry[length - 4], ".php", 4) == 0)) {
+        } else if (info.isFile && (length > 5) && (strncmp(&entry[length - 5], ".json", 5) == 0)) {
             local name: StringBuilder = StringBuilder.new(32);
             name.append(prefix);
-            loop (local k: int = 0; k < (length - 4); k = k + 1) {
+            loop (local k: int = 0; k < (length - 5); k = k + 1) {
                 name.appendChar(entry[k]);
             }
             names.push(String.new(name.toString()));
@@ -484,7 +483,7 @@ struct Config {
     # Laravel's LoadEnvironmentVariables and LoadConfiguration bootstrappers.
     # With a configuration cache, the repository is read from it and the
     # environment file is not loaded. Otherwise the environment file is
-    # loaded and `define` builds the repository, as the config/*.php files
+    # loaded and `define` builds the repository over the config/*.json files
     # do. Throws for an unreadable or malformed cache.
     frame load(base: string, define: Func<void>(*Config)) ret Config {
         local path: String = Config.cachePath(base);
@@ -518,16 +517,17 @@ struct Config {
         return config;
     }
 
-    # LoadConfiguration for the application's config/*.php files: each file
-    # `<name>.php` is merged over the framework defaults under `<name>`
+    # LoadConfiguration for the application's config/*.json files: each file
+    # `<name>.json` is merged over the framework defaults under `<name>`
     # (array_merge: its top-level options replace the defaults). The
     # options in configMergeable add their entries, such as one more
     # logging channel, to the framework's. Files in subdirectories load
-    # under dotted names (config/services/mail.php is `services.mail`), as
+    # under dotted names (config/services/mail.json is `services.mail`), as
     # getNestedDirectory names them; dotfiles and hidden directories are
     # skipped, and files load in natural name order. Throws
-    # "config/<file>: <reason>" for a file outside the PHP subset
-    # phpConfigFile reads.
+    # "config/<file>: Invalid JSON at line L, column C: <reason>" for a file
+    # that is not JSON. Settings that read the environment belong in the
+    # `define` callback, as Laravel's Go and Rust ports configure in code.
     frame loadFiles(this: *Config, base: string) {
         local directory: StringBuilder = StringBuilder.new(64);
         local directoryOwner: *StringBuilder = &directory;
@@ -563,13 +563,12 @@ struct Config {
             local text: String = FS.readFile(paths.getRef(i).toString());
             local textOwner: *String = &text;
             defer textOwner.destroy();
-            local items: *JsonValue = nullptr;
-            try {
-                items = phpConfigFile(text.toString(), base);
-            } catch (message: string) {
+            local error: JsonError = JsonError.none();
+            local items: *JsonValue = Json.parseChecked(text.toString(), &error);
+            if (items == nullptr) {
                 local relative: string = paths.getRef(i).toString();
                 relative = cast<string>(cast<*u8>(relative) + directory.len() + 1);
-                snprintf(cast<string>(&CONFIG_FILE_ERROR[0]), 320, "config/%s: %s", relative, message);
+                snprintf(cast<string>(&CONFIG_FILE_ERROR[0]), 320, "config/%s: Invalid JSON at line %d, column %d: %s", relative, error.line, error.column, error.message);
                 throw cast<string>(&CONFIG_FILE_ERROR[0]);
             }
             local nested: bool = false;
@@ -611,7 +610,7 @@ struct Config {
         }
     }
 
-    # The framework defaults, then the config/*.php files under `base`, then
+    # The framework defaults, then the config/*.json files under `base`, then
     # `define`, without binding.
     frame freshIn(base: string, define: Func<void>(*Config)) ret Config {
         local config: Config = Config.new();

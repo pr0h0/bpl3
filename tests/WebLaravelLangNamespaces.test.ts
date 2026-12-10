@@ -51,13 +51,12 @@ frame main() ret int {
 `;
 
 const files: Record<string, string> = {
-  "lang/en/messages.php":
-    "<?php\nreturn ['welcome' => 'App welcome, :name'];\n",
-  "pkg/lang/en/messages.php":
-    "<?php\nreturn [\n    'welcome' => 'Courier welcome',\n    'nested' => ['a' => 'Package A', 'b' => 'Package B'],\n    'list' => ['one', 'two'],\n    'only' => 'Package only',\n];\n",
-  "pkg/lang/fr/messages.php": "<?php\nreturn ['fr_only' => 'Seulement'];\n",
-  "lang/vendor/courier/en/messages.php":
-    "<?php\nreturn [\n    'welcome' => 'Overridden welcome, :name',\n    'nested' => ['b' => 'Vendor B', 'c' => 'Vendor C'],\n    'list' => [1 => 'deux'],\n];\n",
+  "lang/en/messages.json": '{"welcome": "App welcome, :name"}\n',
+  "pkg/lang/en/messages.json":
+    '{"welcome": "Courier welcome", "nested": {"a": "Package A", "b": "Package B"}, "list": ["one", "two"], "only": "Package only"}\n',
+  "pkg/lang/fr/messages.json": '{"fr_only": "Seulement"}\n',
+  "lang/vendor/courier/en/messages.json":
+    '{"welcome": "Overridden welcome, :name", "nested": {"b": "Vendor B", "c": "Vendor C"}, "list": ["one", "deux"]}\n',
   "pkgjson/en.json": '{"Hello": "Package hello", "Bye": "Package bye"}\n',
   "lang/en.json": '{"Hello": "App hello"}\n',
 };
