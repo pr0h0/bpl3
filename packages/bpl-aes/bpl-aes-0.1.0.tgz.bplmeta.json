@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-aes",
+  "version": "0.1.0",
+  "archiveFile": "bpl-aes-0.1.0.tgz",
+  "archiveSha256": "3c565d3cd559149e03ee5f7942498520d488e927aafde3283cef723751a8218b",
+  "packageHash": "37d97ed26adc1a8f7b6a62db5ca22a4d62f980cbad7663cd885b69c3ae15b8b6",
+  "sizeBytes": 2048,
+  "createdAt": "2026-12-10T09:55:17.329Z",
+  "manifest": {
+    "name": "bpl-aes",
+    "version": "0.1.0",
+    "description": "AES-128/256 CBC and GCM encryption over OpenSSL 3, loaded at run time",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

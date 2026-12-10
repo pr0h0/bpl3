@@ -168,6 +168,7 @@ describes shipped APIs.
       overriding real variables, expands `${NAME}` like phpdotenv, and
       exposes `APP_ENV` and `APP_DEBUG`. `key:generate` writes `APP_KEY`,
       and the encrypter reads and writes Laravel's AES-CBC/GCM payloads
+      (ciphers from the standalone `bpl-aes` package)
       with previous-key rotation. `EncryptCookies` encrypts and decrypts
       cookies in Laravel's format. `bpl-laravel/config` has the configuration
       repository (Arr get/has/set, push/prepend, typed getters with
@@ -293,9 +294,10 @@ describes shipped APIs.
       Named session guards support provider-based authentication, logout,
       protected routes, intended redirects, and JSON guest responses.
       `bpl-laravel/hashing` has the Hash facade with BcryptHasher (PHP's
-      `$2y$` bcrypt through libcrypt, info/needsRehash/verify/limit) and
-      the argon/argon2id drivers (PHP's sodium-backed Argon2 through
-      libsodium; one thread only, as in PHP without libargon2). `bpl-laravel/passwords` has the password
+      `$2y$` bcrypt from the standalone `bpl-bcrypt` package,
+      info/needsRehash/verify/limit) and the argon/argon2id drivers (PHP's
+      sodium-backed Argon2 from the standalone `bpl-argon2` package; one
+      thread only, as in PHP without libargon2). `bpl-laravel/passwords` has the password
       reset broker (DatabaseTokenRepository tokens, throttle, expiry,
       timebox, statuses, `auth:clear-resets`) and the ResetPassword
       notification; reset controllers and routes are the application's.

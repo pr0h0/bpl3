@@ -4,145 +4,26 @@
 # hashing.argon.memory, time, threads and verify) or HASH_DRIVER,
 # BCRYPT_ROUNDS, HASH_VERIFY, BCRYPT_LIMIT, ARGON_MEMORY, ARGON_TIME and
 # ARGON_THREADS. Hashes are PHP's password_hash() strings: bcrypt
-# ("$2y$12$...") computed with libcrypt (libcrypt.so.1) and Argon2
-# ("$argon2id$v=19$m=65536,t=4,p=1$...") computed with libsodium
-# (libsodium.so.23), both loaded on first use, so PHP and this module
-# verify each other's hashes.
+# ("$2y$12$...") from bpl-bcrypt and Argon2
+# ("$argon2id$v=19$m=65536,t=4,p=1$...") from bpl-argon2, so PHP and this
+# module verify each other's hashes. This module adds Laravel's drivers,
+# configuration, PHP's option checks and messages, and password_get_info.
 
 import configLookup, configTextOr from "./src/config_store.bpl";
 import [JsonKind], [JsonValue] from "bpl-json";
-import [Entropy] from "std/entropy.bpl";
+import [Bcrypt] from "bpl-bcrypt";
+import [Argon2], [Argon2Params], [Argon2Variant] from "bpl-argon2";
+import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
-import free, malloc, strcmp, strlen, strncmp from "std/c.bpl";
-
-extern dlopen(path: string, flags: int) ret *void;
-extern dlsym(handle: *void, name: string) ret *void;
+import strcmp, strlen, strncmp from "std/c.bpl";
 
 export [Hasher];
 export [HashInfo];
 export [Hash];
 
-# libxcrypt's struct crypt_data size, the work area crypt_rn needs.
-global HASH_CRYPT_DATA_SIZE: int = 32768;
-global HASH_LIBRARY: *void = nullptr;
-global HASH_CRYPT_RN: Func<string>(string, string, *void, int);
-global HASH_GENSALT_RN: Func<string>(string, ulong, *u8, int, *u8, int);
 # Messages with numbers in them; thrown strings must outlive the throw.
 global HASH_ERROR: char[160];
-global HASH_SODIUM: *void = nullptr;
-global HASH_SODIUM_STR: Func<int>(*u8, string, ulong, ulong, ulong, int);
-global HASH_SODIUM_VERIFY: Func<int>(string, string, ulong);
-# libsodium's crypto_pwhash_ALG_ARGON2I13 and ALG_ARGON2ID13.
-global HASH_ALG_ARGON2I: int = 1;
-global HASH_ALG_ARGON2ID: int = 2;
-
-frame hashLibrary() {
-    if (HASH_LIBRARY != nullptr) {
-        return;
-    }
-    local handle: *void = dlopen("libcrypt.so.1", 2);
-    if (handle == nullptr) {
-        throw "Bcrypt hashing not supported.";
-    }
-    local crypt: *void = dlsym(handle, "crypt_rn");
-    local gensalt: *void = dlsym(handle, "crypt_gensalt_rn");
-    if ((crypt == nullptr) || (gensalt == nullptr)) {
-        throw "Bcrypt hashing not supported.";
-    }
-    HASH_CRYPT_RN = cast<Func<string>(string, string, *void, int)>(crypt);
-    HASH_GENSALT_RN = cast<Func<string>(string, ulong, *u8, int, *u8, int)>(gensalt);
-    HASH_LIBRARY = handle;
-}
-
-# Loads libsodium for the Argon2 drivers, as PHP's sodium extension
-# provides them when PHP is built without libargon2.
-frame hashSodium() {
-    if (HASH_SODIUM != nullptr) {
-        return;
-    }
-    local handle: *void = dlopen("libsodium.so.23", 2);
-    if (handle == nullptr) {
-        handle = dlopen("libsodium.so", 2);
-    }
-    if (handle == nullptr) {
-        throw "Argon2 hashing not supported.";
-    }
-    local init: *void = dlsym(handle, "sodium_init");
-    local str: *void = dlsym(handle, "crypto_pwhash_str_alg");
-    local verify: *void = dlsym(handle, "crypto_pwhash_str_verify");
-    if ((init == nullptr) || (str == nullptr) || (verify == nullptr)) {
-        throw "Argon2 hashing not supported.";
-    }
-    local initialize: Func<int>() = cast<Func<int>()>(init);
-    if (initialize() < 0) {
-        throw "Argon2 hashing not supported.";
-    }
-    HASH_SODIUM_STR = cast<Func<int>(*u8, string, ulong, ulong, ulong, int)>(str);
-    HASH_SODIUM_VERIFY = cast<Func<int>(string, string, ulong)>(verify);
-    HASH_SODIUM = handle;
-}
-
-# True when `hashed` names an Argon2 algorithm ("$argon2i$" or
-# "$argon2id$"), which password_verify() checks with libsodium.
-frame hashIsArgon(hashed: string) ret bool {
-    return (strncmp(hashed, "$argon2i$", 9) == 0) || (strncmp(hashed, "$argon2id$", 10) == 0);
-}
-
-# crypt(value, setting) as an owned String, or a null String when libcrypt
-# rejects the setting.
-frame hashCrypt(value: string, setting: string) ret String {
-    hashLibrary();
-    local data: *void = malloc(cast<long>(HASH_CRYPT_DATA_SIZE));
-    if (data == nullptr) {
-        throw "Out of memory";
-    }
-    local result: string = HASH_CRYPT_RN(value, setting, data, HASH_CRYPT_DATA_SIZE);
-    local hashed: String = String.new(nullptr);
-    if ((result != nullptr) && (result[0] != '*')) {
-        hashed = String.new(result);
-    }
-    # The work area holds the password; clear it before freeing.
-    local bytes: *u8 = cast<*u8>(data);
-    loop (local i: int = 0; i < HASH_CRYPT_DATA_SIZE; i = i + 1) {
-        bytes[i] = cast<u8>(0);
-    }
-    free(data);
-    return hashed;
-}
-
-# Constant-time comparison of two strings of equal length.
-frame hashEquals(left: string, right: string) ret bool {
-    local length: long = strlen(left);
-    if (length != strlen(right)) {
-        return false;
-    }
-    local difference: int = 0;
-    loop (local i: long = 0; i < length; i = i + 1) {
-        difference = difference | (cast<int>(left[i]) ^ cast<int>(right[i]));
-    }
-    return difference == 0;
-}
-
-# The cost of a "$2y$NN$" hash, or -1.
-frame hashBcryptCost(hashed: string) ret int {
-    if ((hashed == nullptr) || (strncmp(hashed, "$2y$", 4) != 0)) {
-        return -1;
-    }
-    local cost: int = 0;
-    local i: int = 4;
-    loop ((hashed[i] >= '0') && (hashed[i] <= '9')) {
-        cost = (cost * 10) + cast<int>(hashed[i] - '0');
-        i = i + 1;
-        if (i > 6) {
-            return -1;
-        }
-    }
-    if ((i == 4) || (hashed[i] != '$')) {
-        return -1;
-    }
-    return cost;
-}
 
 # password_get_info(): PHP identifies a hash by the name between its
 # first two "$" signs: "2y" (bcrypt, which must be 60 characters),
@@ -161,70 +42,25 @@ struct HashInfo {
     threads: int,
 }
 
-# Reads `prefix` then a decimal number at `*index`, as sscanf() does;
-# false (leaving `*out`) when either is missing.
-frame hashScanNumber(hashed: string, index: *long, prefix: string, out: *int) ret bool {
-    local i: long = *index;
-    local length: long = strlen(prefix);
-    if (strncmp(&hashed[i], prefix, length) != 0) {
-        return false;
-    }
-    i = i + length;
-    local negative: bool = hashed[i] == '-';
-    if (negative || (hashed[i] == '+')) {
-        i = i + 1;
-    }
-    if ((hashed[i] < '0') || (hashed[i] > '9')) {
-        return false;
-    }
-    local value: long = 0;
-    loop ((hashed[i] >= '0') && (hashed[i] <= '9')) {
-        if (value < 100000000000) {
-            value = (value * 10) + cast<long>(hashed[i] - '0');
-        }
-        i = i + 1;
-    }
-    if (negative) {
-        value = -value;
-    }
-    if (value > 2147483647) {
-        value = 2147483647;
-    }
-    if (value < -2147483647) {
-        value = -2147483647;
-    }
-    *out = cast<int>(value);
-    *index = i;
-    return true;
-}
-
-# PHP's Argon2 get_info: sscanf("$argon2id$v=%ld$m=%ld,t=%ld,p=%ld")
-# over the defaults memory_cost 65536, time_cost 4 and threads 1.
-frame hashArgonInfo(hashed: string, algo: string) ret HashInfo {
-    local info: HashInfo = HashInfo { algo: algo, algoName: algo, cost: -1, memoryCost: 65536, timeCost: 4, threads: 1 };
-    local index: long = strlen(algo) + 2;
-    local version: int = 0;
-    if (hashScanNumber(hashed, &index, "v=", &version) && hashScanNumber(hashed, &index, "$m=", &info.memoryCost) && hashScanNumber(hashed, &index, ",t=", &info.timeCost)) {
-        hashScanNumber(hashed, &index, ",p=", &info.threads);
-    }
-    return info;
-}
-
 frame hashInfo(hashed: string) ret HashInfo {
     local unknown: HashInfo = HashInfo { algo: nullptr, algoName: "unknown", cost: -1, memoryCost: -1, timeCost: -1, threads: -1 };
     if (hashed == nullptr) {
         return unknown;
     }
     if ((strlen(hashed) == 60) && (strncmp(hashed, "$2y$", 4) == 0)) {
-        return HashInfo { algo: "2y", algoName: "bcrypt", cost: hashBcryptCost(hashed), memoryCost: -1, timeCost: -1, threads: -1 };
+        return HashInfo { algo: "2y", algoName: "bcrypt", cost: Bcrypt.cost(hashed), memoryCost: -1, timeCost: -1, threads: -1 };
     }
-    if (strncmp(hashed, "$argon2id$", 10) == 0) {
-        return hashArgonInfo(hashed, "argon2id");
+    local variant: Option<Argon2Variant> = Argon2.variant(hashed);
+    if (!variant.isSome()) {
+        return unknown;
     }
-    if (strncmp(hashed, "$argon2i$", 9) == 0) {
-        return hashArgonInfo(hashed, "argon2i");
+    local algo: string = "argon2id";
+    if (variant.unwrap() == Argon2Variant.Argon2i) {
+        algo = "argon2i";
     }
-    return unknown;
+    # PHP's defaults for fields its sscanf cannot read.
+    local params: Argon2Params = Argon2.params(hashed, Argon2Params.of(65536, 4, 1));
+    return HashInfo { algo: algo, algoName: algo, cost: -1, memoryCost: params.memory, timeCost: params.time, threads: params.threads };
 }
 
 # The integer setting `key`, or `fallback` when it is missing or null.
@@ -354,19 +190,12 @@ struct Hasher {
         if ((this.rounds < 4) || (this.rounds > 31)) {
             throw "Bcrypt hashing not supported.";
         }
-        hashLibrary();
-        local salt: u8[16];
-        Entropy.bytes(&salt[0], 16);
-        local setting: u8[64];
-        local made: string = HASH_GENSALT_RN("$2y$", cast<ulong>(this.rounds), &salt[0], 16, &setting[0], 64);
-        if (made == nullptr) {
+        try {
+            return Bcrypt.hash(text, this.rounds);
+        } catch {
             throw "Bcrypt hashing not supported.";
         }
-        local hashed: String = hashCrypt(text, made);
-        if (hashed.data == nullptr) {
-            throw "Bcrypt hashing not supported.";
-        }
-        return hashed;
+        return String.new(nullptr);
     }
 
     # password_hash($value, PASSWORD_ARGON2I/ID, [...]) through the sodium
@@ -383,17 +212,16 @@ struct Hasher {
         if (this.threads != 1) {
             throw "A thread value other than 1 is not supported by this implementation";
         }
-        hashSodium();
-        local algorithm: int = HASH_ALG_ARGON2ID;
+        local variant: Argon2Variant = Argon2Variant.Argon2id;
         if (strcmp(this.driver.toString(), "argon") == 0) {
-            algorithm = HASH_ALG_ARGON2I;
+            variant = Argon2Variant.Argon2i;
         }
-        local out: u8[128];
-        local status: int = HASH_SODIUM_STR(&out[0], text, cast<ulong>(strlen(text)), cast<ulong>(this.time), cast<ulong>(this.memory) * cast<ulong>(1024), algorithm);
-        if (status != 0) {
+        try {
+            return Argon2.hash(variant, text, Argon2Params.of(this.memory, this.time, this.threads));
+        } catch {
             throw "Argon2 hashing not supported.";
         }
-        return String.new(cast<string>(&out[0]));
+        return String.new(nullptr);
     }
 
     # Hash::check(): false for an empty hash; with verify on, a hash of
@@ -519,10 +347,9 @@ struct Hash {
         return hashInfo(hashed);
     }
 
-    # password_verify(): Argon2 hashes are checked with libsodium's
-    # crypto_pwhash_str_verify; anything else is crypt()ed with the hash
-    # as its setting and compared in constant time, so any crypt(3)
-    # scheme libcrypt knows is accepted, as PHP's crypt() fallback does.
+    # password_verify(): Argon2 hashes are checked by bpl-argon2; anything
+    # else by bpl-bcrypt's crypt(3) comparison, which accepts any scheme
+    # libxcrypt knows, as PHP's crypt() fallback does.
     frame verify(value: string, hashed: string) ret bool {
         if ((hashed == nullptr) || (hashed[0] == 0)) {
             return false;
@@ -531,16 +358,9 @@ struct Hash {
         if (text == nullptr) {
             text = "";
         }
-        if (hashIsArgon(hashed)) {
-            hashSodium();
-            return HASH_SODIUM_VERIFY(hashed, text, cast<ulong>(strlen(text))) == 0;
+        if (Argon2.variant(hashed).isSome()) {
+            return Argon2.verify(text, hashed);
         }
-        local computed: String = hashCrypt(text, hashed);
-        local computedOwner: *String = &computed;
-        defer computedOwner.destroy();
-        if (computed.data == nullptr) {
-            return false;
-        }
-        return hashEquals(computed.data, hashed);
+        return Bcrypt.verify(text, hashed);
     }
 }

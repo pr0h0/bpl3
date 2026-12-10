@@ -379,8 +379,10 @@ local sealed: String = encrypter.encrypt("value"); # PHP-serialized, like encryp
 - Plaintext containing a NUL byte cannot be returned as a BPL string and is
   rejected.
 - `Encrypter.generateKey(cipher)` returns a new key in `APP_KEY` form.
-- AES comes from OpenSSL 3. `libcrypto.so.3` is loaded when an encrypter is
-  created, so programs need no extra link flags.
+- The ciphers come from [bpl-aes](../bpl-aes/README.md) (OpenSSL 3).
+  `libcrypto.so.3` is loaded when an encrypter is created, so programs need
+  no extra link flags. This module adds Laravel's key parsing, payload
+  format, MAC, previous keys and cookie handling on top.
 
 ### Encrypted cookies
 
@@ -416,9 +418,12 @@ routes.appendMiddleware(store.handle);
 `Hash` and `Hasher` from `bpl-laravel/hashing` are Laravel's Hash facade
 with `BcryptHasher`, `ArgonHasher` and `Argon2IdHasher`. Hashes are the
 strings PHP's `password_hash` writes, so a Laravel database's passwords
-verify unchanged: `$2y$` bcrypt through libcrypt (`libcrypt.so.1`) and
-`$argon2i$`/`$argon2id$` through libsodium (`libsodium.so.23`), each
-loaded on first use.
+verify unchanged: `$2y$` bcrypt from [bpl-bcrypt](../bpl-bcrypt/README.md)
+(libxcrypt) and `$argon2i$`/`$argon2id$` from
+[bpl-argon2](../bpl-argon2/README.md) (libsodium), each loaded on first use.
+This module adds Laravel's drivers, configuration, PHP's option checks and
+messages, and `password_get_info`. Programs that only need hashes can use
+those packages directly.
 
 ```bpl
 local hashed: String = Hash.make("secret");

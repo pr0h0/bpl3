@@ -2,10 +2,11 @@
 # format Laravel reads and writes: base64 of the JSON object
 # {"iv":...,"value":...,"mac":...,"tag":...}, where `value` is the base64
 # ciphertext, `mac` the hex HMAC-SHA256 of iv.value for CBC ciphers and `tag`
-# the base64 GCM tag. AES comes from OpenSSL 3 (libcrypto.so.3), loaded at
-# run time like bpl-tls loads libssl, so programs need no extra link flags.
+# the base64 GCM tag. The AES ciphers come from bpl-aes (OpenSSL 3, loaded at
+# run time), so programs need no extra link flags.
 
 import [Array] from "std/array.bpl";
+import [Aes], [AesCipher] from "bpl-aes";
 import configText, configTextOr from "./src/config_store.bpl";
 import [Base64] from "std/base64.bpl";
 import [Entropy] from "std/entropy.bpl";
@@ -17,189 +18,12 @@ import [Request], [Response], [Cookies] from "bpl-express";
 import [MiddlewareNext] from "./src/routes.bpl";
 import free, malloc, memcpy, memset, strcmp, strlen, strncmp from "std/c.bpl";
 
-extern dlopen(path: string, flags: int) ret *void;
-extern dlsym(handle: *void, name: string) ret *void;
-extern dlclose(handle: *void) ret int;
-
 export [Encrypter];
 export [Crypt];
 export [EncryptCookies];
 
-global CIPHER_AES_128_CBC: int = 0;
-global CIPHER_AES_256_CBC: int = 1;
-global CIPHER_AES_128_GCM: int = 2;
-global CIPHER_AES_256_GCM: int = 3;
-global EVP_CTRL_GCM_GET_TAG: int = 16;
-global EVP_CTRL_GCM_SET_TAG: int = 17;
-
-frame lowerChar(ch: char) ret char {
-    if ((ch >= 'A') && (ch <= 'Z')) {
-        return cast<char>(cast<int>(ch) + 32);
-    }
-    return ch;
-}
-
-frame sameIgnoringCase(a: string, b: string) ret bool {
-    local i: int = 0;
-    loop ((a[i] != 0) && (b[i] != 0)) {
-        if (lowerChar(a[i]) != lowerChar(b[i])) {
-            return false;
-        }
-        i = i + 1;
-    }
-    return (a[i] == 0) && (b[i] == 0);
-}
-
-# Index of a supported cipher name (case-insensitive), or -1.
-frame cipherIndex(name: string) ret int {
-    if (name == nullptr) {
-        return -1;
-    }
-    if (sameIgnoringCase(name, "aes-128-cbc")) {
-        return CIPHER_AES_128_CBC;
-    }
-    if (sameIgnoringCase(name, "aes-256-cbc")) {
-        return CIPHER_AES_256_CBC;
-    }
-    if (sameIgnoringCase(name, "aes-128-gcm")) {
-        return CIPHER_AES_128_GCM;
-    }
-    if (sameIgnoringCase(name, "aes-256-gcm")) {
-        return CIPHER_AES_256_GCM;
-    }
-    return -1;
-}
-
-frame cipherKeyLength(cipher: int) ret int {
-    if ((cipher == CIPHER_AES_128_CBC) || (cipher == CIPHER_AES_128_GCM)) {
-        return 16;
-    }
-    return 32;
-}
-
-frame cipherIvLength(cipher: int) ret int {
-    if (cipherAead(cipher)) {
-        return 12;
-    }
-    return 16;
-}
-
-frame cipherAead(cipher: int) ret bool {
-    return (cipher == CIPHER_AES_128_GCM) || (cipher == CIPHER_AES_256_GCM);
-}
-
 frame unsupportedCipher() {
     throw "Unsupported cipher or incorrect key length. Supported ciphers are: aes-128-cbc, aes-256-cbc, aes-128-gcm, aes-256-gcm.";
-}
-
-struct CryptoApi {
-    handle: *void,
-    EVP_CIPHER_CTX_new: Func<*void>(),
-    EVP_CIPHER_CTX_free: Func<void>(*void),
-    EVP_CIPHER_CTX_ctrl: Func<int>(*void, int, int, *void),
-    EVP_aes_128_cbc: Func<*void>(),
-    EVP_aes_256_cbc: Func<*void>(),
-    EVP_aes_128_gcm: Func<*void>(),
-    EVP_aes_256_gcm: Func<*void>(),
-    EVP_EncryptInit_ex: Func<int>(*void, *void, *void, *u8, *u8),
-    EVP_EncryptUpdate: Func<int>(*void, *u8, *int, *u8, int),
-    EVP_EncryptFinal_ex: Func<int>(*void, *u8, *int),
-    EVP_DecryptInit_ex: Func<int>(*void, *void, *void, *u8, *u8),
-    EVP_DecryptUpdate: Func<int>(*void, *u8, *int, *u8, int),
-    EVP_DecryptFinal_ex: Func<int>(*void, *u8, *int),
-
-    frame symbol(this: *CryptoApi, name: string) ret *void {
-        local value: *void = dlsym(this.handle, name);
-        if (value == nullptr) {
-            dlclose(this.handle);
-            this.handle = nullptr;
-            throw "OpenSSL 3 is missing a required cipher symbol";
-        }
-        return value;
-    }
-
-    frame open() ret CryptoApi {
-        local api: CryptoApi;
-        api.handle = dlopen("libcrypto.so.3", 2);
-        if (api.handle == nullptr) {
-            throw "Encryption requires OpenSSL 3 (libcrypto.so.3)";
-        }
-        api.bind();
-        return api;
-    }
-
-    frame bind(this: *CryptoApi) {
-        this.EVP_CIPHER_CTX_new = cast<Func<*void>()>(this.symbol("EVP_CIPHER_CTX_new"));
-        this.EVP_CIPHER_CTX_free = cast<Func<void>(*void)>(this.symbol("EVP_CIPHER_CTX_free"));
-        this.EVP_CIPHER_CTX_ctrl = cast<Func<int>(*void, int, int, *void)>(this.symbol("EVP_CIPHER_CTX_ctrl"));
-        this.EVP_aes_128_cbc = cast<Func<*void>()>(this.symbol("EVP_aes_128_cbc"));
-        this.EVP_aes_256_cbc = cast<Func<*void>()>(this.symbol("EVP_aes_256_cbc"));
-        this.EVP_aes_128_gcm = cast<Func<*void>()>(this.symbol("EVP_aes_128_gcm"));
-        this.EVP_aes_256_gcm = cast<Func<*void>()>(this.symbol("EVP_aes_256_gcm"));
-        this.EVP_EncryptInit_ex = cast<Func<int>(*void, *void, *void, *u8, *u8)>(this.symbol("EVP_EncryptInit_ex"));
-        this.EVP_EncryptUpdate = cast<Func<int>(*void, *u8, *int, *u8, int)>(this.symbol("EVP_EncryptUpdate"));
-        this.EVP_EncryptFinal_ex = cast<Func<int>(*void, *u8, *int)>(this.symbol("EVP_EncryptFinal_ex"));
-        this.EVP_DecryptInit_ex = cast<Func<int>(*void, *void, *void, *u8, *u8)>(this.symbol("EVP_DecryptInit_ex"));
-        this.EVP_DecryptUpdate = cast<Func<int>(*void, *u8, *int, *u8, int)>(this.symbol("EVP_DecryptUpdate"));
-        this.EVP_DecryptFinal_ex = cast<Func<int>(*void, *u8, *int)>(this.symbol("EVP_DecryptFinal_ex"));
-    }
-
-    frame cipher(this: *CryptoApi, index: int) ret *void {
-        if (index == CIPHER_AES_128_CBC) {
-            return this.EVP_aes_128_cbc();
-        }
-        if (index == CIPHER_AES_256_CBC) {
-            return this.EVP_aes_256_cbc();
-        }
-        if (index == CIPHER_AES_128_GCM) {
-            return this.EVP_aes_128_gcm();
-        }
-        return this.EVP_aes_256_gcm();
-    }
-
-    # Encrypts `length` bytes into `out` (room for length + 16 bytes) and, for
-    # GCM, writes the 16-byte tag. Returns the ciphertext length or -1.
-    frame encrypt(this: *CryptoApi, cipher: int, key: *u8, iv: *u8, data: *u8, length: int, out: *u8, tag: *u8) ret int {
-        local context: *void = this.EVP_CIPHER_CTX_new();
-        if (context == nullptr) {
-            return -1;
-        }
-        local written: int = 0;
-        local tail: int = 0;
-        local ok: bool = this.EVP_EncryptInit_ex(context, this.cipher(cipher), nullptr, key, iv) == 1;
-        ok = ok && (this.EVP_EncryptUpdate(context, out, &written, data, length) == 1);
-        ok = ok && (this.EVP_EncryptFinal_ex(context, out + written, &tail) == 1);
-        if (ok && cipherAead(cipher)) {
-            ok = this.EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_GET_TAG, 16, cast<*void>(tag)) == 1;
-        }
-        this.EVP_CIPHER_CTX_free(context);
-        if (!ok) {
-            return -1;
-        }
-        return written + tail;
-    }
-
-    # Decrypts into `out` (room for `length` bytes plus one block). Returns the
-    # plaintext length, or -1 when the padding or GCM tag does not verify.
-    frame decrypt(this: *CryptoApi, cipher: int, key: *u8, iv: *u8, data: *u8, length: int, out: *u8, tag: *u8) ret int {
-        local context: *void = this.EVP_CIPHER_CTX_new();
-        if (context == nullptr) {
-            return -1;
-        }
-        local written: int = 0;
-        local tail: int = 0;
-        local ok: bool = this.EVP_DecryptInit_ex(context, this.cipher(cipher), nullptr, key, iv) == 1;
-        ok = ok && (this.EVP_DecryptUpdate(context, out, &written, data, length) == 1);
-        if (ok && cipherAead(cipher)) {
-            ok = this.EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_SET_TAG, 16, cast<*void>(tag)) == 1;
-        }
-        ok = ok && (this.EVP_DecryptFinal_ex(context, out + written, &tail) == 1);
-        this.EVP_CIPHER_CTX_free(context);
-        if (!ok) {
-            return -1;
-        }
-        return written + tail;
-    }
 }
 
 # Decoded fields of a payload. Strings are owned and freed by `destroy`.
@@ -421,9 +245,8 @@ frame serializeString(value: string, out: *StringBuilder) {
 struct Encrypter {
     key: *u8,
     keyLength: int,
-    cipher: int,
+    cipher: AesCipher,
     previous: Array<*u8>,
-    api: CryptoApi,
 
     # An encrypter for `keyLength` raw key bytes and a cipher name
     # ("AES-256-CBC", the Laravel default, "AES-128-CBC", "AES-128-GCM" or
@@ -433,8 +256,9 @@ struct Encrypter {
         if (!Encrypter.supported(keyLength, cipher)) {
             unsupportedCipher();
         }
-        local api: CryptoApi = CryptoApi.open();
-        return Encrypter { key: copyKey(key, keyLength), keyLength: keyLength, cipher: cipherIndex(cipher), previous: Array<*u8>.new(0), api: api };
+        # Fail early, as Laravel does, when OpenSSL is missing.
+        Aes.load();
+        return Encrypter { key: copyKey(key, keyLength), keyLength: keyLength, cipher: Aes.parse(cipher).unwrap(), previous: Array<*u8>.new(0) };
     }
 
     # An encrypter for an APP_KEY value ("base64:..." or the raw key).
@@ -462,19 +286,20 @@ struct Encrypter {
     }
 
     frame supported(keyLength: int, cipher: string) ret bool {
-        local index: int = cipherIndex(cipher);
-        return (index >= 0) && (cipherKeyLength(index) == keyLength);
+        local parsed: Option<AesCipher> = Aes.parse(cipher);
+        return parsed.isSome() && (Aes.keyLength(parsed.unwrap()) == keyLength);
     }
 
     # A new random key for `cipher` in APP_KEY form ("base64:...").
     frame generateKey(cipher: string) ret String {
-        local index: int = cipherIndex(cipher);
-        if (index < 0) {
+        local parsed: Option<AesCipher> = Aes.parse(cipher);
+        if (!parsed.isSome()) {
             unsupportedCipher();
         }
+        local length: int = Aes.keyLength(parsed.unwrap());
         local raw: u8[32];
-        Entropy.bytes(&raw[0], cast<long>(cipherKeyLength(index)));
-        local encoded: string = Base64.encode(&raw[0], cipherKeyLength(index));
+        Entropy.bytes(&raw[0], cast<long>(length));
+        local encoded: string = Base64.encode(&raw[0], length);
         memset(cast<*void>(&raw[0]), 0, 32);
         local result: StringBuilder = StringBuilder.new(64);
         result.append("base64:");
@@ -525,10 +350,6 @@ struct Encrypter {
             wipe(this.previous.get(i), this.keyLength);
         }
         this.previous.destroy();
-        if (this.api.handle != nullptr) {
-            dlclose(this.api.handle);
-            this.api.handle = nullptr;
-        }
     }
 
     # Laravel's encryptString: the value is encrypted without serialization.
@@ -555,13 +376,13 @@ struct Encrypter {
     frame encryptBytes(this: *Encrypter, data: *u8, length: int) ret String {
         local iv: u8[16];
         local tag: u8[16];
-        local ivLength: int = cipherIvLength(this.cipher);
+        local ivLength: int = Aes.ivLength(this.cipher);
         Entropy.bytes(&iv[0], cast<long>(ivLength));
         local out: *u8 = cast<*u8>(malloc(cast<long>(length) + cast<long>(32)));
         if (out == nullptr) {
             throw "Out of memory";
         }
-        local produced: int = this.api.encrypt(this.cipher, this.key, &iv[0], data, length, out, &tag[0]);
+        local produced: int = Aes.encrypt(this.cipher, this.key, &iv[0], data, length, out, &tag[0]);
         if (produced < 0) {
             free(cast<*void>(out));
             throw "Could not encrypt the data.";
@@ -570,13 +391,13 @@ struct Encrypter {
         free(cast<*void>(out));
         local ivText: string = Base64.encode(&iv[0], ivLength);
         local tagText: string = nullptr;
-        if (cipherAead(this.cipher)) {
+        if (Aes.isAead(this.cipher)) {
             tagText = Base64.encode(&tag[0], 16);
         } else {
             tagText = Base64.encode(&tag[0], 0);
         }
         local mac: StringBuilder = StringBuilder.new(64);
-        if (!cipherAead(this.cipher)) {
+        if (!Aes.isAead(this.cipher)) {
             payloadMac(this.key, this.keyLength, ivText, value, &mac);
         }
         local json: StringBuilder = StringBuilder.new(cast<int>(strlen(value)) + 160);
@@ -638,14 +459,14 @@ struct Encrypter {
             throw "The payload is invalid.";
         }
         defer payload.destroy();
-        local ivLength: int = cipherIvLength(this.cipher);
+        local ivLength: int = Aes.ivLength(this.cipher);
         if (Base64.decodedLength(payload.iv) != ivLength) {
             throw "The payload is invalid.";
         }
         local iv: u8[16];
         Base64.decode(payload.iv, &iv[0]);
         local tag: u8[16];
-        local aead: bool = cipherAead(this.cipher);
+        local aead: bool = Aes.isAead(this.cipher);
         local hasTag: bool = (payload.tag != nullptr) && (payload.tag[0] != 0);
         if (aead) {
             if (!hasTag || (Base64.decodedLength(payload.tag) != 16)) {
@@ -691,7 +512,7 @@ struct Encrypter {
                 tryKey = foundMac;
             }
             if (tryKey) {
-                produced = this.api.decrypt(this.cipher, key, &iv[0], data, cipherLength, out, &tag[0]);
+                produced = Aes.decrypt(this.cipher, key, &iv[0], data, cipherLength, out, &tag[0]);
                 if (produced >= 0) {
                     break;
                 }

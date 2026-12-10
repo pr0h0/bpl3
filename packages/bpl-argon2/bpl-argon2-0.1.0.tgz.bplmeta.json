@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-argon2",
+  "version": "0.1.0",
+  "archiveFile": "bpl-argon2-0.1.0.tgz",
+  "archiveSha256": "f5ba71b5e4ec8df1b20e33f95f7787e44835207bba8625c9115d2c5e39a91b1a",
+  "packageHash": "8fc5ce66e6af09f8568622f35072a9d94440de6817371e5ffd90d3f577aeccba",
+  "sizeBytes": 2407,
+  "createdAt": "2026-12-10T09:55:20.209Z",
+  "manifest": {
+    "name": "bpl-argon2",
+    "version": "0.1.0",
+    "description": "PHP-compatible Argon2i/Argon2id password hashes over libsodium, loaded at run time",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

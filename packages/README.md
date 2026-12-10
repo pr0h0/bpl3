@@ -26,6 +26,9 @@ packages/package-name -o packages/package-name` before distributing them.
 | [bpl-sqlite](bpl-sqlite/README.md)                 | Prepared statements, migrations, WAL and online backups                       | Link native SQLite                   |
 | [bpl-json](bpl-json/README.md)                     | Dynamic JSON values: strict parsing, editing, serialization                   | None                                 |
 | [bpl-json-schema](bpl-json-schema/README.md)       | JSON Schema (2020-12 subset) validation with JSON Pointer errors              | None                                 |
+| [bpl-bcrypt](bpl-bcrypt/README.md)                 | PHP-compatible `$2y$` bcrypt password hashes                                  | libxcrypt, loaded on use             |
+| [bpl-argon2](bpl-argon2/README.md)                 | PHP-compatible Argon2i/Argon2id password hashes                               | libsodium, loaded on use             |
+| [bpl-aes](bpl-aes/README.md)                       | AES-128/256 CBC and GCM encryption                                            | OpenSSL 3 runtime, loaded on use     |
 | [bpl-jwt](bpl-jwt/README.md)                       | HS256/HS512 JSON Web Tokens with pinned algorithms and claim checks           | None                                 |
 | [bpl-cache](bpl-cache/README.md)                   | In-memory LRU cache with TTLs, byte budget and compute-on-miss                | None                                 |
 | [bpl-metrics](bpl-metrics/README.md)               | Prometheus counters, gauges and histograms for a /metrics route               | None                                 |

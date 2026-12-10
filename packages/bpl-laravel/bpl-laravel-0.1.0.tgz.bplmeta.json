@@ -3,10 +3,10 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "492dee00866b938ae9606c366096e9134ffb54bc5d38392862996f2b2c66fa2c",
-  "packageHash": "60b11f768c651e825eb1f0c7d62971a9f116f0686156e3dae04970ae192694a0",
-  "sizeBytes": 480834,
-  "createdAt": "2026-12-10T09:26:42.424Z",
+  "archiveSha256": "513e8de89ad4102ac95ba31de096112c13f601bfd3446600bea22ec9e88706b5",
+  "packageHash": "ed1d34711204f24a59f817b99c64034070652a3d06bddde7fa4cbc8aefa4977c",
+  "sizeBytes": 478272,
+  "createdAt": "2026-12-10T09:58:46.595Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
@@ -20,7 +20,10 @@
       "bpl-json": "file:../bpl-json/bpl-json-0.1.0.tgz",
       "bpl-tls": "file:../bpl-tls/bpl-tls-0.1.0.tgz",
       "bpl-http-client": "file:../bpl-http-client/bpl-http-client-0.1.0.tgz",
-      "bpl-markdown": "file:../bpl-markdown/bpl-markdown-0.1.0.tgz"
+      "bpl-markdown": "file:../bpl-markdown/bpl-markdown-0.1.0.tgz",
+      "bpl-bcrypt": "file:../bpl-bcrypt/bpl-bcrypt-0.1.0.tgz",
+      "bpl-argon2": "file:../bpl-argon2/bpl-argon2-0.1.0.tgz",
+      "bpl-aes": "file:../bpl-aes/bpl-aes-0.1.0.tgz"
     },
     "exports": [
       "index.bpl",
