@@ -7,7 +7,6 @@ import [StringBuilder] from "std/string_builder.bpl";
 import [String] from "std/string.bpl";
 import strcmp, strlen, strncmp from "std/c.bpl";
 
-export utf8Length;
 export utf8Decode;
 export lettersMatch;
 export textHasCase;
@@ -21,18 +20,6 @@ export validUuid;
 export validUlid;
 export validHexColor;
 export compilePhpRegex;
-
-# mb_strlen(): every byte that does not continue a UTF-8 sequence starts a
-# character.
-frame utf8Length(text: string) ret long {
-    local count: long = 0;
-    loop (local i: long = 0; text[i] != 0; i = i + 1) {
-        if ((cast<int>(cast<u8>(text[i])) & 192) != 128) {
-            count = count + 1;
-        }
-    }
-    return count;
-}
 
 # Decodes the UTF-8 sequence at `*at`, advancing past it. Malformed bytes
 # decode to -1 and advance by one.

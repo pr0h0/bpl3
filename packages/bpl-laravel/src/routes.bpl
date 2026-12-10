@@ -1,5 +1,5 @@
 import [Router], [RouteHandler], [Request], [Response], [HttpMethod], knownHttpMethods from "bpl-express";
-import appendRawUrlEncoded, isUrlUnreserved from "./text.bpl";
+import appendRawUrlEncoded, appendRawUrlEncodedExcept, isUrlUnreserved from "./text.bpl";
 import [StringUtils] from "std/string_utils.bpl";
 import [Regex] from "std/regex.bpl";
 import [Array] from "std/array.bpl";
@@ -166,23 +166,7 @@ frame lastSegmentIs(pattern: string, name: string) ret bool {
 # rawurlencode, then "/", "@", ":", ";", ",", "=", "+", "!", "*", "|" and
 # "&" stay readable.
 frame appendRouteValue(out: *StringBuilder, value: string) {
-    local digits: string = "0123456789ABCDEF";
-    local readable: string = "/@:;,=+!*|&";
-    loop (local i: int = 0; value[i] != 0; i = i + 1) {
-        local ch: char = value[i];
-        local keep: bool = isUrlUnreserved(ch);
-        loop (local k: int = 0; !keep && (readable[k] != 0); k = k + 1) {
-            keep = readable[k] == ch;
-        }
-        if (keep) {
-            out.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<u8>(ch));
-            out.appendChar('%');
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        }
-    }
+    appendRawUrlEncodedExcept(out, value, "/@:;,=+!*|&");
 }
 
 # Route::redirect's RedirectController: the destination with the matched

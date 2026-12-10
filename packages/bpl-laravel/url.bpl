@@ -3,7 +3,7 @@
 # URL::temporarySignedRoute) with their validation and the `signed`
 # middleware (ValidateSignature).
 
-import appendRawUrlEncoded, hashEquals, isUrlUnreserved from "./src/text.bpl";
+import appendRawUrlEncoded, appendRawUrlEncodedExcept, hashEquals from "./src/text.bpl";
 import [RequestInfo] from "./request.bpl";
 import [Request], [Response] from "bpl-express";
 import configText, configTextOr from "./src/config_store.bpl";
@@ -32,18 +32,10 @@ frame encodeSegment(out: *StringBuilder, value: string, spans: bool) {
     if ((value == nullptr) || (value[0] == 0)) {
         throw "Missing required parameter for route";
     }
-    local digits: string = "0123456789ABCDEF";
-    loop (local i: int = 0; value[i] != 0; i = i + 1) {
-        local ch: char = value[i];
-        local keep: bool = isUrlUnreserved(ch) || (spans && (ch == '/')) || (ch == '@') || (ch == ':') || (ch == ';') || (ch == ',') || (ch == '=') || (ch == '+') || (ch == '!') || (ch == '*') || (ch == '|') || (ch == '&');
-        if (keep) {
-            out.appendChar(ch);
-        } else {
-            local byte: int = cast<int>(cast<u8>(ch));
-            out.appendChar('%');
-            out.appendChar(digits[byte >> 4]);
-            out.appendChar(digits[byte & 15]);
-        }
+    if (spans) {
+        appendRawUrlEncodedExcept(out, value, "/@:;,=+!*|&");
+    } else {
+        appendRawUrlEncodedExcept(out, value, "@:;,=+!*|&");
     }
 }
 

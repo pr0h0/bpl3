@@ -11,6 +11,7 @@ import [SQLite], [Statement] from "bpl-sqlite";
 import [JsonKind], [JsonValue] from "bpl-json";
 import [Base64] from "std/base64.bpl";
 import [DateTime] from "std/date.bpl";
+import [Hex] from "std/hex.bpl";
 import [Hmac] from "std/hmac.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
@@ -163,14 +164,9 @@ struct PasswordBroker<TUser> {
         local mac: u8[32];
         Hmac.digest(this.key, cast<long>(this.keyLength), cast<*u8>(random.toString()), 40, &mac[0]);
         random.destroy();
-        local out: StringBuilder = StringBuilder.new(65);
-        local digits: string = "0123456789abcdef";
-        loop (local i: int = 0; i < 32; i = i + 1) {
-            out.appendChar(digits[cast<int>(mac[i]) >> 4]);
-            out.appendChar(digits[cast<int>(mac[i]) & 15]);
-        }
-        local token: String = String.new(out.toString());
-        out.destroy();
+        local digits: string = Hex.encode(&mac[0], 32);
+        local token: String = String.new(digits);
+        free(cast<*void>(digits));
         return token;
     }
 

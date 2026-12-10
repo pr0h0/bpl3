@@ -10,10 +10,12 @@ import [RouteGroup] from "./src/routes.bpl";
 import [UrlGenerator] from "./url.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
+import [Files] from "std/files.bpl";
 import [FS], [FileInfo] from "std/fs.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
 import free, malloc, printf, strcmp, strlen, strncmp from "std/c.bpl";
+import appendRawUrlEncoded from "./src/text.bpl";
 
 extern open(path: string, flags: int) ret int;
 extern close(fd: int) ret int;
@@ -140,18 +142,7 @@ frame contentDisposition(disposition: string, filename: string) ret String {
         local encodedOwner: *StringBuilder = &encoded;
         defer encodedOwner.destroy();
         encoded.append("utf-8''");
-        local digits: string = "0123456789ABCDEF";
-        loop (local i: int = 0; filename[i] != 0; i = i + 1) {
-            local c: char = filename[i];
-            if (((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) || ((c >= '0') && (c <= '9')) || (c == '-') || (c == '.') || (c == '_') || (c == '~')) {
-                encoded.appendChar(c);
-            } else {
-                local byte: int = cast<int>(cast<u8>(c));
-                encoded.appendChar('%');
-                encoded.appendChar(digits[byte >> 4]);
-                encoded.appendChar(digits[byte & 15]);
-            }
-        }
+        appendRawUrlEncoded(&encoded, filename);
         out.append("; filename*=");
         appendHeaderValue(&out, encoded.toString());
     }
@@ -243,27 +234,6 @@ frame kindOf(path: string) ret int {
         kind = 0;
     }
     return kind;
-}
-
-frame removeTree(path: string) ret bool {
-    if (kindOf(path) != 2) {
-        return FS.remove(path);
-    }
-    local names: Array<String> = FS.listDir(path);
-    local ok: bool = true;
-    loop (local i: int = 0; i < names.len(); i = i + 1) {
-        local child: StringBuilder = StringBuilder.new(64);
-        child.append(path);
-        child.appendChar('/');
-        child.append(names.getRef(i).data);
-        if (!removeTree(child.toString())) {
-            ok = false;
-        }
-        child.destroy();
-        names.getRef(i).destroy();
-    }
-    names.destroy();
-    return FS.remove(path) && ok;
 }
 
 frame sortStrings(list: *Array<String>) {
@@ -828,7 +798,7 @@ struct Disk {
         if (kind != 2) {
             return false;
         }
-        return removeTree(full.data);
+        return Files.removeAll(full.data);
     }
 
     # Paths relative to the root under `directory`: files (wantFiles) or
@@ -1098,7 +1068,7 @@ struct Storage {
         defer owner.destroy();
         this.appendBase(&root, "storage/framework/testing/disks/");
         root.append(name);
-        removeTree(root.toString());
+        Files.removeAll(root.toString());
         FS.mkdirp(root.toString());
         local url: String = String.new(nullptr);
         local visibility: String = String.new("");

@@ -13,6 +13,7 @@ import free, malloc, memcpy, strlen from "std/c.bpl";
 export appendHtmlEscaped;
 export appendRawUrlEncoded;
 export appendRawUrlEncodedBytes;
+export appendRawUrlEncodedExcept;
 export isUrlUnreserved;
 export appendRandomAlnum;
 export hashEquals;
@@ -101,4 +102,25 @@ frame uuidString() ret String {
     local result: String = String.new(text);
     free(text);
     return result;
+}
+
+# rawurlencode, except that the bytes listed in `readable` stay as they are
+# (Laravel's RouteUrlGenerator keeps "/", "@", ":", ";" and the like).
+frame appendRawUrlEncodedExcept(out: *StringBuilder, text: string, readable: string) {
+    local digits: string = "0123456789ABCDEF";
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        local ch: char = text[i];
+        local keep: bool = isUrlUnreserved(ch);
+        loop (local k: int = 0; !keep && (readable[k] != 0); k = k + 1) {
+            keep = readable[k] == ch;
+        }
+        if (keep) {
+            out.appendChar(ch);
+        } else {
+            local byte: int = cast<int>(cast<u8>(ch));
+            out.appendChar('%');
+            out.appendChar(digits[byte >> 4]);
+            out.appendChar(digits[byte & 15]);
+        }
+    }
 }

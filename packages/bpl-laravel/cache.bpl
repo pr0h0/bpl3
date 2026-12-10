@@ -14,6 +14,7 @@ import configText, configTextOr from "./src/config_store.bpl";
 import [Console] from "./src/console.bpl";
 import [Array] from "std/array.bpl";
 import [Entropy] from "std/entropy.bpl";
+import [Files] from "std/files.bpl";
 import [FS], [FileInfo] from "std/fs.bpl";
 import [Sha1] from "std/sha1.bpl";
 import [Option] from "std/option.bpl";
@@ -151,27 +152,6 @@ frame cachePathKind(path: string) ret int {
         kind = 0;
     }
     return kind;
-}
-
-frame removeCacheTree(path: string) ret bool {
-    if (cachePathKind(path) != 2) {
-        return unlink(path) == 0;
-    }
-    local names: Array<String> = FS.listDir(path);
-    local ok: bool = true;
-    loop (local i: int = 0; i < names.len(); i = i + 1) {
-        local child: StringBuilder = StringBuilder.new(96);
-        child.append(path);
-        child.appendChar('/');
-        child.append(names.getRef(i).data);
-        if (!removeCacheTree(child.toString())) {
-            ok = false;
-        }
-        child.destroy();
-        names.getRef(i).destroy();
-    }
-    names.destroy();
-    return FS.remove(path) && ok;
 }
 
 struct Cache {
@@ -705,7 +685,7 @@ struct Cache {
                 child.append(this.directory.data);
                 child.appendChar('/');
                 child.append(names.getRef(i).data);
-                if ((cachePathKind(child.toString()) == 2) && !removeCacheTree(child.toString())) {
+                if ((cachePathKind(child.toString()) == 2) && !Files.removeAll(child.toString())) {
                     ok = false;
                 }
                 child.destroy();

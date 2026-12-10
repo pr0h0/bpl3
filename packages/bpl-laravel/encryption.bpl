@@ -503,7 +503,7 @@ struct Encrypter {
             cookiePrefixFor(key, this.keyLength, name, &prefix);
             if ((plain.length >= prefix.len()) && (strncmp(plain.toString(), prefix.toString(), cast<long>(prefix.len())) == 0)) {
                 local rest: String = plain.substring(prefix.len(), plain.length - prefix.len());
-                if (!cookieOctets(rest.toString())) {
+                if (!Cookies.validValue(rest.toString())) {
                     rest.destroy();
                     return Option<String>.None;
                 }
@@ -583,19 +583,6 @@ frame appendPercentDecoded(out: *StringBuilder, text: string, start: int, end: i
             i = i + 1;
         }
     }
-}
-
-# RFC 6265 cookie-octets, which bpl-express requires of cookie values.
-frame cookieOctets(text: string) ret bool {
-    local i: int = 0;
-    loop (text[i] != 0) {
-        local code: int = cast<int>(cast<u8>(text[i]));
-        if ((code <= 32) || (code >= 127) || (code == 34) || (code == 44) || (code == 59) || (code == 92)) {
-            return false;
-        }
-        i = i + 1;
-    }
-    return true;
 }
 
 frame cookieSpace(ch: char) ret bool {

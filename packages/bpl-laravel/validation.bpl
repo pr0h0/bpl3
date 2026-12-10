@@ -22,7 +22,7 @@ import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strlen, strncmp, malloc, free, atoi from "std/c.bpl";
 import [Translator], [Replacements] from "./translation.bpl";
 import phpIsNull, phpIsArray, phpIsList, phpIsString, phpIsBool, phpIsNumber, phpCount, phpAppendKey, phpAppendString, phpIsNumericText, phpIsNumeric, phpNumber, phpNumberText, phpTruthy, phpLooseEqualsText, phpLooseEquals, phpIdentical, phpIsBlank, phpIsIntegerText, phpFilterInt, phpCompareNumericTexts from "./src/php_value.bpl";
-import utf8Length, lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
+import lettersMatch, textHasCase, passwordClasses, validEmail, validUrl, validIpv4, validIpv6, validMacAddress, validUuid, validUlid, validHexColor, compilePhpRegex from "./src/validation_formats.bpl";
 import parsePhpDate, parseDateWithFormat from "./src/validation_dates.bpl";
 import defaultValidationMessage, appendStudly, appendSnake, appendUpper, appendUcfirst from "./src/validation_messages.bpl";
 import requestInput, parseQueryString, registerValue, mergeReplace, isMultipart from "./src/request_input.bpl";
@@ -31,6 +31,7 @@ import [Multipart], [MultipartPart] from "bpl-web-middleware";
 import timezoneGroup, timezoneListed from "./src/timezones.bpl";
 import [Rule], [DatabaseRule], [DateRule], [NumericRule], [EnumRule], [AnyOf], [FileRule], [DimensionsRule] from "./src/rule_builders.bpl";
 import [StringUtils] from "std/string_utils.bpl";
+import [UTF8] from "std/utf8.bpl";
 
 export [Validator];
 export [MessageBag];
@@ -921,51 +922,16 @@ frame encodingMode(name: string) ret int {
     return -1;
 }
 
+# mb_check_encoding for mode 0 (UTF-8: well-formed, no overlongs or
+# surrogates), 1 (ASCII) and 2 (anything else, always accepted).
 frame encodingTextValid(text: string, mode: int) ret bool {
     if (mode == 2) {
         return true;
     }
-    local i: int = 0;
-    loop (text[i] != 0) {
-        local lead: int = cast<int>(cast<uchar>(text[i]));
-        if (lead < 128) {
-            i = i + 1;
-            continue;
-        }
-        if (mode == 1) {
-            return false;
-        }
-        local need: int = 0;
-        local minimum: int = 0;
-        local codepoint: int = 0;
-        if ((lead >= 194) && (lead <= 223)) {
-            need = 1;
-            minimum = 128;
-            codepoint = lead & 31;
-        } else if ((lead >= 224) && (lead <= 239)) {
-            need = 2;
-            minimum = 2048;
-            codepoint = lead & 15;
-        } else if ((lead >= 240) && (lead <= 244)) {
-            need = 3;
-            minimum = 65536;
-            codepoint = lead & 7;
-        } else {
-            return false;
-        }
-        loop (local k: int = 1; k <= need; k = k + 1) {
-            local next: int = cast<int>(cast<uchar>(text[i + k]));
-            if ((next & 192) != 128) {
-                return false;
-            }
-            codepoint = (codepoint << 6) | (next & 63);
-        }
-        if ((codepoint < minimum) || (codepoint > 1114111) || ((codepoint >= 55296) && (codepoint <= 57343))) {
-            return false;
-        }
-        i = i + need + 1;
+    if (mode == 1) {
+        return UTF8.isAsciiString(text);
     }
-    return true;
+    return UTF8.isValid(text);
 }
 
 frame encodingValid(value: *JsonValue, mode: int) ret bool {
@@ -2078,7 +2044,7 @@ struct Validator {
         local owner: *StringBuilder = &text;
         defer owner.destroy();
         phpAppendString(&text, value);
-        return cast<double>(utf8Length(text.toString()));
+        return cast<double>(UTF8.codepointCount(text.toString()));
     }
 
     frame appendSize(this: *Validator, out: *StringBuilder, entry: *ExpandedAttribute, value: *JsonValue) {
