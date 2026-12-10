@@ -1102,6 +1102,26 @@ struct Routes {
         return route.info;
     }
 
+    # The named middleware of route `index`, outermost first, as
+    # "alias" or "alias:arguments". Anonymous handlers are not listed.
+    frame middlewareNames(this: *Routes, index: int, out: *Array<String>) {
+        local route: *RouteEntry = this.entries.get(index);
+        loop (local i: int = route.steps.len() - 1; i >= 0; i = i - 1) {
+            local layer: *MiddlewareLayer = route.steps.get(i);
+            if ((layer.name == nullptr) || (layer.name[0] == 0) || layer.excluded) {
+                continue;
+            }
+            local text: StringBuilder = StringBuilder.new(32);
+            text.append(layer.name);
+            if ((layer.arguments != nullptr) && (layer.arguments[0] != 0)) {
+                text.appendChar(':');
+                text.append(layer.arguments);
+            }
+            out.push(String.new(text.toString()));
+            text.destroy();
+        }
+    }
+
     frame url(this: *Routes, name: string, parameters: *Map<string, string>) ret String {
         if (name == nullptr) {
             throw "Missing route name";
@@ -1267,9 +1287,25 @@ struct RouteGroup {
     middleware: RouteHandler,
     layers: *MiddlewareLayer,
     constraints: *ConstraintLayer,
+    # Prepended to the names of later routes and nested groups' routes.
+    namePrefix: string,
 
     frame new(routes: *Routes, router: *Router, prefix: string) ret RouteGroup {
-        return RouteGroup { routes: routes, router: router, prefix: prefix, middleware: noMiddleware, layers: nullptr, constraints: nullptr };
+        return RouteGroup { routes: routes, router: router, prefix: prefix, middleware: noMiddleware, layers: nullptr, constraints: nullptr, namePrefix: "" };
+    }
+
+    # Route::name('admin.'): later route names in this group and its nested
+    # groups start with `prefix`, after any prefix the group already has.
+    frame name(this: *RouteGroup, prefix: string) {
+        if (prefix == nullptr) {
+            throw "A route name prefix cannot be null";
+        }
+        local combined: StringBuilder = StringBuilder.new(32);
+        local combinedOwner: *StringBuilder = &combined;
+        defer combinedOwner.destroy();
+        combined.append(this.namePrefix);
+        combined.append(prefix);
+        this.namePrefix = this.routes.internArguments(combined.toString());
     }
 
     # Route::where() on a group: constrains `name` in the group's later
@@ -1312,6 +1348,7 @@ struct RouteGroup {
         local child: RouteGroup = RouteGroup.new(this.routes, this.router, path.toString());
         child.layers = this.routes.appendLayer(this.layers, MiddlewareStep.Before(this.middleware));
         child.constraints = this.constraints;
+        child.namePrefix = this.namePrefix;
         configure(&child);
     }
 
@@ -1330,7 +1367,15 @@ struct RouteGroup {
         if ((strcmp(path, "/") != 0) || (full.len() == 0)) {
             full.append(path);
         }
-        return RouteDefinition { entry: this.routes.addMethods(this.router, methods, full.toString(), name, this.layers, this.constraints, this.middleware, handler) };
+        local fullName: StringBuilder = StringBuilder.new(32);
+        local fullNameOwner: *StringBuilder = &fullName;
+        defer fullNameOwner.destroy();
+        # A route still needs its own name; the prefix alone is not one.
+        if ((name != nullptr) && (name[0] != 0)) {
+            fullName.append(this.namePrefix);
+            fullName.append(name);
+        }
+        return RouteDefinition { entry: this.routes.addMethods(this.router, methods, full.toString(), fullName.toString(), this.layers, this.constraints, this.middleware, handler) };
     }
 
     # Route::redirect($uri, $destination): every verb on `path` redirects

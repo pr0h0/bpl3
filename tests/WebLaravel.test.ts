@@ -821,9 +821,18 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
         return result.stdout;
       };
       expect(run("--help")).toContain("Run the pending database migrations");
-      const routes = run("route:list", { ...baseEnv, APP_PORT: "invalid" });
-      expect(routes).toContain("/api/notes/{note}      notes.show");
-      expect(routes).toContain("PUT|PATCH /api/notes/{note}      notes.update");
+      const routes = run("route:list", {
+        ...baseEnv,
+        APP_PORT: "invalid",
+        COLUMNS: "80",
+      });
+      expect(routes).toContain(
+        "  GET|HEAD        api/notes/{note} ................................ notes.show\n",
+      );
+      expect(routes).toContain("Showing [7] routes");
+      expect(routes).toContain(
+        "  PUT|PATCH       api/notes/{note} .............................. notes.update\n",
+      );
       expect(routes.match(/notes\.update/g)).toHaveLength(1);
       expect(existsSync(database)).toBe(false);
       expect(run("migrate")).toContain(

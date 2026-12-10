@@ -42,3 +42,5 @@ import [MakeCommands] from "./src/make.bpl";
 export [MakeCommands];
 import [KeyCommands] from "./src/key.bpl";
 export [KeyCommands];
+import [RouteCommands] from "./src/route_list.bpl";
+export [RouteCommands];

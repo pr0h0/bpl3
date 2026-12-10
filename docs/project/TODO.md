@@ -182,8 +182,8 @@ describes shipped APIs.
       `where` and `Route::pattern`) fall through to later routes when they
       fail. A slash-capable constraint makes the last parameter a catch-all.
       Trailing optional parameters (`{name?}`), `Route::defaults`,
-      `Route::redirect`/`permanentRedirect` and `Route::fallback` are
-      supported. Multi-segment parameters elsewhere in a route, and
+      `Route::redirect`/`permanentRedirect`, `Route::fallback`, group name
+      prefixes and `route:list` (filters, sorting, JSON) are supported. Multi-segment parameters elsewhere in a route, and
       optional parameters before other segments, remain open.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.

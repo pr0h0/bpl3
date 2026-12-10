@@ -205,6 +205,34 @@ matching uses registration order, with explicit HEAD routes taking priority
 over the GET fallback. Register specific paths before overlapping
 parameterized paths.
 
+### Route name prefixes
+
+`group.name("admin.")` is `Route::name('admin.')`. Later routes in the
+group, and in groups nested inside it, get names that start with the
+prefix. Nested prefixes combine, so `admin.` then `reports.` gives
+`admin.reports.index`. Each route still needs its own name after the
+prefix.
+
+### Listing routes
+
+`RouteCommands.new(&app.routes).register(&console)` adds Laravel's
+`route:list`. It prints each route's methods (`GET|HEAD`, or `ANY` for
+every verb), its URI without the leading slash, and its name, joined by
+dots to the terminal width (`COLUMNS`, else 80). A
+`Showing [N] routes` line follows. The options are:
+
+- `--method=`, `--name=` and `--path=`, which match substrings, and
+  `--except-path=a,b`;
+- `--sort=` with `precedence`, `method`, `uri` (the default), `name` or
+  `action`;
+- `--reverse` (`-r`);
+- `--json`, Laravel's JSON shape, with `action` "Closure" and the route's
+  named middleware.
+
+An application without routes, or a filter that matches none, prints
+Laravel's error and exits with 1. The Notes starter's `route:list` uses
+it. Verbose middleware lines (`-v`) and domains are not listed.
+
 ### Redirect and fallback routes
 
 `web.redirect("/here", "/there")` is `Route::redirect`. It answers every

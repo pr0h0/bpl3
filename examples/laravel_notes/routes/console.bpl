@@ -1,5 +1,4 @@
-import [StringBuilder] from "std/string_builder.bpl";
-import [Application], [RouteInfo], [HttpMethod], [Console], [RouteMethods], httpMethodName from "bpl-laravel";
+import [Application], [Console], [RouteCommands] from "bpl-laravel";
 import [Services] from "../app/providers/app_provider.bpl";
 import configure from "../bootstrap/app.bpl";
 import [Config] from "../config/app.bpl";
@@ -29,7 +28,9 @@ frame runHttp(config: *Config, database: *SQLite) {
     app.listen(config.host, config.port);
 }
 
-frame listRoutes() {
+# route:list builds the routes without services, then lists them with the
+# framework's RouteCommands (Laravel's route:list options).
+frame routesCommand(argc: int, argv: *string) ret int {
     local services: Services;
     services.database = nullptr;
     services.views = nullptr;
@@ -37,31 +38,8 @@ frame listRoutes() {
     local owner: *Application = &app;
     defer owner.destroy();
     configure(&app, &services);
-    loop (local i: int = 0; i < app.routes.count(); i = i + 1) {
-        local route: RouteInfo = app.routes.info(i);
-        local methods: StringBuilder = StringBuilder.new(32);
-        local label: *StringBuilder = &methods;
-        defer label.destroy();
-        local known: HttpMethod[8] = RouteMethods.known();
-        loop (local j: int = 0; j < 8; j = j + 1) {
-            if (route.methods.includes(known[j])) {
-                if (methods.len() > 0) {
-                    methods.append("|");
-                }
-                methods.append(httpMethodName(known[j]));
-            }
-        }
-        printf("%-7s %-22s %s\n", methods.toString(), route.pattern, route.name);
-    }
-}
-
-frame routesCommand(argc: int, _argv: *string) ret int {
-    if (argc != 0) {
-        printf("Usage: notes route:list\n");
-        return 2;
-    }
-    listRoutes();
-    return 0;
+    local commands: RouteCommands = RouteCommands.new(&app.routes);
+    return commands.list(argc, argv);
 }
 
 frame openDatabase() ret SQLite {
@@ -95,7 +73,7 @@ frame serveCommand(argc: int, _argv: *string) ret int {
 
 frame registerCommands(console: *Console) {
     console.register("serve", "Start the HTTP server", serveCommand);
-    console.register("route:list", "List registered HTTP routes", routesCommand);
+    console.register("route:list", "List all registered routes [--method=] [--name=] [--path=] [--except-path=] [--sort=] [--reverse] [--json]", routesCommand);
 }
 
 # The task schedule `notes schedule:run` checks every minute; run that from
