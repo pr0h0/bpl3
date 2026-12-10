@@ -2848,8 +2848,11 @@ length, mime)` complete the builder. Every value is copied. Addresses and
 header values that contain CR or LF are rejected. `render(timestamp)`
 produces the MIME message: quoted-printable text and HTML parts (as
 `multipart/alternative` when both are set), base64 attachments in
-`multipart/mixed`, RFC 2047 encoded words for non-ASCII subjects and
-names, a `Message-ID` on the sender's domain, and no `Bcc` header.
+`multipart/mixed`, folded RFC 2047 encoded words for non-ASCII subjects
+and names, a `Message-ID` on the sender's domain, and no `Bcc` header.
+The message itself is a `MimeMessage` from the standalone `bpl-mime`
+package (`message.mime`). `MailMessage` adds the mailable name and the
+queued JSON form.
 
 `Mailer.fromEnvironment()` follows `config/mail.php`. `MAIL_MAILER` is
 `smtp`, `log` (the default), `array`, or `failover`, which is the default
@@ -2862,7 +2865,8 @@ appends each message to `MAIL_LOG_PATH` (`storage/logs/laravel.log`) as a
 (`hello@example.com`) and `MAIL_FROM_NAME` (`APP_NAME`) set the default
 sender, as `alwaysFrom(address, name)` does. `Mailer.smtp(host, port,
 username, password, scheme)`, `Mailer.log(path)`, and `Mailer.array()`
-create a mailer directly. SMTP delivery follows Symfony's ESMTP transport:
+create a mailer directly. SMTP delivery uses the standalone `bpl-smtp`
+package's `SmtpClient` and follows Symfony's ESMTP transport:
 EHLO (or HELO when EHLO is refused), STARTTLS when offered, AUTH PLAIN or LOGIN, one `RCPT TO`
 per To, Cc, and Bcc address, dot-stuffed `DATA`, and `QUIT`. A rejected
 command throws Symfony's `Expected response code "250" but got code "550",

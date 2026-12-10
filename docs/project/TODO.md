@@ -385,8 +385,9 @@ describes shipped APIs.
       hooks and overlap locks through `schedule:run`, `schedule:list`,
       `schedule:test` and `schedule:work` (UTC only). The mailer builds
       MIME messages (multipart text/HTML, base64 attachments, RFC 2047
-      headers, header-injection checks) and sends them over SMTP with
-      STARTTLS or implicit TLS and AUTH PLAIN/LOGIN, to the log, or to the
+      headers, header-injection checks; the standalone `bpl-mime` package)
+      and sends them over SMTP with STARTTLS or implicit TLS and AUTH
+      PLAIN/LOGIN (the standalone `bpl-smtp` package), to the log, or to the
       array transport with MailFake's assertions, configured from the
       `MAIL_*` environment; `make:mail` generates a mailable.
       Notifications go through the mail channel (Laravel's greeting,

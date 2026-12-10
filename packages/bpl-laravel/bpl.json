@@ -16,7 +16,9 @@
     "bpl-argon2": "file:../bpl-argon2/bpl-argon2-0.1.0.tgz",
     "bpl-aes": "file:../bpl-aes/bpl-aes-0.1.0.tgz",
     "bpl-ip": "file:../bpl-ip/bpl-ip-0.1.0.tgz",
-    "bpl-cron": "file:../bpl-cron/bpl-cron-0.1.0.tgz"
+    "bpl-cron": "file:../bpl-cron/bpl-cron-0.1.0.tgz",
+    "bpl-mime": "file:../bpl-mime/bpl-mime-0.1.0.tgz",
+    "bpl-smtp": "file:../bpl-smtp/bpl-smtp-0.1.0.tgz"
   },
   "exports": [
     "index.bpl",

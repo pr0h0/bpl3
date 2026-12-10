@@ -3,10 +3,10 @@
   "name": "bpl-laravel",
   "version": "0.1.0",
   "archiveFile": "bpl-laravel-0.1.0.tgz",
-  "archiveSha256": "3ebf09ba4e2e63c6a75fff694ff86a45938553eaf38df3c789199bd5890f3d09",
-  "packageHash": "7469fd0ab5443aa39ef349ae52744afffb9d4f395df68a8cb0a0c8cfde998c3c",
-  "sizeBytes": 455008,
-  "createdAt": "2026-12-10T15:26:14.641Z",
+  "archiveSha256": "aa6d3e9cc9d06995a79c50a528789095ffc791c4dea9a1e4c949449946c552c2",
+  "packageHash": "79eb6895d46a78b19751f037acdb0ece1b3cef0261fe17cf6def2f0d52c1c4d9",
+  "sizeBytes": 448530,
+  "createdAt": "2026-12-10T15:41:27.536Z",
   "manifest": {
     "name": "bpl-laravel",
     "version": "0.1.0",
@@ -25,7 +25,9 @@
       "bpl-argon2": "file:../bpl-argon2/bpl-argon2-0.1.0.tgz",
       "bpl-aes": "file:../bpl-aes/bpl-aes-0.1.0.tgz",
       "bpl-ip": "file:../bpl-ip/bpl-ip-0.1.0.tgz",
-      "bpl-cron": "file:../bpl-cron/bpl-cron-0.1.0.tgz"
+      "bpl-cron": "file:../bpl-cron/bpl-cron-0.1.0.tgz",
+      "bpl-mime": "file:../bpl-mime/bpl-mime-0.1.0.tgz",
+      "bpl-smtp": "file:../bpl-smtp/bpl-smtp-0.1.0.tgz"
     },
     "exports": [
       "index.bpl",

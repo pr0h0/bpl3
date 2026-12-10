@@ -13,6 +13,8 @@ const README_PACKAGES = [
   "bpl-bcrypt",
   "bpl-cron",
   "bpl-ip",
+  "bpl-mime",
+  "bpl-smtp",
   "bpl-cache",
   "bpl-csv",
   "bpl-express",
@@ -78,6 +80,8 @@ test("new package archives install with their dependencies and run outside the c
       "bpl-aes",
       "bpl-ip",
       "bpl-cron",
+      "bpl-mime",
+      "bpl-smtp",
     ]) {
       const install = spawnSync(
         "bun",
@@ -106,6 +110,8 @@ import [Argon2], [Argon2Params], [Argon2Variant] from "bpl-argon2";
 import [Aes], [AesCipher] from "bpl-aes";
 import [Ip] from "bpl-ip";
 import [CronExpression] from "bpl-cron";
+import [MimeMessage] from "bpl-mime";
+import [SmtpClient] from "bpl-smtp";
 import [App], [Request] from "bpl-express";
 import [String] from "std/string.bpl";
 extern strcmp(a: string, b: string) ret int;
@@ -162,6 +168,14 @@ frame main() ret int {
     if (!Ip.inRanges("10.1.2.3", "fe80::/10, 10.0.0.0/8") || Ip.isV6("1:2:3:4:5:6::1.2.3.4")) { return 10; }
     local cron: CronExpression = CronExpression.parse("@daily");
     if (cron.next(1704067230) != 1704153600) { return 11; }
+    local mail: MimeMessage = MimeMessage.new();
+    mail.sender("a@example.com", nullptr).recipient("b@example.com", nullptr).text("hi");
+    local mime: String = mail.render(0);
+    if (strstr(mime.data, "From: a@example.com") == nullptr) { return 12; }
+    mime.destroy();
+    mail.destroy();
+    local smtp: SmtpClient = SmtpClient.new("127.0.0.1", 25);
+    smtp.destroy();
     return 0;
 }`,
     );
