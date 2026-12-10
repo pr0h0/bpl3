@@ -430,6 +430,136 @@ Store each adapter in application services, then register its bound
 adapters for `notes.show` and `notes.store`. Their lifetime follows the
 same borrowing rules as other bound controllers.
 
+## Validation
+
+`bpl-laravel/validation` is Laravel's `Validator`. It checks rule strings
+against JSON-shaped input and produces Laravel's English messages and
+422 response:
+
+```bpl
+import [Request], [Response] from "bpl-laravel";
+import [Validator] from "bpl-laravel/validation";
+import [String] from "std/string.bpl";
+
+frame store(req: *Request, res: *Response) {
+    local v: Validator = Validator.fromRequest(req);
+    local owner: *Validator = &v;
+    defer owner.destroy();
+    v.rule("title", "required|string|max:255").rule("tags", "array").rule("tags.*", "distinct|string").rule("publish_at", "nullable|date|after:today");
+    if (v.fails()) {
+        v.sendErrors(res);
+        return;
+    }
+    local data: String = v.validatedJson();
+    res.status(201).json(data.data);
+    data.destroy();
+}
+```
+
+**Input.** `Validator.fromRequest(req)` reads `$request->all()`. That is the
+JSON body when the Content-Type is JSON. Otherwise it is the URL-encoded
+body, except on GET and HEAD. Query keys the body does not set are added.
+Form and query strings are decoded as `parse_str()` does: `tags[]=a`
+appends, `user[name]=x` nests, and `.` or a space in a base name becomes
+`_`. The default `TrimStrings` and `ConvertEmptyStringsToNull` middleware
+then apply. `password`, `password_confirmation` and `current_password` are
+not trimmed. `Validator.make(&json)` copies a `JsonValue`, and
+`Validator.fromJson(text)` parses text. `requestInput(req)` and
+`parseQueryString(text)` are exported on their own.
+
+**Rules.**
+
+- **Adding rules:** `rule(attribute, "a|b:param")` splits on `|`.
+  `ruleList(attribute, &rules)` takes one rule per element, so a `regex`
+  parameter may contain `|`. Attributes may use `*` wildcards.
+- **Wildcard expansion:** wildcards expand over the data as Laravel's
+  `ValidationData` does. Missing leaves become null, and expanded
+  attributes run after the explicit ones.
+- **Rule order:** rules run in order. Empty strings and missing keys only
+  run implicit rules (`required*`, `present*`, `accepted*`, `missing*`,
+  `filled`, ...).
+- **Markers:** `sometimes` skips absent keys, `nullable` skips null values,
+  and `bail` stops at the first failure. Exclusion rules drop the
+  attribute from the data and from `validated()`.
+- **Exclusion rules:** `exclude`, `exclude_if`, `exclude_unless`,
+  `exclude_with` and `exclude_without`.
+- **Supported rules:** `accepted(_if)`, `after(_or_equal)`, `alpha`,
+  `alpha_dash`, `alpha_num`, `array`, `ascii`, `before(_or_equal)`,
+  `between`, `boolean`, `confirmed`, `contains`, `date`, `date_equals`,
+  `date_format`, `decimal`, `declined(_if)`, `different`, `digits`,
+  `digits_between`, `distinct`, `doesnt_contain`, `doesnt_end_with`,
+  `doesnt_start_with`, `email`, `ends_with`, `exists`, `filled`, `gt`,
+  `gte`, `hex_color`, `in`, `in_array`, `in_array_keys`, `integer`, `ip`,
+  `ipv4`, `ipv6`, `json`, `list`, `lowercase`, `lt`, `lte`, `mac_address`,
+  `max`, `max_digits`, `min`, `min_digits`, `missing` (with `_if`,
+  `_unless`, `_with` and `_with_all`), `multiple_of`, `not_in`,
+  `not_regex`, `numeric`, `present` (with the same variants),
+  `prohibited` (with `_if`, `_if_accepted`, `_if_declined` and `_unless`),
+  `prohibits`, `regex`, `required` (with `_if`, `_if_accepted`,
+  `_if_declined`, `_unless`, `_with`, `_with_all`, `_without` and
+  `_without_all`), `required_array_keys`, `same`, `size`, `starts_with`,
+  `string`, `unique`, `uppercase`, `url`, `ulid` and `uuid`.
+- **Rule errors:** an unknown rule throws
+  `Method Illuminate\Validation\Validator::validateX does not exist.` A
+  rule given too few parameters throws Laravel's
+  `requires at least N parameters`.
+
+**Messages.**
+
+- **Custom messages:** `message(key, text)` sets one for
+  `"attribute.rule"`, `"rule"` or `"attribute"`. Keys may use `*`, and
+  size rules accept `"max.string"`-style keys.
+- **Display names:** `attribute(name, display)` renames `:attribute` and
+  `:other`. `valueName(attribute, value, display)` renames a value in
+  `:value`, `:values` and `:input`.
+- **Placeholders:** messages fill `:attribute`, `:Attribute`,
+  `:ATTRIBUTE`, `:input`, `:index`, `:position` (also `:second-index`
+  and so on) and each rule's own placeholders.
+- **Translations:** `useTranslator(&translator)` looks up
+  `validation.custom.*`, `validation.<rule>` (`validation.max.string` for
+  size rules), `validation.attributes.*` and `validation.values.*` before
+  the built-in lines.
+- **Results:** `errors()` returns the `MessageBag`, which provides `has`
+  and `first` (both accept `*`), `get`, `count`, `all` and `toJson`.
+  `errorsJson()`, `summary()` ("... (and 2 more errors)"),
+  `exceptionJson()` and `sendErrors(res)` produce Laravel's
+  ValidationException output. `failedRule(attribute, rule)` reports
+  which rule failed.
+- **Validated data:** `validated()` returns only attributes that have
+  rules. An `array` or `list` with element rules keeps only the validated
+  keys. `validatedJson()` encodes the result as `json_encode()` does.
+
+**Extending.** `extend(name, check, message)` and
+`extendImplicit(name, check, message)` add named rules. Each check receives
+the attribute, the value and the parameters. `ruleUsing(attribute, check)`
+adds a closure rule that returns `nullptr` to pass or a failure message.
+`sometimesWhen(attribute, rules, condition)` adds rules when the condition
+holds for the data. `after(hook)` runs after the rules, and the hook may
+call `addError`. `stopOnFirstFailure()` stops after the first failing
+attribute. `exists` and `unique` call the counter given to
+`usePresenceVerifier(count)` with a `PresenceQuery`. The query carries the
+table, column and value, the ignored id for `unique:table,column,id,idColumn`,
+the distinct values for an array, and any extra column/value conditions.
+Without a verifier these rules throw `Presence verifier has not been set.`
+
+**Limits.**
+
+- **Dates:** dates are parsed in UTC. Supported forms are ISO dates and
+  times with zones, `Y/m/d`, `m/d/Y`, `d-m-Y`, `d.m.Y`, English month
+  names, `@timestamp`, `now`, `today`, `tomorrow`, `yesterday`, `noon`,
+  and relative offsets (`+1 week`, `next month`, `3 days ago`).
+  Impossible dates are rejected rather than rolled over. `date_format`
+  supports `d j m n M F Y y H G h g i s v u A a P O p U`.
+- **Regular expressions:** `regex` patterns run on `std/regex`. The `i`,
+  `x`, `u` and `D` modifiers work. Lookaround, backreferences, `\b`, `\p`
+  and named groups throw.
+- **Letters and case:** outside ASCII, letter classes and case checks
+  approximate Unicode. Case checks cover Latin-1, Latin Extended-A, Greek
+  and Cyrillic.
+- **Email modes:** `email:dns` and `email:spoof` throw.
+- **Not implemented:** file, image, password, `current_password`, `enum`,
+  `can`, `any_of` and `timezone` rules.
+
 ## SQLite sessions and flash data
 
 Import `SessionStore`, `Session`, and `session` from `bpl-laravel/session`.

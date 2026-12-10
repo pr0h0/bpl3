@@ -34,6 +34,7 @@
     "throttle.bpl",
     "url.bpl",
     "testing.bpl",
-    "casts.bpl"
+    "casts.bpl",
+    "validation.bpl"
   ]
 }

@@ -1349,7 +1349,7 @@ describe("TypeChecker", () => {
     );
     const pointerBranch = functionSource.indexOf("// Handle pointer indexing");
     const emptyShapeGuard = functionSource.indexOf(
-      "objectType.arrayDimensions.length === 0",
+      "pointerType.arrayDimensions.length === 0",
       pointerBranch,
     );
     const arrayBranch = functionSource.indexOf("// Handle array indexing");

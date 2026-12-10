@@ -11,91 +11,10 @@ import [Date], [DateTime] from "std/date.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
+import phpJsonQuote from "./src/php_json.bpl";
 import snprintf, strcmp, strlen from "std/c.bpl";
 
 export [Cast];
-
-# json_encode's string escaping with Laravel's default flags: "/" becomes
-# "\/" and characters outside ASCII become \uXXXX (surrogate pairs above
-# U+FFFF). Invalid UTF-8 throws, as json_encode fails on it.
-frame castQuote(out: *StringBuilder, text: string) {
-    local digits: string = "0123456789abcdef";
-    out.appendChar('"');
-    local i: int = 0;
-    loop (text[i] != 0) {
-        local byte: int = cast<int>(cast<u8>(text[i]));
-        if (byte < 128) {
-            local ch: char = text[i];
-            if (ch == '"') {
-                out.append("\\\"");
-            } else if (ch == '\\') {
-                out.append("\\\\");
-            } else if (ch == '/') {
-                out.append("\\/");
-            } else if (ch == '\n') {
-                out.append("\\n");
-            } else if (ch == '\r') {
-                out.append("\\r");
-            } else if (ch == '\t') {
-                out.append("\\t");
-            } else if (ch == '\x08') {
-                out.append("\\b");
-            } else if (byte == 12) {
-                out.append("\\f");
-            } else if (byte < 32) {
-                out.append("\\u00");
-                out.appendChar(digits[byte >> 4]);
-                out.appendChar(digits[byte & 15]);
-            } else {
-                out.appendChar(ch);
-            }
-            i = i + 1;
-            continue;
-        }
-        local extra: int = 0;
-        local point: int = 0;
-        if ((byte & 224) == 192) {
-            extra = 1;
-            point = byte & 31;
-        } else if ((byte & 240) == 224) {
-            extra = 2;
-            point = byte & 15;
-        } else if ((byte & 248) == 240) {
-            extra = 3;
-            point = byte & 7;
-        } else {
-            throw "Malformed UTF-8 characters, possibly incorrectly encoded";
-        }
-        loop (local k: int = 1; k <= extra; k = k + 1) {
-            local next: int = cast<int>(cast<u8>(text[i + k]));
-            if ((next & 192) != 128) {
-                throw "Malformed UTF-8 characters, possibly incorrectly encoded";
-            }
-            point = (point << 6) | (next & 63);
-        }
-        if (((extra == 1) && (point < 128)) || ((extra == 2) && (point < 2048)) || ((extra == 3) && (point < 65536)) || (point > 1114111) || ((point >= 55296) && (point <= 57343))) {
-            throw "Malformed UTF-8 characters, possibly incorrectly encoded";
-        }
-        if (point >= 65536) {
-            local offset: int = point - 65536;
-            castUnit(out, 55296 + (offset >> 10));
-            castUnit(out, 56320 + (offset & 1023));
-        } else {
-            castUnit(out, point);
-        }
-        i = i + extra + 1;
-    }
-    out.appendChar('"');
-}
-
-frame castUnit(out: *StringBuilder, unit: int) {
-    local digits: string = "0123456789abcdef";
-    out.append("\\u");
-    out.appendChar(digits[(unit >> 12) & 15]);
-    out.appendChar(digits[(unit >> 8) & 15]);
-    out.appendChar(digits[(unit >> 4) & 15]);
-    out.appendChar(digits[unit & 15]);
-}
 
 frame castJson(out: *StringBuilder, value: *JsonValue) {
     if ((value == nullptr) || value.isNull()) {
@@ -105,7 +24,7 @@ frame castJson(out: *StringBuilder, value: *JsonValue) {
     } else if (value.isNumber()) {
         JsonValue.writeNumber(out, value);
     } else if (value.isString()) {
-        castQuote(out, value.asString(""));
+        phpJsonQuote(out, value.asString(""));
     } else if (value.isArray()) {
         out.appendChar('[');
         loop (local i: int = 0; i < value.len(); i = i + 1) {
@@ -121,7 +40,7 @@ frame castJson(out: *StringBuilder, value: *JsonValue) {
             if (i > 0) {
                 out.appendChar(',');
             }
-            castQuote(out, value.keyAt(i));
+            phpJsonQuote(out, value.keyAt(i));
             out.appendChar(':');
             castJson(out, value.at(i));
         }

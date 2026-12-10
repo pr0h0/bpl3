@@ -32,6 +32,36 @@ function expectIndexExpressionError(
 }
 
 describe("TypeChecker index expression misuse diagnostics", () => {
+  // BUG-848: `bpl check` kept a call's declared `string` return type as the
+  // unresolved alias, so indexing it reported "Type 'string' is not
+  // indexable" although builds accepted it.
+  test("indexes a string returned by a function or method call", () => {
+    const errors = collectErrors(`
+      frame word() ret string {
+        return "hi";
+      }
+
+      struct Bag {
+        count: int,
+        frame first(this: *Bag, key: string) ret string {
+          return key;
+        }
+        frame has(this: *Bag, key: string) ret bool {
+          return this.first(key)[0] != 0;
+        }
+      }
+
+      frame main() ret int {
+        local bag: Bag = Bag { count: 0 };
+        if (bag.has("x") && (word()[1] == 'i')) {
+          return 0;
+        }
+        return 1;
+      }
+    `);
+    expect(errors.map((error) => error.message)).toEqual([]);
+  });
+
   test("codes array index type mismatches", () => {
     expectIndexExpressionError(
       `

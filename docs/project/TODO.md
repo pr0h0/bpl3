@@ -185,6 +185,17 @@ describes shipped APIs.
       `Route::redirect`/`permanentRedirect`, `Route::fallback`, group name
       prefixes and `route:list` (filters, sorting, JSON) are supported. Multi-segment parameters elsewhere in a route, and
       optional parameters before other segments, remain open.
+      `bpl-laravel/validation` provides Laravel's `Validator`. It handles
+      rule strings with wildcards, `bail`, `sometimes` and `nullable`,
+      exclusion rules, and about 100 built-in rules, including `exists`
+      and `unique` through a presence-verifier callback. It produces
+      Laravel's English messages and placeholders, custom messages,
+      attributes and translator lookups, MessageBag, `validated()`, the
+      422 ValidationException JSON, extensions, closure rules and after
+      hooks. Request input follows `$request->all()` (parse_str,
+      TrimStrings, ConvertEmptyStringsToNull). File, password, enum, `can`,
+      `any_of`, `timezone` and `email:dns` rules, `Rule::` builders, full
+      PCRE, and full strtotime remain open.
 - [ ] Browser workflows, views, Blade-style templates, asset integration,
       sessions, CSRF, authentication, authorization, and account management.
       Runtime Blade views render struct data through reflection with

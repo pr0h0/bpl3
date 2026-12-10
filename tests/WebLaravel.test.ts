@@ -804,13 +804,13 @@ test.skipIf(process.platform !== "linux" || !sqlitePath.includes("/"))(
       expect(build.status, build.stdout + build.stderr).toBe(0);
 
       const exe = join(app, "notes");
-      const baseEnv = {
+      const baseEnv: NodeJS.ProcessEnv = {
         ...process.env,
         APP_HOST: "127.0.0.1",
         APP_PORT: "8080",
         DB_DATABASE: database,
       };
-      const run = (command: string, env = baseEnv) => {
+      const run = (command: string, env: NodeJS.ProcessEnv = baseEnv) => {
         const result = spawnSync(exe, [command], {
           cwd: app,
           env,

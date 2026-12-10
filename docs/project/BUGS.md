@@ -4,6 +4,20 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-848: `bpl check` could not index a string returned by a call
+
+**Status**: Fixed
+
+`bpl check` rejected `word()[0]` and `this.first(key)[0]` with
+`Type 'string' is not indexable` when the function returned `string`.
+`bpl run` and `bpl build` accepted the same code and ran it correctly.
+Indexing a `string` local always worked. The call's declared return type
+reached `checkIndex` as the unresolved alias `string` (a pointer depth of
+0 that names `*char`), so the pointer branch never matched. `checkIndex`
+now resolves a non-pointer, non-array basic type before the pointer
+check. Found while writing `bpl-laravel/validation`; the MessageBag there
+had used a temporary local as a workaround.
+
 ### BUG-847: Bun rewrites escapes and astral characters inside String.raw
 
 **Status**: External (Bun 1.3.14); worked around in tests

@@ -1496,11 +1496,20 @@ export function checkIndex(
     return pointerElement;
   }
 
+  // A call's declared return type may still name a pointer alias such as
+  // `string`; resolve it so `word()[0]` indexes like a `string` local.
+  const pointerType =
+    objectType.kind === "BasicType" &&
+    objectType.pointerDepth === 0 &&
+    objectType.arrayDimensions.length === 0
+      ? this.resolveType(objectType)
+      : objectType;
+
   // Handle pointer indexing before the general array-shape path
   if (
-    objectType.kind === "BasicType" &&
-    objectType.pointerDepth > 0 &&
-    objectType.arrayDimensions.length === 0
+    pointerType.kind === "BasicType" &&
+    pointerType.pointerDepth > 0 &&
+    pointerType.arrayDimensions.length === 0
   ) {
     if (indexType && !TypeUtils.isIntegerType(indexType)) {
       throw new CompilerError(
@@ -1511,8 +1520,8 @@ export function checkIndex(
       );
     }
     return {
-      ...objectType,
-      pointerDepth: objectType.pointerDepth - 1,
+      ...pointerType,
+      pointerDepth: pointerType.pointerDepth - 1,
     };
   }
 
