@@ -368,8 +368,9 @@ local (x: int, y: int) = (1, 2);
 - **[R-DECL-11]** The built-in constants `__TARGET_WASM__`, `__TARGET_LINUX__`,
   `__TARGET_MACOS__` and `__TARGET_WINDOWS__` (`bool`) and
   `__TARGET_POINTER_BITS__` (`int`) describe the compilation target. When an
-  `if` condition is built only from these constants, literals, `!`, `&&`, `||`
-  and comparisons, only the branch that runs is compiled, so the other branch
+  `if` condition uses at least one of these constants and is built only from
+  them, literals, `!`, `&&`, `||` and comparisons, only the branch that runs
+  is compiled, so the other branch
   may call functions the target does not provide; both branches are still
   type-checked. The constants cannot be assigned or have their address taken,
   and they are not compile-time constants for global initializers.

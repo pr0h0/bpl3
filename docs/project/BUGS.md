@@ -4,6 +4,28 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-936: WebAssembly code size grows with try statements times calls in one function
+
+**Status**: Open
+
+On WebAssembly, try statements lower to setjmp, and LLVM's setjmp/longjmp
+lowering (`-wasm-enable-sjlj`) moves the whole entry block of a function that
+calls setjmp below a new dispatch block. Every stack slot of the function then
+becomes a dynamic allocation whose pointer is live everywhere, and at `-O0`
+the register allocator stores all of them at every call. Code size is about
+slots times calls: one function with 8 try statements of 10 calls each is 39
+KB, with 16 it is 128 KB, and a generated 780-line `main` with 20 try
+statements was 4.7 MB with 56,000 locals, which engines refuse to load (the
+limit is 50,000); at `-O3` that function was still 8.7 MB. Native targets are
+not affected.
+
+Keeping values out of SSA across setjmp, or sharing one setjmp call per
+function, does not help: any setjmp moves the slots. A fix needs either
+WebAssembly exception instructions for try/catch instead of setjmp, or the
+slots of such a function kept in a frame its caller allocates. Workaround:
+keep try statements in small functions on WebAssembly. Found by the ownership
+program generator (seed 14 for wasm).
+
 ### BUG-935: `@[optnone]` alone produced invalid LLVM IR
 
 **Status**: Fixed

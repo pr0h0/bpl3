@@ -507,7 +507,10 @@ Each campaign iteration picks one input lane:
   also has `fuzz/attributeMutation.ts` mark random functions `@[inline]`,
   `@[noinline]`, `@[always_inline]`, `@[hot]`, `@[cold]`, `@[optsize]`,
   `@[minsize]`, `@[optnone]` or `@[unchecked]`, which must not change their
-  output. A further sixth comes from
+  output, and another third has `fuzz/targetMutation.ts` put `printf`
+  statements under conditions on the target constants, with a call to an
+  undefined `extern` in the branch that does not run: only the running branch
+  may be compiled, so the program must still link and print the same. A further sixth comes from
   `fuzz/typeMutation.ts`, which damages valid programs: the checker must reject
   the result, or it must compile to valid IR, so an error from code generation is
   a bug, except for an owning value copied by generic code.

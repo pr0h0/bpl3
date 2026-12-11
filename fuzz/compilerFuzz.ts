@@ -38,6 +38,7 @@ import { generateOwnershipProgram } from "./ownershipProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 import { mutateFunctionAttributes } from "./attributeMutation";
+import { mutateTargetConditions } from "./targetMutation";
 import {
   findNonDirectoryPathComponent,
   findSymlinkedPathComponent,
@@ -1458,10 +1459,11 @@ export function generateFuzzInput(
         wasm: options.wasm,
         modules: iteration % 12 === 11,
       }).source;
-      // Every other round also marks functions with attributes that must
-      // not change what the program prints.
-      if (Math.floor(iteration / 6) % 2 === 1)
-        source = mutateFunctionAttributes(source, rng);
+      // Further rounds mark functions with attributes, or put statements
+      // under target conditions, neither of which may change the output.
+      const variant = Math.floor(iteration / 6) % 3;
+      if (variant === 1) source = mutateFunctionAttributes(source, rng);
+      if (variant === 2) source = mutateTargetConditions(source, rng);
     } else if (options.oracleOnly && iteration % 6 === 2) {
       source = generateStdlibProgram(rng).source;
     } else if (options.oracleOnly && iteration % 6 === 1) {

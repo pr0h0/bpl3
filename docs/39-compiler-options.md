@@ -1458,9 +1458,10 @@ does not assign the global. Otherwise the loop reads the global itself.
 
 The built-in constants `__TARGET_WASM__`, `__TARGET_LINUX__`,
 `__TARGET_MACOS__`, `__TARGET_WINDOWS__` and `__TARGET_POINTER_BITS__` describe
-the build target (rule R-DECL-11). When an `if` condition uses only these
-constants, literals, `!`, `&&`, `||` and comparisons, only the branch for the
-target is compiled, so the other branch can call functions the target lacks:
+the build target (rule R-DECL-11). When an `if` condition names at least one
+of these constants and uses nothing but them, literals, `!`, `&&`, `||` and
+comparisons, only the branch for the target is compiled, so the other branch
+can call functions the target lacks (`if (true)` alone still compiles both):
 
 ```bpl
 extern malloc(size: ulong) ret *void;

@@ -4,6 +4,7 @@ import { generateMatchProgram } from "../fuzz/matchProgramGenerator";
 import { generateClosureProgram } from "../fuzz/closureProgramGenerator";
 import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
+import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
 import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
@@ -196,6 +197,23 @@ describe("function attribute mutation", () => {
     const outcome = runBplOraclePipeline(source, "attributes.bpl");
     expect(outcome.message ?? "").toBe("");
     expect(outcome.ok).toBe(true);
+  }, 120_000);
+});
+
+describe("target condition mutation", () => {
+  test("keeps statements on the branch the target runs", () => {
+    for (const wasm of [false, true]) {
+      const rng = createSeededRandom(4);
+      const source = mutateTargetConditions(
+        generateMatchProgram(rng, { wasm }).source,
+        rng,
+      );
+      expect(source).toMatch(/^extern bplMissing0\(\);$/m);
+      expect(source).toMatch(/^\s*if \(.*__TARGET_.*\) \{$/m);
+      const outcome = runBplOraclePipeline(source, "targets.bpl");
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
   }, 120_000);
 });
 
