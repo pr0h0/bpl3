@@ -652,6 +652,10 @@ See [Reflection and JSON](55-reflection-and-json.md) for more details.
 
 ## Operator Overloading
 
+A struct inherits the operator methods of its parent struct, also when either
+is generic. Operands are converted to the method's parameter types like the
+arguments of a call.
+
 Overloaded unary operators evaluate their operand once. A pointer receiver borrows
 the original storage of an addressable operand, including an indexed or nested
 field; a temporary value is materialized for the call. Binary overload operands

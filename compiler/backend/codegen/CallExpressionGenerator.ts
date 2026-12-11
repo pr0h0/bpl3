@@ -209,7 +209,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
   protected handleCallOperatorOverload(expr: AST.CallExpr): string | null {
     if (!expr.operatorOverload) return null;
 
-    const method = expr.operatorOverload.methodDeclaration;
+    const { methodDeclaration: method, methodType } = expr.operatorOverload;
     // Use ordinary method lowering for specialization, ABI conversions, receiver
     // evaluation and void returns rather than a second, incomplete call path.
     return this.generateCall({
@@ -220,7 +220,14 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         kind: "Member",
         object: expr.callee,
         property: method.name,
-        resolvedType: method.resolvedType,
+        // The type of a bound method: without the receiver parameter.
+        resolvedType: {
+          kind: "LambdaType",
+          returnType: methodType.returnType,
+          paramTypes: methodType.paramTypes.slice(1),
+          declaration: method,
+          location: method.location,
+        } as AST.LambdaTypeNode,
         location: expr.callee.location,
       },
     });

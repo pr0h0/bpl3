@@ -3038,7 +3038,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
       const objectType = index.object.resolvedType!;
       const rejections: { constantAddress?: boolean } = {};
-      const selected = this.resolveIndexOperator(
+      const selected = this.resolveOperator(
         objectType,
         "__set__",
         [index.index.resolvedType!, valueType],
@@ -3146,11 +3146,33 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
-    const aliased = symbol && resolveAliasedAggregate.call(this, symbol);
+    let aliased = symbol && resolveAliasedAggregate.call(this, symbol);
+    if (expr.genericArgs) {
+      // `Result<int, string>.Err { ... }`, also for a generic alias.
+      const written: AST.BasicTypeNode = {
+        kind: "BasicType",
+        name: expr.enumName,
+        genericArgs: expr.genericArgs,
+        pointerDepth: 0,
+        arrayDimensions: [],
+        location: expr.location,
+      };
+      this.ensureKnownType(written);
+      const type = this.resolveType(written);
+      if (
+        type.kind === "BasicType" &&
+        type.resolvedDeclaration?.kind === "EnumDecl"
+      )
+        aliased = {
+          type,
+          declaration: type.resolvedDeclaration as AST.EnumDecl,
+        };
+    }
     const enumDecl =
-      symbol?.kind === "Enum"
+      aliased?.declaration ??
+      (symbol?.kind === "Enum"
         ? (symbol.declaration as AST.EnumDecl)
-        : aliased?.declaration;
+        : undefined);
     if (enumDecl?.kind !== "EnumDecl") {
       if (symbol?.kind === "Module")
         throw new CompilerError(
@@ -3198,6 +3220,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     const context = this.matchContext[this.matchContext.length - 1];
     const contextualType = context?.expectedType;
     if (
+      !expr.genericArgs &&
       contextualType?.kind === "BasicType" &&
       contextualType.name === enumDecl.name &&
       enumDecl.genericParams.length > 0
@@ -3478,10 +3501,13 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
   // ========== Operator Overload Resolution ==========
 
-  /** Resolve index operators in their defining module before matching arguments. */
-  public resolveIndexOperator(
+  /**
+   * The operator method of `targetType` for these operands, with its signature
+   * resolved in its defining module and for the type's arguments.
+   */
+  public resolveOperator(
     targetType: AST.TypeNode,
-    methodName: "__get__" | "__set__",
+    methodName: string,
     paramTypes: AST.TypeNode[],
     rejections?: { constantAddress?: boolean },
   ):
@@ -3546,21 +3572,6 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         location: declaration.location,
       },
     };
-  }
-
-  public findOperatorOverload(
-    targetType: AST.TypeNode,
-    methodName: string,
-    paramTypes: AST.TypeNode[],
-    rejections?: { constantAddress?: boolean },
-  ): AST.FunctionDecl | undefined {
-    return this.overloadResolver.findOperatorOverload(
-      targetType,
-      methodName,
-      paramTypes,
-      this.resolveMemberWithContext.bind(this),
-      rejections,
-    );
   }
 
   // ========== Match Pattern Checking ==========

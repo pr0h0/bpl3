@@ -509,27 +509,20 @@ export class OverloadResolver {
       return undefined;
     }
 
-    // Build type substitution map for generic parameters
-    const typeSubstitutionMap = new Map<string, AST.TypeNode>();
-    if (basicType.genericArgs.length > 0 && decl.genericParams.length > 0) {
-      if (basicType.genericArgs.length !== decl.genericParams.length) {
-        // Generic argument count mismatch - should have been caught earlier
-        return undefined;
-      }
-
-      for (let i = 0; i < decl.genericParams.length; i++) {
-        typeSubstitutionMap.set(
-          decl.genericParams[i]!.name,
-          basicType.genericArgs[i]!,
-        );
-      }
+    if (
+      basicType.genericArgs.length > 0 &&
+      basicType.genericArgs.length !== decl.genericParams.length
+    ) {
+      // Generic argument count mismatch - should have been caught earlier
+      return undefined;
     }
 
-    // Look for the method (including in parent structs)
+    // Look for the method (including in parent structs, whose type arguments
+    // are those the inheriting struct gives them)
     const memberContext = resolveMemberWithContext(basicType, methodName);
     if (!memberContext) return undefined;
 
-    const { members } = memberContext;
+    const { members, genericMap: typeSubstitutionMap } = memberContext;
     const methods = members.filter((m) => m.kind === "FunctionDecl");
 
     if (methods.length === 0) return undefined;
@@ -565,36 +558,12 @@ export class OverloadResolver {
         );
 
         // Also allow if 'this' is a pointer to target type
-        let pointerMatch = false;
-        if (
-          declaredThisType.kind === "BasicType" &&
-          targetType.kind === "BasicType"
-        ) {
-          const sameName = declaredThisType.name === targetType.name;
-          const pointerDiff =
-            declaredThisType.pointerDepth === targetType.pointerDepth + 1;
-          const sameGenericCount =
-            declaredThisType.genericArgs.length ===
-            targetType.genericArgs.length;
-
-          if (sameName && pointerDiff && sameGenericCount) {
-            // Check generic args match
-            let argsMatch = true;
-            for (let i = 0; i < declaredThisType.genericArgs.length; i++) {
-              const thisArg = this.ctx.resolveType(
-                declaredThisType.genericArgs[i]!,
-              );
-              const targetArg = this.ctx.resolveType(
-                targetType.genericArgs[i]!,
-              );
-              if (!this.ctx.areTypesCompatible(thisArg, targetArg)) {
-                argsMatch = false;
-                break;
-              }
-            }
-            pointerMatch = argsMatch;
-          }
-        }
+        const pointerMatch =
+          resolvedTargetType.kind === "BasicType" &&
+          this.ctx.areTypesCompatible(resolvedThisType, {
+            ...resolvedTargetType,
+            pointerDepth: resolvedTargetType.pointerDepth + 1,
+          });
 
         if (!exactMatch && !pointerMatch) {
           continue; // Skip this overload, 'this' type doesn't match

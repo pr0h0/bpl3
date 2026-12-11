@@ -180,38 +180,20 @@ export abstract class BinaryExpressionGenerator extends AddressExpressionGenerat
    */
   private generateOperatorOverloadCall(expr: AST.BinaryExpr): string {
     const overload = expr.operatorOverload!;
-    const method = overload.methodDeclaration;
-    const targetType = overload.targetType as AST.BasicTypeNode;
-    const { mangledName, resolvedMethodType } = this.resolveOperatorMethod(
-      method,
-      targetType,
-    );
+    const { mangledName, methodType } = this.resolveOperatorMethod(overload);
 
     // Lower operands in source order, even when overload selection swaps them.
-    // Borrowing an address evaluates its expression; do not load it first.
-    let thisArg: string;
-    let otherArg: { val: string; type: string };
-    if (overload.swapOperands) {
-      otherArg = this.prepareOtherArg(expr.left, resolvedMethodType);
-      thisArg = this.prepareOperatorReceiver(
-        expr.right,
-        resolvedMethodType.paramTypes[0]!,
-      );
-    } else {
-      thisArg = this.prepareOperatorReceiver(
-        expr.left,
-        resolvedMethodType.paramTypes[0]!,
-      );
-      otherArg = this.prepareOtherArg(expr.right, resolvedMethodType);
-    }
-    const { val: finalOtherVal, type: finalOtherType } = otherArg;
-
-    const returnType = this.resolveType(resolvedMethodType.returnType);
-    expr.resolvedType = resolvedMethodType.returnType;
+    const operands = [expr.left, expr.right].map((operand, index) => {
+      const parameter =
+        methodType.paramTypes[overload.swapOperands ? 1 - index : index]!;
+      const { value } = this.generateOperatorArgument(operand, parameter);
+      return `${this.resolveType(parameter)} ${value}`;
+    });
+    if (overload.swapOperands) operands.reverse();
 
     const resultReg = this.newRegister();
     this.emit(
-      `  ${resultReg} = call ${returnType} @${mangledName}(${thisArg}, ${finalOtherType} ${finalOtherVal})`,
+      `  ${resultReg} = call ${this.resolveType(methodType.returnType)} @${mangledName}(${operands.join(", ")})`,
     );
 
     if (overload.negateResult) {
@@ -224,127 +206,37 @@ export abstract class BinaryExpressionGenerator extends AddressExpressionGenerat
   }
 
   /**
-   * Resolve operator method name and type
+   * The symbol and the signature of an operator method in the function being
+   * generated. The method belongs to the struct or enum of its receiver
+   * parameter, which is a parent of the operand's type when it is inherited.
    */
-  protected resolveOperatorMethod(
-    method: AST.FunctionDecl,
-    targetType: AST.BasicTypeNode,
-  ): { mangledName: string; resolvedMethodType: AST.FunctionTypeNode } {
-    if (targetType.genericArgs && targetType.genericArgs.length > 0) {
-      const structDecl = this.structMap.get(targetType.name);
-      const enumDecl = this.enumDeclMap.get(targetType.name);
-
-      if (
-        (structDecl && structDecl.genericParams.length > 0) ||
-        (enumDecl && enumDecl.genericParams.length > 0)
-      ) {
-        const genericParams = structDecl
-          ? structDecl.genericParams
-          : enumDecl!.genericParams;
-
-        if (structDecl) {
-          const substitutedArgs = targetType.genericArgs.map((arg) =>
-            this.substituteType(arg, this.currentTypeMap),
-          );
-          this.resolveMonomorphizedType(structDecl, substitutedArgs);
-        }
-
-        const contextMap = new Map<string, AST.TypeNode>();
-        for (let i = 0; i < genericParams.length; i++) {
-          contextMap.set(genericParams[i]!.name, targetType.genericArgs[i]!);
-        }
-
-        const argNames = targetType.genericArgs
-          .map((arg) => this.mangleType(arg))
-          .join("_");
-        const structName = `${targetType.name}_${argNames}`;
-
-        const methodType = method.resolvedType as AST.FunctionTypeNode;
-        const fullMethodName = `${structName}_${method.name}`;
-        const substitutedMethodType = this.substituteType(
-          methodType,
-          contextMap,
-        ) as AST.FunctionTypeNode;
-
-        return {
-          mangledName: this.getMangledName(
-            fullMethodName,
-            substitutedMethodType,
-          ),
-          resolvedMethodType: substitutedMethodType,
-        };
-      }
-    }
-
-    const structName = targetType.name;
-    const methodType = method.resolvedType as AST.FunctionTypeNode;
-    const fullMethodName = `${structName}_${method.name}`;
-    return {
-      mangledName: this.getMangledName(fullMethodName, methodType),
-      resolvedMethodType: methodType,
-    };
+  protected resolveOperatorMethod(overload: AST.OperatorOverload): {
+    mangledName: string;
+    methodType: AST.FunctionTypeNode;
+  } {
+    const methodType = this.substituteType(
+      overload.methodType,
+      this.currentTypeMap,
+    ) as AST.FunctionTypeNode;
+    const owner = this.resolveType(methodType.paramTypes[0]!)
+      .replace(/^%(struct|enum)\./, "")
+      .replace(/\*+$/, "");
+    const mangledName = this.getMangledName(
+      `${owner}_${overload.methodDeclaration.name}`,
+      methodType,
+    );
+    return { mangledName, methodType };
   }
 
   /**
-   * Pass a checked receiver value directly, or borrow/spill it once for implicit addressing.
+   * Evaluates an operand once and converts it to the parameter type, borrowing
+   * its address when the parameter is a pointer to the operand's type.
    */
-  protected prepareOperatorReceiver(
-    thisExpr: AST.Expression,
-    receiverType: AST.TypeNode,
-  ): string {
-    const thisType = this.resolveType(thisExpr.resolvedType!);
-    const expectedType = this.resolveType(receiverType);
-    if (thisType === expectedType) {
-      return `${expectedType} ${this.generateExpression(thisExpr)}`;
-    }
-
-    let thisPtr: string;
-    try {
-      thisPtr = this.generateAddress(thisExpr);
-    } catch {
-      const thisVal = this.generateExpression(thisExpr);
-      const spillAddr = this.allocateStack(
-        `op_spill_${this.labelCount++}`,
-        thisType,
-      );
-      this.emit(`  store ${thisType} ${thisVal}, ${thisType}* ${spillAddr}`);
-      thisPtr = spillAddr;
-    }
-    return `${thisType}* ${thisPtr}`;
-  }
-
-  /**
-   * Evaluate the other operand once, borrowing its address only when required.
-   */
-  private prepareOtherArg(
-    otherExpr: AST.Expression,
-    methodType: AST.FunctionTypeNode,
-  ): { val: string; type: string } {
-    const otherType = this.resolveType(otherExpr.resolvedType!);
-    if (methodType.paramTypes.length >= 2) {
-      const expectedTypeNode = methodType.paramTypes[1]!;
-      const expectedType = this.resolveType(expectedTypeNode);
-
-      if (expectedType.endsWith("*") && !otherType.endsWith("*")) {
-        let otherPtr: string;
-        try {
-          otherPtr = this.generateAddress(otherExpr);
-        } catch {
-          const otherVal = this.generateExpression(otherExpr);
-          const spillAddr = this.allocateStack(
-            `op_arg_spill_${this.labelCount++}`,
-            otherType,
-          );
-          this.emit(
-            `  store ${otherType} ${otherVal}, ${otherType}* ${spillAddr}`,
-          );
-          otherPtr = spillAddr;
-        }
-        return { val: otherPtr, type: `${otherType}*` };
-      }
-    }
-    return { val: this.generateExpression(otherExpr), type: otherType };
-  }
+  protected abstract generateOperatorArgument(
+    expression: AST.Expression,
+    target: AST.TypeNode,
+    captureOriginal?: boolean,
+  ): { value: string; originalValue?: string };
 
   /**
    * Handle equality comparison operations

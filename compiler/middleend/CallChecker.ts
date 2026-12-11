@@ -355,38 +355,28 @@ export function checkCall(
     calleeType.kind !== "LambdaType"
   ) {
     const rejections: OperatorOverloadRejections = {};
-    const method = this.findOperatorOverload(
+    const selected = this.resolveOperator(
       calleeType,
       "__call__",
       argTypes.filter((t): t is AST.TypeNode => t !== undefined),
       rejections,
     );
-    if (!method) rejectConstantOperatorAddress(rejections, expr.location);
+    if (!selected) rejectConstantOperatorAddress(rejections, expr.location);
 
-    if (method) {
-      const context = this.resolveMemberWithContext(
-        calleeType as AST.BasicTypeNode,
-        "__call__",
-      );
+    if (selected) {
+      const { declaration, signature } = selected;
       for (let i = 0; i < expr.args.length; i++) {
-        const parameter = method.params[i + 1];
-        if (parameter) {
-          const parameterType = context?.genericMap
-            ? this.substituteType(parameter.type, context.genericMap)
-            : parameter.type;
+        const parameterType = signature.paramTypes[i + 1];
+        if (parameterType)
           this.checkIntegerConstantRange(expr.args[i]!, parameterType);
-        }
       }
       expr.operatorOverload = {
         methodName: "__call__",
         targetType: calleeType,
-        methodDeclaration: method,
+        methodDeclaration: declaration,
+        methodType: signature,
       };
-      return this.resolveType(
-        context?.genericMap
-          ? this.substituteType(method.returnType, context.genericMap)
-          : method.returnType,
-      );
+      return signature.returnType;
     }
 
     throw new CompilerError(
@@ -1506,7 +1496,7 @@ export function checkIndex(
   // Try __get__ operator overload
   if (indexType) {
     const rejections: OperatorOverloadRejections = {};
-    const selected = this.resolveIndexOperator(
+    const selected = this.resolveOperator(
       objectType,
       "__get__",
       [indexType],

@@ -575,33 +575,19 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       expr.assignee.operatorOverload?.methodName === "__set__"
     ) {
       const index = expr.assignee;
-      const overload = index.operatorOverload!;
-      let methodType = overload.methodType;
-      if (!methodType || methodType.paramTypes.length !== 3) {
-        throw this.createError(
-          "Index setter is missing its checked signature",
-          expr,
-        );
-      }
-      methodType = this.substituteType(
-        methodType,
-        this.currentTypeMap,
-      ) as AST.FunctionTypeNode;
-      const thisType = this.resolveType(methodType.paramTypes[0]!);
-      const structName = thisType.replace(/^%struct\./, "").replace(/\*+$/, "");
-      const name = this.getMangledName(
-        `${structName}_${overload.methodDeclaration.name}`,
-        methodType,
+      const { mangledName: name, methodType } = this.resolveOperatorMethod(
+        index.operatorOverload!,
       );
-      const receiver = this.generateCheckedIndexArgument(
+      const thisType = this.resolveType(methodType.paramTypes[0]!);
+      const receiver = this.generateOperatorArgument(
         index.object,
         methodType.paramTypes[0]!,
       );
-      const key = this.generateCheckedIndexArgument(
+      const key = this.generateOperatorArgument(
         index.index,
         methodType.paramTypes[1]!,
       );
-      const value = this.generateCheckedIndexArgument(
+      const value = this.generateOperatorArgument(
         expr.value,
         methodType.paramTypes[2]!,
         true,
@@ -1247,7 +1233,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   }
 
   /** Lower an index operator argument once, retaining an assignment value when needed. */
-  private generateCheckedIndexArgument(
+  protected generateOperatorArgument(
     expression: AST.Expression,
     target: AST.TypeNode,
     captureOriginal = false,
@@ -1261,10 +1247,15 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       source.kind === "BasicType" &&
       target.kind === "BasicType" &&
       target.pointerDepth === source.pointerDepth + 1 &&
-      lowerImplicitConversion(
-        { ...target, pointerDepth: target.pointerDepth - 1 },
-        source,
-      ).kind === "identity";
+      // The checker accepts another struct only when the operand inherits it.
+      ((source.pointerDepth === 0 &&
+        source.arrayDimensions.length === 0 &&
+        this.structMap.has(source.name) &&
+        this.structMap.has(target.name)) ||
+        lowerImplicitConversion(
+          { ...target, pointerDepth: target.pointerDepth - 1 },
+          source,
+        ).kind === "identity");
     const borrowsArray =
       conversion.kind === "array-to-slice" ||
       conversion.kind === "array-to-pointer";
@@ -1364,62 +1355,15 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   protected generateIndex(expr: AST.IndexExpr): string {
     // Check for operator overload (__get__)
     if (expr.operatorOverload) {
-      const overload = expr.operatorOverload;
-      const method = overload.methodDeclaration;
-
-      // Get the struct name from the target type
-      const targetType = overload.targetType as AST.BasicTypeNode;
-      let methodType =
-        overload.methodType ?? (method.resolvedType as AST.FunctionTypeNode);
-
-      // Handle generic struct method calls
-      if (targetType.genericArgs && targetType.genericArgs.length > 0) {
-        const structDecl = this.structMap.get(targetType.name);
-        if (structDecl && structDecl.genericParams.length > 0) {
-          // Force generation of the monomorphized struct and its methods
-          const substitutedArgs = targetType.genericArgs.map((arg) =>
-            this.substituteType(arg, this.currentTypeMap),
-          );
-          this.resolveMonomorphizedType(structDecl, substitutedArgs);
-
-          // Build context map for generic substitution
-          const contextMap = new Map<string, AST.TypeNode>();
-          for (let i = 0; i < structDecl.genericParams.length; i++) {
-            contextMap.set(
-              structDecl.genericParams[i]!.name,
-              targetType.genericArgs[i]!,
-            );
-          }
-
-          // Substitute types in method signature
-          methodType = this.substituteType(
-            methodType,
-            contextMap,
-          ) as AST.FunctionTypeNode;
-
-          // Update the expression's resolved type to the substituted type
-          // This ensures that subsequent consumers (like generateCall) see the concrete type
-          expr.resolvedType = methodType.returnType;
-        }
-      }
-
-      methodType = this.substituteType(
-        methodType,
-        this.currentTypeMap,
-      ) as AST.FunctionTypeNode;
-      const receiverType = this.resolveType(methodType.paramTypes[0]!);
-      const structName = receiverType
-        .replace(/^%struct\./, "")
-        .replace(/\*+$/, "");
-      const mangledName = this.getMangledName(
-        `${structName}_${method.name}`,
-        methodType,
+      const { mangledName, methodType } = this.resolveOperatorMethod(
+        expr.operatorOverload,
       );
-      const receiver = this.generateCheckedIndexArgument(
+      const receiverType = this.resolveType(methodType.paramTypes[0]!);
+      const receiver = this.generateOperatorArgument(
         expr.object,
         methodType.paramTypes[0]!,
       );
-      const index = this.generateCheckedIndexArgument(
+      const index = this.generateOperatorArgument(
         expr.index,
         methodType.paramTypes[1]!,
       );

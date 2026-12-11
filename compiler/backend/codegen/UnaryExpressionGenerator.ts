@@ -26,23 +26,14 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
   protected generateUnary(expr: AST.UnaryExpr): string {
     // Check for operator overload (only for prefix operators)
     if (expr.operatorOverload && expr.isPrefix) {
-      const overload = expr.operatorOverload;
-      const method = overload.methodDeclaration;
-
-      const targetType = overload.targetType as AST.BasicTypeNode;
-
-      const { mangledName, resolvedMethodType } = this.resolveOperatorMethod(
-        method,
-        targetType,
+      const { mangledName, methodType } = this.resolveOperatorMethod(
+        expr.operatorOverload,
       );
-      const thisArg = this.prepareOperatorReceiver(
-        expr.operand,
-        resolvedMethodType.paramTypes[0]!,
-      );
-      const returnType = this.resolveType(resolvedMethodType.returnType);
+      const receiver = methodType.paramTypes[0]!;
+      const { value } = this.generateOperatorArgument(expr.operand, receiver);
       const resultReg = this.newRegister();
       this.emit(
-        `  ${resultReg} = call ${returnType} @${mangledName}(${thisArg})`,
+        `  ${resultReg} = call ${this.resolveType(methodType.returnType)} @${mangledName}(${this.resolveType(receiver)} ${value})`,
       );
       return resultReg;
     }

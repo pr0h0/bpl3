@@ -1300,7 +1300,10 @@ export class Formatter {
   }
 
   private formatEnumStructVariant(expr: AST.EnumStructVariantExpr): string {
-    let output = `${expr.enumName}.${expr.variantName} {`;
+    const genericArgs = expr.genericArgs
+      ? `<${expr.genericArgs.map((type) => this.formatType(type)).join(", ")}>`
+      : "";
+    let output = `${expr.enumName}${genericArgs}.${expr.variantName} {`;
     if (expr.fields.length > 0) {
       output += " ";
       output += expr.fields

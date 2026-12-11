@@ -738,9 +738,11 @@ function peg$parse(input, options) {
       } else if (post.type === "enumStructVariant") {
         // For enum struct variant like Shape.Circle { radius: 5.0 }
         // expr should be an Identifier (enum name)
-        // or a module-qualified one like shapes.Shape.Circle { ... }
+        // or a module-qualified one like shapes.Shape.Circle { ... },
+        // with or without type arguments: Result<int>.Err { code: 1 }
         let enumName = null;
-        let base = expr;
+        const enumArgs = expr.kind === "GenericInstantiation" ? expr.genericArgs : undefined;
+        let base = enumArgs ? expr.base : expr;
         const qualifiers = [];
         while (base.kind === "Member" && typeof base.property === "string") {
           qualifiers.unshift(base.property);
@@ -750,7 +752,7 @@ function peg$parse(input, options) {
           enumName = [base.name, ...qualifiers].join(".");
         }
         if (enumName !== null) {
-          expr = enumStructVariant(enumName, post.property, post.fields, mergeLocToEndPos(expr.location, post.endPos));
+          expr = enumStructVariant(enumName, enumArgs, post.property, post.fields, mergeLocToEndPos(expr.location, post.endPos));
         } else {
           error("Enum struct variant construction requires a name before '.'");
         }
@@ -13376,8 +13378,8 @@ function peg$parse(input, options) {
     return { kind: "Group", expression, location: loc };
   }
 
-  function enumStructVariant(enumName, variantName, fields, loc) {
-    return { kind: "EnumStructVariant", enumName, variantName, fields: fields || [], location: loc };
+  function enumStructVariant(enumName, genericArgs, variantName, fields, loc) {
+    return { kind: "EnumStructVariant", enumName, ...(genericArgs && { genericArgs }), variantName, fields: fields || [], location: loc };
   }
 
   function castNode(targetType, expression, loc) {

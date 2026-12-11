@@ -106,20 +106,14 @@ export interface CheckerContext {
   getEnumVariantIndex(expr: AST.Expression): number | undefined;
 
   // Overload & Member Resolution
-  resolveIndexOperator(
+  resolveOperator(
     targetType: AST.TypeNode,
-    methodName: "__get__" | "__set__",
+    methodName: string,
     paramTypes: AST.TypeNode[],
     rejections?: { constantAddress?: boolean },
   ):
     | { declaration: AST.FunctionDecl; signature: AST.FunctionTypeNode }
     | undefined;
-  findOperatorOverload(
-    targetType: AST.TypeNode,
-    methodName: string,
-    paramTypes: AST.TypeNode[],
-    rejections?: { constantAddress?: boolean },
-  ): AST.FunctionDecl | undefined;
   resolveOverload(
     name: string,
     candidates: Symbol[],

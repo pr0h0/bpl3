@@ -116,6 +116,8 @@ describe("generated spec programs", () => {
       /frame run<\w: S\d/,
       /\bis \*C\d</,
       /\bas \*C\d</,
+      /return \(\*o\)\[x\];/,
+      /return \(\*o\)\(x\);/,
     ]) {
       expect(sources.some((source) => feature.test(source))).toBe(true);
     }

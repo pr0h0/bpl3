@@ -152,15 +152,24 @@ export interface IdentifierExpr extends ASTNode {
     | LambdaParameter;
 }
 
+/** The method an operator expression calls. */
+export interface OperatorOverload {
+  methodName: string;
+  targetType: TypeNode;
+  methodDeclaration: FunctionDecl;
+  /**
+   * Its signature for the operand's type, receiver first. An inherited method
+   * has its parent's receiver.
+   */
+  methodType: FunctionTypeNode;
+}
+
 export interface BinaryExpr extends ASTNode {
   kind: "Binary";
   left: Expression;
   operator: Token;
   right: Expression;
-  operatorOverload?: {
-    methodName: string;
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
+  operatorOverload?: OperatorOverload & {
     swapOperands?: boolean;
     negateResult?: boolean;
   };
@@ -171,11 +180,7 @@ export interface UnaryExpr extends ASTNode {
   operator: Token;
   operand: Expression;
   isPrefix: boolean;
-  operatorOverload?: {
-    methodName: string;
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
-  };
+  operatorOverload?: OperatorOverload;
 }
 
 export interface CallExpr extends ASTNode {
@@ -187,11 +192,8 @@ export interface CallExpr extends ASTNode {
   /** Enum tuple construction stores arguments in the resulting value. */
   enumVariantInfo?: EnumStructVariantExpr["enumVariantInfo"];
   variadicPacked?: boolean;
-  operatorOverload?: {
-    methodName: string; // "__call__"
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
-  };
+  /** `__call__` */
+  operatorOverload?: OperatorOverload;
 }
 
 export interface MemberExpr extends ASTNode {
@@ -206,13 +208,8 @@ export interface IndexExpr extends ASTNode {
   kind: "Index";
   object: Expression;
   index: Expression;
-  operatorOverload?: {
-    methodName: string; // "__get__" or "__set__"
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
-    /** Resolved signature for a checked index operator call. */
-    methodType?: FunctionTypeNode;
-  };
+  /** `__get__` or `__set__` */
+  operatorOverload?: OperatorOverload;
 }
 
 export interface ArrayLiteralExpr extends ASTNode {
@@ -235,6 +232,8 @@ export interface TupleLiteralExpr extends ASTNode {
 export interface EnumStructVariantExpr extends ASTNode {
   kind: "EnumStructVariant";
   enumName: string;
+  /** Written type arguments (`Result<int, string>.Err { ... }`). */
+  genericArgs?: TypeNode[];
   variantName: string;
   fields: { name: string; value: Expression }[];
   /** Type checker metadata for code generation */

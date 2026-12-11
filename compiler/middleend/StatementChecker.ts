@@ -365,13 +365,6 @@ function findReturnedArrayViewCast(
           expr.callee.resolvedType &&
           context.resolveType(expr.callee.resolvedType);
         const overload = expr.operatorOverload;
-        const overloadContext =
-          overload?.targetType.kind === "BasicType"
-            ? context.resolveMemberWithContext(
-                overload.targetType,
-                overload.methodName,
-              )
-            : undefined;
         for (const [index, argument] of expr.args.entries()) {
           const payload = variantInfo?.variant.dataType;
           let fieldType =
@@ -383,11 +376,8 @@ function findReturnedArrayViewCast(
             signature?.kind === "LambdaType"
           ) {
             fieldType = signature.paramTypes[index];
-          } else if (overload?.methodDeclaration.params[index + 1]) {
-            fieldType = context.substituteType(
-              overload.methodDeclaration.params[index + 1]!.type,
-              overloadContext?.genericMap ?? new Map(),
-            );
+          } else if (overload) {
+            fieldType = overload.methodType.paramTypes[index + 1] ?? fieldType;
           }
           const cast = findReturnedArrayViewCast(context, argument, fieldType);
           if (cast) return cast;

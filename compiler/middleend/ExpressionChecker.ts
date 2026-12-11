@@ -72,19 +72,15 @@ const STRUCT_LITERAL_FIELD_SET_THRESHOLD = 4;
 /** Apply normal no-copy rules to the selected operator's receiver and arguments. */
 function rejectOperatorOwningCopies(
   context: CheckerContext,
-  method: AST.FunctionDecl,
-  bindings: Map<string, AST.TypeNode>,
+  signature: AST.FunctionTypeNode,
   operands: readonly AST.Expression[],
 ): void {
   operands.forEach((operand, index) => {
-    const parameter =
-      method.resolvedType?.kind === "FunctionType"
-        ? method.resolvedType.paramTypes[index]
-        : method.params[index]?.type;
+    const parameter = signature.paramTypes[index];
     if (!parameter) return;
     context.rejectOwningCopy(
       operand,
-      context.substituteType(parameter, bindings),
+      parameter,
       index === 0
         ? "into an operator value receiver"
         : "into an operator argument",
@@ -593,94 +589,60 @@ export function checkBinary(
   const methodName = OPERATOR_METHOD_MAP[expr.operator.lexeme];
   const rejections: OperatorOverloadRejections = {};
   if (methodName && !isPointerComparison) {
-    let method = canHaveOperatorOverload(leftType)
-      ? this.findOperatorOverload(leftType, methodName, [rightType], rejections)
+    let selected = canHaveOperatorOverload(leftType)
+      ? this.resolveOperator(leftType, methodName, [rightType], rejections)
       : undefined;
     let swapOperands = false;
     let negateResult = false;
     let targetType = leftType;
 
     // Synthesis logic for missing operators
-    if (!method) {
+    if (!selected) {
       if (op === TokenType.BangEqual && canHaveOperatorOverload(leftType)) {
         // != -> !(__eq__)
-        method = this.findOperatorOverload(
+        selected = this.resolveOperator(
           leftType,
           "__eq__",
           [rightType],
           rejections,
         );
-        if (method) negateResult = true;
+        if (selected) negateResult = true;
       } else if (
         op === TokenType.Greater &&
         canHaveOperatorOverload(rightType)
       ) {
         // > -> < (swapped)
-        method = this.findOperatorOverload(
+        selected = this.resolveOperator(
           rightType,
           "__lt__",
           [leftType],
           rejections,
         );
-        if (method) {
+        if (selected) {
           swapOperands = true;
           targetType = rightType;
         }
       }
     }
 
-    if (method) {
-      // Build type substitution map for return type resolution (for generics)
-      const typeSubstitutionMap = new Map<string, AST.TypeNode>();
-      if (
-        targetType.kind === "BasicType" &&
-        targetType.genericArgs.length > 0
-      ) {
-        // Locals and earlier operator results may carry only the name, so
-        // fall back to scope lookup; otherwise the result keeps unbound
-        // parameters (`*Stack<T>`) and a chained operator fails (BUG-464).
-        const decl =
-          targetType.resolvedDeclaration ??
-          (this.currentScope.resolve(targetType.name)?.declaration as
-            typeof targetType.resolvedDeclaration | undefined);
-        if (
-          decl &&
-          (decl.kind === "StructDecl" ||
-            decl.kind === "EnumDecl" ||
-            decl.kind === "SpecDecl" ||
-            decl.kind === "TypeAlias") &&
-          decl.genericParams &&
-          decl.genericParams.length > 0
-        ) {
-          for (let i = 0; i < decl.genericParams.length; i++) {
-            typeSubstitutionMap.set(
-              decl.genericParams[i]!.name,
-              targetType.genericArgs[i]!,
-            );
-          }
-        }
-      }
-
+    if (selected) {
+      const { declaration, signature } = selected;
       rejectOperatorOwningCopies(
         this,
-        method,
-        typeSubstitutionMap,
+        signature,
         swapOperands ? [expr.right, expr.left] : [expr.left, expr.right],
       );
 
       // Found operator overload! Annotate the node
       expr.operatorOverload = {
-        methodName: method.name,
+        methodName: declaration.name,
         targetType,
-        methodDeclaration: method,
+        methodDeclaration: declaration,
+        methodType: signature,
         swapOperands,
         negateResult,
       };
-
-      // Return the method's return type with generic substitution if needed
-      return typeSubstitutionMap.size > 0
-        ? this.substituteType(method.returnType, typeSubstitutionMap)
-        : method.returnType;
+      return signature.returnType;
     }
   }
 
@@ -967,54 +929,26 @@ export function checkUnary(
   const methodName = OPERATOR_METHOD_MAP[lookupKey];
   if (methodName && canHaveOperatorOverload(operandType)) {
     const rejections: OperatorOverloadRejections = {};
-    const method = this.findOperatorOverload(
+    const selected = this.resolveOperator(
       operandType,
       methodName,
       [],
       rejections,
     );
-    if (!method) rejectConstantOperatorAddress(rejections, expr.location);
+    if (!selected) rejectConstantOperatorAddress(rejections, expr.location);
 
-    if (method) {
-      // Build type substitution map for return type resolution (for generics)
-      const typeSubstitutionMap = new Map<string, AST.TypeNode>();
-      if (
-        operandType.kind === "BasicType" &&
-        operandType.genericArgs.length > 0
-      ) {
-        const decl = operandType.resolvedDeclaration;
-        if (
-          decl &&
-          (decl.kind === "StructDecl" ||
-            decl.kind === "EnumDecl" ||
-            decl.kind === "SpecDecl" ||
-            decl.kind === "TypeAlias") &&
-          decl.genericParams &&
-          decl.genericParams.length > 0
-        ) {
-          for (let i = 0; i < decl.genericParams.length; i++) {
-            typeSubstitutionMap.set(
-              decl.genericParams[i]!.name,
-              operandType.genericArgs[i]!,
-            );
-          }
-        }
-      }
-
-      rejectOperatorOwningCopies(this, method, typeSubstitutionMap, [
-        expr.operand,
-      ]);
+    if (selected) {
+      const { declaration, signature } = selected;
+      rejectOperatorOwningCopies(this, signature, [expr.operand]);
 
       // Found operator overload! Annotate the node
       expr.operatorOverload = {
         methodName,
         targetType: operandType,
-        methodDeclaration: method,
+        methodDeclaration: declaration,
+        methodType: signature,
       };
-
-      return typeSubstitutionMap.size > 0
-        ? this.substituteType(method.returnType, typeSubstitutionMap)
-        : method.returnType;
+      return signature.returnType;
     }
   }
 

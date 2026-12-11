@@ -64,6 +64,7 @@ interface Struct {
   specs: SpecUse[];
   field: string;
   implementations: Implementation[];
+  operators: Implementation[];
 }
 
 /** A local of `main`: its struct, concrete type arguments and field values. */
@@ -142,6 +143,33 @@ function implemented(struct: Struct): SpecUse[] {
       )
     : [];
   return [...inherited, ...struct.specs.flatMap(ancestry)];
+}
+
+/** How an expression applies each operator method to `object`. */
+const OPERATORS: Record<string, (object: string, argument: string) => string> =
+  {
+    __call__: (object, argument) => `${object}(${argument})`,
+    __get__: (object, argument) => `${object}[${argument}]`,
+    __add__: (object, argument) => `${object} + ${argument}`,
+    __neg__: (object) => `-${object}`,
+  };
+
+/** The operators of a struct and its parents, in its own type parameters. */
+function operatorMethods(struct: Struct): Method[] {
+  const inherited = struct.parent
+    ? operatorMethods(struct.parent.struct).map((method) => {
+        const bindings = bind(
+          struct.parent!.struct.params,
+          struct.parent!.args,
+        );
+        return {
+          name: method.name,
+          param: apply(method.param, bindings),
+          result: apply(method.result, bindings),
+        };
+      })
+    : [];
+  return [...struct.operators.map(({ method }) => method), ...inherited];
 }
 
 const chain = (struct: Struct): Struct[] =>
@@ -232,6 +260,7 @@ export function generateSpecProgram(
       specs: [],
       field: `f${index}`,
       implementations: [],
+      operators: [],
     };
     for (let i = int(parentStruct ? 0 : 1, 2); i > 0; i--) {
       const candidate = useOf(pick(specs), params);
@@ -251,6 +280,24 @@ export function generateSpecProgram(
     const required = new Set(
       struct.specs.flatMap(allMethods).map((method) => method.name),
     );
+    const implementation = (method: Method): Implementation => ({
+      method,
+      factor: BigInt(int(-9, 9)),
+      scale: BigInt(int(-9, 9)),
+      offset: BigInt(int(-99, 99)),
+    });
+    const operators = new Set(
+      operatorMethods(struct).map((method) => method.name),
+    );
+    for (const name of Object.keys(OPERATORS))
+      if (!operators.has(name) && chance(0.2))
+        struct.operators.push(
+          implementation({
+            name,
+            param: typeIn(params),
+            result: typeIn(params),
+          }),
+        );
     const declared = new Set<string>();
     for (const method of implemented(struct).flatMap(ownMethods)) {
       if (declared.has(method.name)) continue;
@@ -261,12 +308,7 @@ export function generateSpecProgram(
       )
         continue;
       declared.add(method.name);
-      struct.implementations.push({
-        method,
-        factor: BigInt(int(-9, 9)),
-        scale: BigInt(int(-9, 9)),
-        offset: BigInt(int(-99, 99)),
-      });
+      struct.implementations.push(implementation(method));
     }
     structs.push(struct);
   }
@@ -289,12 +331,13 @@ export function generateSpecProgram(
     method: Method,
     argument: bigint,
   ): bigint => {
-    const owner = chain(instance.struct).find((struct) =>
-      struct.implementations.some((own) => own.method.name === method.name),
-    )!;
-    const { factor, scale, offset } = owner.implementations.find(
-      (own) => own.method.name === method.name,
-    )!;
+    const [owner, { factor, scale, offset }] = chain(instance.struct)
+      .flatMap((struct) =>
+        [...struct.implementations, ...struct.operators].map(
+          (own) => [struct, own] as const,
+        ),
+      )
+      .find(([, own]) => own.method.name === method.name)!;
     const field = instance.fields.get(owner.field)!;
     return wrap(field * factor + argument * scale + offset, method.result);
   };
@@ -317,10 +360,13 @@ export function generateSpecProgram(
         ...struct.specs.map(useText),
       ];
       const type = applied(struct.name, struct.params);
-      return `struct ${type}${bases.length > 0 ? `: ${bases.join(", ")}` : ""} {\n    ${struct.field}: long,\n${struct.implementations
+      return `struct ${type}${bases.length > 0 ? `: ${bases.join(", ")}` : ""} {\n    ${struct.field}: long,\n${[
+        ...struct.implementations,
+        ...struct.operators,
+      ]
         .map(
           ({ method, factor, scale, offset }) =>
-            `    frame ${method.name}(this: *${type}, x: ${method.param}) ret ${method.result} {\n        return cast<${method.result}>(this.${struct.field} * ${lit(factor)} + cast<long>(x) * ${lit(scale)} + ${lit(offset)});\n    }\n`,
+            `    frame ${method.name}(this: *${type}${method.name === "__neg__" ? "" : `, x: ${method.param}`}) ret ${method.result} {\n        return cast<${method.result}>(this.${struct.field} * ${lit(factor)} ${method.name === "__neg__" ? "" : ` + cast<long>(x) * ${lit(scale)}`} + ${lit(offset)});\n    }\n`,
         )
         .join("")}}`;
     }),
@@ -443,6 +489,37 @@ export function generateSpecProgram(
   );
   for (let index = 0, count = int(6, 24); index < count; index++) {
     const instance = pick(instances);
+    const operators = operatorMethods(instance.struct);
+    if (operators.length > 0 && chance(0.25)) {
+      // Directly, or from a function generic over the struct's arguments.
+      const { struct, args } = instance;
+      const { name, param, result } = pick(operators);
+      const argument = name === "__neg__" ? 0n : BigInt(int(0, 100));
+      const value = `cast<${apply(param, bind(struct.params, args))}>(${argument})`;
+      let call = OPERATORS[name]!(instance.name, value);
+      if (chance(0.5)) {
+        const outer = shuffled(PARAMETER_NAMES).slice(0, args.length);
+        const bindings = bind(struct.params, outer);
+        const helperName = `h${helpers++}`;
+        declarations.push(
+          `frame ${applied(helperName, outer)}(o: *${applied(struct.name, outer)}, ${name === "__neg__" ? "_x" : "x"}: ${apply(param, bindings)}) ret ${apply(result, bindings)} {\n    return ${OPERATORS[name]!("(*o)", "x")};\n}`,
+        );
+        call = `${applied(helperName, args)}(&${instance.name}, ${value})`;
+      }
+      statements.push(`printf("r${index}=%lld\\n", cast<long>(${call}));`);
+      output.push(
+        `r${index}=${evaluate(
+          instance,
+          {
+            name,
+            param,
+            result: apply(result, bind(struct.params, args)),
+          },
+          argument,
+        )}`,
+      );
+      continue;
+    }
     const uses = implemented(instance.struct).map((use) =>
       instantiate(use, bind(instance.struct.params, instance.args)),
     );

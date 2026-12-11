@@ -4,6 +4,35 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-895: Struct variants could not be constructed with type arguments
+
+**Status**: Fixed
+
+`Result<int, string>.Err { code: 1 }` was a syntax error, although R-ENUM-1
+allows explicit type arguments and `Result<int, string>.Ok(1)` worked. The
+arguments are now accepted, also on a generic alias or a module's enum.
+
+### BUG-894: Operators converted operands by the wrong types
+
+**Status**: Fixed
+
+`s + i` with an `int` and `frame __add__(this: *S, o: long)` passed the 32-bit
+value where 64 bits were expected: -7 arrived as 4294967289. In a generic
+function whose parameters are named differently than the struct's, `s[k]` and
+`s(k)` failed in clang or called the method of other type arguments. Binary,
+unary, index and call operators each worked out the method's types on their
+own. The checker now records the full signature for all of them, and one path
+converts the operands to it.
+
+### BUG-893: Inherited operators were not found
+
+**Status**: Fixed
+
+With `struct Sub : Base`, the operator methods `Base` declares were rejected on
+a `Sub`: "Type mismatch: Sub and i64", and likewise for `-s`, `s[k]` and
+`s(k)`. A receiver had to name the operand's own struct, and for a generic
+parent the child's type arguments were used in place of the parent's.
+
 ### BUG-892: Renaming a spec's method in the editor missed other modules
 
 **Status**: Fixed
