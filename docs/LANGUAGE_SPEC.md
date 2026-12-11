@@ -942,7 +942,7 @@ try {
   global, or to the lambda's own parameters and locals is allowed.
 - **[R-LAMBDA-5]** Any expression of a `Func` or `Lambda` type can be called:
   a variable, a struct field (`box.f(x)`), a tuple element (`pair.0(x)`), an
-  array element (`fs[i](x)`) or the result of a call (`make().0(x)`).
+  array element (`fs[i]`) or the result of a call (`make().0(x)`).
 
 ### Pattern Matching
 
