@@ -4,6 +4,19 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-905: Cleanup during a `throw` could replace the exception
+
+**Status**: Fixed
+
+When a `defer` block or destructor threw and caught an exception of its own
+while another was unwinding, the handler received the nested one: after
+`throw 1`, a `catch (e: int)` was skipped for `catch (s: string)`. The pending
+exception is now kept apart until its handler is reached. The throwing frame
+also ran its destructors before its `defer` blocks, which then read destroyed
+locals; both now run in last-in, first-out order, and an uncaught exception runs
+the cleanup of every frame instead of only the throwing one. Unwinding moved
+from every `throw` into one shared helper, which makes throwing code smaller.
+
 ### BUG-904: A generic alias could not name its type in every expression
 
 **Status**: Fixed

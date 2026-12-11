@@ -684,6 +684,8 @@ export interface RuntimeDeferCleanupStmt extends ASTNode {
 export interface UnwindNodePopStmt extends ASTNode {
   kind: "UnwindNodePop";
   node: string;
+  /** Address of the local that the node destroys. */
+  ownerAddress: string;
 }
 
 export interface AutoDestroyStmt extends ASTNode {

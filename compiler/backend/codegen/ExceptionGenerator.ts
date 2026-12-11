@@ -31,9 +31,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
   ): void;
   protected abstract ownsAutoDestroy(type: AST.TypeNode | undefined): boolean;
   protected abstract generateStatement(stmt: AST.Statement): void;
-  protected abstract emitAutoDestroyCleanupForThrow(
-    movedAddress?: string,
-  ): void;
+  protected abstract releaseThrownLocal(movedAddress?: string): void;
   protected abstract getThrownAutoDestroyAddress(
     expr: AST.Expression,
     destTypeNode: AST.TypeNode,
@@ -340,7 +338,9 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
       this.emit(`${rethrowLabel}:`);
       // The current handler was already popped. Keep the original payload
       // and unwind to the next enclosing handler instead of swallowing it.
-      this.emitExceptionTransfer();
+      const pending = this.newRegister();
+      this.emit(`  ${pending} = load i64, i64* @exception_value`);
+      this.emitExceptionTransfer(exceptionTypeReg, pending);
     }
 
     this.emit(`${endLabel}:`);
@@ -368,11 +368,10 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     const type = stmt.expression.resolvedType;
     const typeStr = this.resolveType(type);
 
-    // 2. Set type ID
     const typeId = this.getTypeIdFromNode(type);
-    this.emit(`  store i32 ${typeId}, i32* @exception_type`);
+    let payload: string;
 
-    // 3. Store Value
+    // 2. Encode the value in 64 bits.
     // Aggregates go into a heap box, stored by pointer. Scalars are stored directly as i64.
     if (typeStr === "double" || typeStr === "float") {
       const bitsType = typeStr === "float" ? "i32" : "i64";
@@ -383,7 +382,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         this.emit(`  ${extended} = zext i32 ${bits} to i64`);
         bits = extended;
       }
-      this.emit(`  store i64 ${bits}, i64* @exception_value`);
+      payload = bits;
     } else if (this.isBoxedException(typeStr)) {
       // Calculate size of the value
       // Create sizePtrReg first so it gets a lower register number
@@ -408,10 +407,10 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
       // Store pointer as i64 in exception_value
       const ptrAsI64 = this.newRegister();
       this.emit(`  ${ptrAsI64} = ptrtoint ${typeStr}* ${heapPtr} to i64`);
-      this.emit(`  store i64 ${ptrAsI64}, i64* @exception_value`);
+      payload = ptrAsI64;
     } else {
       // For primitive types, cast to i64 and store directly
-      const castVal = this.emitCast(val, typeStr, "i64", type, {
+      payload = this.emitCast(val, typeStr, "i64", type, {
         kind: "BasicType",
         name: "i64",
         genericArgs: [],
@@ -419,31 +418,85 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         arrayDimensions: [],
         location: stmt.location,
       } as AST.BasicTypeNode);
-      this.emit(`  store i64 ${castVal}, i64* @exception_value`);
     }
 
-    this.emitAutoDestroyCleanupForThrow(movedAddress);
-    this.emitExceptionTransfer(type);
+    this.releaseThrownLocal(movedAddress);
+    this.emitExceptionTransfer(`${typeId}`, payload, type);
   }
 
-  private emitExceptionTransfer(type?: AST.TypeNode): void {
+  private needsUnwindHelper = false;
+
+  /**
+   * `@__bpl_unwind(type, value)` runs the `defer` blocks and destructors
+   * between the throw and its handler, innermost first, and jumps to the
+   * handler. Code that runs on the way may throw and catch exceptions of its
+   * own, so the pending one is passed in registers and published last. With no
+   * handler it unwinds everything and returns.
+   */
+  protected emitUnwindHelper(): void {
+    if (!this.needsUnwindHelper) return;
+    this.needsUnwindHelper = false;
+    const group = this.functionAttributeGroups.defaultReference();
+    this
+      .emit(`define internal void @__bpl_unwind(i32 %type, i64 %value) noinline cold${group} {
+entry:
+  %frame = load %struct.ExceptionFrame*, %struct.ExceptionFrame** @exception_top
+  %uncaught = icmp eq %struct.ExceptionFrame* %frame, null
+  br i1 %uncaught, label %next, label %handled
+handled:
+  %limit.ptr = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* %frame, i32 0, i32 2
+  %handler.limit = load %struct.DeferNode*, %struct.DeferNode** %limit.ptr
+  br label %next
+next:
+  %limit = phi %struct.DeferNode* [ null, %entry ], [ %handler.limit, %handled ], [ %limit, %run ]
+  %node = load %struct.DeferNode*, %struct.DeferNode** @defer_top
+  %done = icmp eq %struct.DeferNode* %node, %limit
+  br i1 %done, label %finish, label %unlink
+unlink:
+  %callback.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 0
+  %callback.raw = load i8*, i8** %callback.ptr
+  %callback = bitcast i8* %callback.raw to void (i8*)*
+  %context.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 1
+  %context = load i8*, i8** %context.ptr
+  ; Unlink and release the node first: a callback that throws must not run it
+  ; again. Nodes of \`@[auto_destroy]\` locals are stack slots (flag 1).
+  %next.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 2
+  %next.node = load %struct.DeferNode*, %struct.DeferNode** %next.ptr
+  store %struct.DeferNode* %next.node, %struct.DeferNode** @defer_top
+  %flag.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 3
+  %flag = load i64, i64* %flag.ptr
+  %on.heap = icmp eq i64 %flag, 0
+  br i1 %on.heap, label %release, label %run
+release:
+  %node.raw = bitcast %struct.DeferNode* %node to i8*
+  call void @free(i8* %node.raw)
+  br label %run
+run:
+  call void %callback(i8* %context)
+  br label %next
+finish:
+  store i32 %type, i32* @exception_type
+  store i64 %value, i64* @exception_value
+  br i1 %uncaught, label %report, label %jump
+jump:
+  %buffer.ptr = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* %frame, i32 0, i32 0
+  %buffer = bitcast [32 x i64]* %buffer.ptr to i8*
+  call void @longjmp(i8* %buffer, i32 1)
+  unreachable
+report:
+  ret void
+}`);
+  }
+
+  /** Transfer control to the handler, or report that there is none. */
+  private emitExceptionTransfer(
+    typeId: string,
+    payload: string,
+    type?: AST.TypeNode,
+  ): void {
     const typeStr = type ? this.resolveType(type) : undefined;
-    const framePtr = this.newRegister();
-    this.emit(
-      `  ${framePtr} = load %struct.ExceptionFrame*, %struct.ExceptionFrame** @exception_top`,
-    );
-
-    const isNull = this.newRegister();
-    this.emit(
-      `  ${isNull} = icmp eq %struct.ExceptionFrame* ${framePtr}, null`,
-    );
-
-    const abortLabel = this.newLabel("throw.abort");
-    const jumpLabel = this.newLabel("throw.jump");
-
-    this.emit(`  br i1 ${isNull}, label %${abortLabel}, label %${jumpLabel}`);
-
-    this.emit(`${abortLabel}:`);
+    this.needsUnwindHelper = true;
+    this.emit(`  call void @__bpl_unwind(i32 ${typeId}, i64 ${payload})`);
 
     // Check if it is an Error type (or inherits from it)
     let isError = false;
@@ -467,13 +520,9 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     }
 
     if (isError) {
-      // Load the exception value (pointer to struct)
-      const exVal = this.newRegister();
-      this.emit(`  ${exVal} = load i64, i64* @exception_value`);
-
-      // Cast to struct pointer
+      // The value travels in a heap box.
       const exPtr = this.newRegister();
-      this.emit(`  ${exPtr} = inttoptr i64 ${exVal} to ${typeStr}*`);
+      this.emit(`  ${exPtr} = inttoptr i64 ${payload} to ${typeStr}*`);
 
       // Cast to Error*
       const errorPtr = this.newRegister();
@@ -516,108 +565,6 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
       this.emit(`  call void @exit(i32 1)`);
       this.emit(`  unreachable`);
     }
-
-    this.emit(`${jumpLabel}:`);
-
-    // Unwind defers
-    const targetDeferTopPtr = this.newRegister();
-    this.emit(
-      `  ${targetDeferTopPtr} = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* ${framePtr}, i32 0, i32 2`,
-    );
-    const targetDeferTop = this.newRegister();
-    this.emit(
-      `  ${targetDeferTop} = load %struct.DeferNode*, %struct.DeferNode** ${targetDeferTopPtr}`,
-    );
-
-    const loopCondLabel = this.newLabel("defer.unwind.cond");
-    const loopBodyLabel = this.newLabel("defer.unwind.body");
-    const loopEndLabel = this.newLabel("defer.unwind.end");
-
-    this.emit(`  br label %${loopCondLabel}`);
-    this.emit(`${loopCondLabel}:`);
-
-    const currentDefer = this.newRegister();
-    this.emit(
-      `  ${currentDefer} = load %struct.DeferNode*, %struct.DeferNode** @defer_top`,
-    );
-
-    const isDone = this.newRegister();
-    this.emit(
-      `  ${isDone} = icmp eq %struct.DeferNode* ${currentDefer}, ${targetDeferTop}`,
-    );
-    this.emit(
-      `  br i1 ${isDone}, label %${loopEndLabel}, label %${loopBodyLabel}`,
-    );
-
-    this.emit(`${loopBodyLabel}:`);
-    // Call defer function
-    const funcPtrPtr = this.newRegister();
-    this.emit(
-      `  ${funcPtrPtr} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${currentDefer}, i32 0, i32 0`,
-    );
-    const funcVoidPtr = this.newRegister();
-    this.emit(`  ${funcVoidPtr} = load i8*, i8** ${funcPtrPtr}`);
-
-    // Cast to function type void (*)(i8*)
-    const funcPtr = this.newRegister();
-    this.emit(`  ${funcPtr} = bitcast i8* ${funcVoidPtr} to void (i8*)*`);
-
-    const ctxPtrPtr = this.newRegister();
-    this.emit(
-      `  ${ctxPtrPtr} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${currentDefer}, i32 0, i32 1`,
-    );
-    const ctxPtr = this.newRegister();
-    this.emit(`  ${ctxPtr} = load i8*, i8** ${ctxPtrPtr}`);
-
-    // Unlink and release the node before calling user code. A throwing
-    // callback must not run this same node again during nested unwinding.
-    const nextPtrPtr = this.newRegister();
-    this.emit(
-      `  ${nextPtrPtr} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${currentDefer}, i32 0, i32 2`,
-    );
-    const nextPtr = this.newRegister();
-    this.emit(
-      `  ${nextPtr} = load %struct.DeferNode*, %struct.DeferNode** ${nextPtrPtr}`,
-    );
-    this.emit(
-      `  store %struct.DeferNode* ${nextPtr}, %struct.DeferNode** @defer_top`,
-    );
-    // Nodes of `@[auto_destroy]` locals are stack slots (flag 1).
-    const flagPtr = this.newRegister();
-    this.emit(
-      `  ${flagPtr} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${currentDefer}, i32 0, i32 3`,
-    );
-    const flag = this.newRegister();
-    this.emit(`  ${flag} = load i64, i64* ${flagPtr}`);
-    const onHeap = this.newRegister();
-    this.emit(`  ${onHeap} = icmp eq i64 ${flag}, 0`);
-    const freeLabel = this.newLabel("defer.unwind.free");
-    const callLabel = this.newLabel("defer.unwind.call");
-    this.emit(`  br i1 ${onHeap}, label %${freeLabel}, label %${callLabel}`);
-    this.emit(`${freeLabel}:`);
-    const currentVoid = this.newRegister();
-    this.emit(
-      `  ${currentVoid} = bitcast %struct.DeferNode* ${currentDefer} to i8*`,
-    );
-    this.emit(`  call void @free(i8* ${currentVoid})`);
-    this.emit(`  br label %${callLabel}`);
-    this.emit(`${callLabel}:`);
-    this.emit(`  call void ${funcPtr}(i8* ${ctxPtr})`);
-
-    this.emit(`  br label %${loopCondLabel}`);
-
-    this.emit(`${loopEndLabel}:`);
-
-    const bufFieldPtr = this.newRegister();
-    this.emit(
-      `  ${bufFieldPtr} = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* ${framePtr}, i32 0, i32 0`,
-    );
-
-    const bufVoidPtr = this.newRegister();
-    this.emit(`  ${bufVoidPtr} = bitcast [32 x i64]* ${bufFieldPtr} to i8*`);
-
-    this.emit(`  call void @longjmp(i8* ${bufVoidPtr}, i32 1)`);
-    this.emit(`  unreachable`);
   }
 
   protected generateDefer(stmt: AST.DeferStmt) {

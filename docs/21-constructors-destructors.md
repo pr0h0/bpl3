@@ -181,18 +181,15 @@ not implemented. Rather than skip it silently and leak, the enum declaration is
 rejected. Hold a pointer in the payload and free it explicitly, or drop the
 attribute and call `destroy` yourself.
 
-A `throw` also destroys the live locals of the frame it leaves: cleanup runs from
-the innermost scope out to the nearest enclosing `try` in that frame, or to the
-whole function when the frame has no handler. A local moved into the thrown value
-is not destroyed. Frames between the throwing function and the handler are
-unwound too: their live owning locals are destroyed, innermost first and
-interleaved with their `defer` blocks, before the handler runs. Each owning local
-registers a stack-allocated node with the same runtime list that `defer` uses,
-so this costs a few stores per declaration and no allocation. One limit remains:
-in the frame that executes `throw`, destructors run before that frame's `defer`
-blocks rather than interleaving with them in declaration order. An exception
-that nobody catches ends the program after destroying the throwing frame's
-locals only, as before.
+A `throw` also destroys the live locals of every frame it leaves, up to the
+`try` that handles it, before the handler runs. Destructors and `defer` blocks
+run in one last-in, first-out order, so a `defer` block still sees the locals
+declared before it. A local moved into the thrown value is not destroyed. Each
+owning local registers a stack-allocated node with the same runtime list that
+`defer` uses, so this costs a few stores per declaration and no allocation.
+Cleanup may throw and catch exceptions of its own without disturbing the one on
+its way. An exception that nobody catches runs the cleanup of all frames before
+it is reported.
 
 If a struct inherits from other structs, calling its destructor also runs parent destructors through the generated destructor chain.
 

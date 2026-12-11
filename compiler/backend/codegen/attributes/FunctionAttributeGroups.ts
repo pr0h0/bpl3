@@ -57,6 +57,11 @@ export class FunctionAttributeGroups {
     }
   }
 
+  /** The attributes of a function the compiler writes itself, as ` #0`. */
+  defaultReference(): string {
+    return this.defaultGroupId === undefined ? "" : ` #${this.defaultGroupId}`;
+  }
+
   getFunctionGroupId(decl: AST.FunctionDecl): number | undefined {
     if (!decl.attributes || decl.attributes?.length === 0) {
       return this.defaultGroupId;

@@ -487,6 +487,7 @@ export class CodeGenerator extends StatementGenerator {
         }
       }
     } while (this.emitReferencedDeferredMethods());
+    this.emitUnwindHelper();
     traceMemory(`emitted ${this.output.length} IR lines`);
 
     if (this.usedLlvmMemIntrinsics.has("memcpy")) {

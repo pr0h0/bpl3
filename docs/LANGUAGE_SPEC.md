@@ -807,7 +807,12 @@ frame processFile(path: string) {
   writes to local variables through pointers.
 - **[R-EXC-3]** An exception that no clause handles propagates to the caller,
   including an exception thrown from a `catch` block. An exception that reaches
-  the top of the program prints `Uncaught exception` and exits with status 1.
+  the top of the program runs the deferred code of every frame, prints
+  `Uncaught exception` and exits with status 1.
+- **[R-EXC-4]** On the way to the handler, deferred code and
+  `@[auto_destroy]` destructors run in one last-in, first-out order. They may
+  throw and catch exceptions of their own; one that leaves them replaces the
+  pending exception.
 
 ```bpl
 try {

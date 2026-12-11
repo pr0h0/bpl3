@@ -317,6 +317,7 @@ export abstract class StatementGenerator extends AsmGenerator {
     this.scopeStack[this.scopeStack.length - 1]!.deferred.push({
       kind: "UnwindNodePop",
       node,
+      ownerAddress: address,
       location,
     } as unknown as AST.Statement);
   }
@@ -1841,40 +1842,18 @@ export abstract class StatementGenerator extends AsmGenerator {
   }
 
   /**
-   * Destroys this function's live `@[auto_destroy]` locals before a throw
-   * transfers control. Runtime defer nodes are left to the unwinder, which
-   * walks them across frames; destructor cleanup is static, so a frame that
-   * throws has to run its own. Only locals declared before the throw are
-   * registered, so this cannot destroy an uninitialized value.
+   * The unwinder destroys this function's live `@[auto_destroy]` locals along
+   * with its `defer` blocks. A local moved into the exception belongs to the
+   * handler, so its node must not destroy it.
    */
-  protected emitAutoDestroyCleanupForThrow(movedAddress?: string): void {
-    // A handler in this frame keeps the scopes outside it alive, so cleanup
-    // stops at the innermost `try`. Without one the frame is left for good and
-    // cleanup runs out to the function scope.
-    let lowestDepth = Math.max(0, this.findEnclosingScopeDepth("isFunction"));
-    for (let i = this.scopeStack.length - 1; i >= lowestDepth; i--) {
-      if (this.scopeStack[i]!.previousExceptionFrame !== undefined) {
-        lowestDepth = i;
-        break;
-      }
-    }
-    for (let i = this.scopeStack.length - 1; i >= lowestDepth; i--) {
-      const deferred = this.scopeStack[i]!.deferred;
-      for (let j = deferred.length - 1; j >= 0; j--) {
-        const statement = deferred[j]!;
-        // The local is destroyed (or moved) here, so its unwind node must
-        // not destroy it again; the unwinder still unlinks it.
-        if ((statement.kind as string) === "UnwindNodePop") {
-          this.disableUnwindNode(
-            (statement as unknown as AST.UnwindNodePopStmt).node,
-          );
-          continue;
-        }
-        if (statement.kind !== "AutoDestroy") continue;
-        if ((statement as AST.AutoDestroyStmt).ownerAddress === movedAddress) {
-          continue;
-        }
-        this.generateStatement(statement);
+  protected releaseThrownLocal(movedAddress?: string): void {
+    if (movedAddress === undefined) return;
+    for (const scope of this.scopeStack) {
+      for (const statement of scope.deferred) {
+        if ((statement.kind as string) !== "UnwindNodePop") continue;
+        const { node, ownerAddress } =
+          statement as unknown as AST.UnwindNodePopStmt;
+        if (ownerAddress === movedAddress) this.disableUnwindNode(node);
       }
     }
   }
