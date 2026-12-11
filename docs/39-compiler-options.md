@@ -882,8 +882,8 @@ covers type aliases, structs, enums, and specs named after reserved primitive
 types. For example, `struct bool { ... }` reports
 `Cannot redefine builtin type 'bool'` with the hint
 `Builtin type names are reserved.`. The guard covers the primitive type names,
-`Self`, `Any`, `TypeInfo` and the root struct `Type`; standard-library wrapper
-names such as `Long` remain valid.
+`Self`, `Any`, `TypeInfo` and the root struct `Type`, so
+standard-library wrapper structs such as `Long` remain valid.
 Reproduce the type-checker and JSON contracts with:
 
 ```bash

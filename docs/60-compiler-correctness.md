@@ -503,6 +503,12 @@ Each campaign iteration picks one input lane:
   at `-O0` and `-O3`, and runs them with the playground's host adapter; that output must match
   too. It needs `wasm-ld`, and stops with an error without it.
 - **differential**: templates whose O0 and O3 behavior must match.
+- **C boundary**: `bun run fuzz:c-abi [from] [to] [directory]` lowers random
+  signatures with by-value structs for every supported target and compares the
+  declarations with clang's. It then builds random programs that are half BPL
+  and half C (`fuzz/ffiProgramGenerator.ts`): either side calls the other with
+  scalars, enums, structs, struct pointers, exports and callbacks, and the
+  receiver prints every field it got. It needs `clang`.
 - **language server**: `bun run fuzz:language-server [from] [to] [renames]`
   sends hover, definition, completion, signature help and the other requests
   to generated programs and damaged copies of them. No request may throw, and
