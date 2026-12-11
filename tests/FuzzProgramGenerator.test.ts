@@ -2,6 +2,7 @@ import { mutateProgramTypes } from "../fuzz/typeMutation";
 import { generateEnumProgram } from "../fuzz/enumProgramGenerator";
 import { generateMatchProgram } from "../fuzz/matchProgramGenerator";
 import { generateClosureProgram } from "../fuzz/closureProgramGenerator";
+import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
 import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
@@ -140,6 +141,43 @@ describe("generated closure programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `closures-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated Any programs", () => {
+  test("box every kind of value and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateAnyProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^ *Duo\(v\)/m,
+      /^ *Fn\(v\)/m,
+      /^ *Trio\(v\)/m,
+      /^ *Ch\(v\) if /m,
+      /^ *Pt\(v\) => /m,
+      /\bmatch<[^>]+>\(a\)/,
+      /\ba is Box<long>/,
+      /= a as \(int, long\);/,
+      /= cast<(Fn|Lambda<int>\(int\))>\(a\);/,
+      /: Any = cast<Any>\(numbers\);/,
+      /\binspect\d\(.*Ch\.On\(/,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateAnyProgram(createSeededRandom(3), { modules: true });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `any-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

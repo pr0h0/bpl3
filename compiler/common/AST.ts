@@ -352,6 +352,11 @@ export interface PatternEnumTuple extends ASTNode {
   variantName: string;
   /** Set by the type checker; used for exhaustiveness analysis. */
   resolvedEnum?: EnumDecl;
+  /**
+   * Set by the type checker for a `Type(value)` pattern on an `Any`: the
+   * type it names, resolved through import aliases and module names.
+   */
+  heldType?: TypeNode;
   bindings: Pattern[];
   genericArgs?: TypeNode[];
 }

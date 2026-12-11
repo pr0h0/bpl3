@@ -3638,6 +3638,22 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         earlier.kind === "PatternEnumTuple" &&
         later.kind === "PatternEnumTuple"
       ) {
+        // `Type(v)` arms on an `Any` name the same type however it is
+        // written: `int` and `i32`, an import alias and the original
+        // (BUG-933).
+        if (earlier.heldType && later.heldType) {
+          const declaration = (type: AST.TypeNode) =>
+            type.kind === "BasicType" ? type.resolvedDeclaration : undefined;
+          return (
+            this.typeToString(earlier.heldType) ===
+              this.typeToString(later.heldType) &&
+            declaration(earlier.heldType) === declaration(later.heldType) &&
+            earlier.bindings.length === later.bindings.length &&
+            earlier.bindings.every((binding, index) =>
+              subsumes(binding, later.bindings[index]!),
+            )
+          );
+        }
         return (
           earlier.variantName === later.variantName &&
           earlier.bindings.length === later.bindings.length &&
@@ -4109,9 +4125,14 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           );
         }
 
-        // Resolve the type
-        const typeName = pattern.variantName;
-        const typeSymbol = this.currentScope.resolve(typeName);
+        // Resolve the type; `module.Type(v)` names a type of an imported
+        // module (BUG-932).
+        const typeName = pattern.enumName
+          ? `${pattern.enumName}.${pattern.variantName}`
+          : pattern.variantName;
+        const typeSymbol = pattern.enumName
+          ? resolveQualifiedTypeSymbol(this.currentScope, typeName)
+          : this.currentScope.resolve(typeName);
 
         // Allow primitives
         let isValidType = false;
@@ -4119,7 +4140,11 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           isValidType = true;
         } else if (
           typeSymbol &&
-          (typeSymbol.kind === "Struct" || typeSymbol.kind === "Enum")
+          (typeSymbol.kind === "Struct" ||
+            typeSymbol.kind === "Enum" ||
+            // An alias names whatever type it stands for, also a tuple,
+            // lambda or pointer that has no pattern of its own (BUG-934).
+            typeSymbol.kind === "TypeAlias")
         ) {
           isValidType = true;
         }
@@ -4145,8 +4170,10 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           location: pattern.location,
         };
 
-        // Resolve it properly
+        // Resolve it properly. Code generation uses this type: the name in
+        // the pattern may be an import alias or qualified (BUG-932).
         const resolvedBindingType = this.resolveType(bindingType);
+        pattern.heldType = resolvedBindingType;
 
         // For nested patterns, recursively check inner patterns
         if (
@@ -4155,7 +4182,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         ) {
           // Nested pattern - need to check it recursively
           // For type matching, the inner pattern should match the same type
-          this.checkPattern(binding, bindingType, undefined);
+          this.checkPattern(binding, resolvedBindingType, undefined);
         } else if (binding.kind === "PatternIdentifier") {
           this.bindPatternIdentifier(binding, resolvedBindingType);
         }

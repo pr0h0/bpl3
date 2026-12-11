@@ -18,6 +18,7 @@ import { TokenType } from "../../frontend/TokenType";
 import { hashString } from "../../common/HashUtils";
 import { lowerImplicitConversion } from "../../middleend/lowering/ImplicitConversions";
 import { MatchExpressionGenerator } from "./MatchExpressionGenerator";
+import { isAggregateType } from "./utils";
 
 export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator {
   protected abstract generateExpression(expr: AST.Expression): string;
@@ -436,8 +437,9 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
 
     // Pack data
     let dataVal = "0";
-    if (srcType.startsWith("%struct.") && !srcType.endsWith("*")) {
-      // Struct value passed to Any -> spill to stack and store pointer
+    if (isAggregateType(srcType)) {
+      // A struct, enum, tuple, lambda or array value is spilled to the stack
+      // and the Any holds its address (BUG-930).
       const spill = this.allocateStack(
         `any_spill_${this.labelCount++}`,
         srcType,
@@ -466,17 +468,17 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       } else {
         dataVal = val;
       }
-    } else {
-      // Extend to 64-bit
+    } else if (srcType === "float") {
+      // Registers are numbered in the order they are defined (BUG-930).
+      const i32val = this.newRegister();
+      this.emit(`  ${i32val} = bitcast float ${val} to i32`);
       const cast = this.newRegister();
-      if (srcType === "float") {
-        const i32val = this.newRegister();
-        this.emit(`  ${i32val} = bitcast float ${val} to i32`);
-        this.emit(`  ${cast} = zext i32 ${i32val} to i64`);
-      } else {
-        // Integer types
-        this.emit(`  ${cast} = zext ${srcType} ${val} to i64`);
-      }
+      this.emit(`  ${cast} = zext i32 ${i32val} to i64`);
+      dataVal = cast;
+    } else {
+      // Narrower integer types extend to 64 bits.
+      const cast = this.newRegister();
+      this.emit(`  ${cast} = zext ${srcType} ${val} to i64`);
       dataVal = cast;
     }
 
@@ -735,6 +737,14 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     // Case: Cast to Any
     if (destType === "%struct.Any") {
       return this.generateAnyConstruction(val, srcType, srcTypeNode);
+    }
+
+    // Case: cast from Any reads its payload as the target type, as a `T(v)`
+    // match arm does. It is unchecked: test `value is T` first (BUG-931).
+    if (srcType === "%struct.Any") {
+      const data = this.newRegister();
+      this.emit(`  ${data} = extractvalue %struct.Any ${val}, 1`);
+      return this.decodeAnyData(data, destType);
     }
 
     // Special: casting literal null to a struct/object value should become zeroinitializer

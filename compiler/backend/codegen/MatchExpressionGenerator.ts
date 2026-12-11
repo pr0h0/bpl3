@@ -19,6 +19,7 @@ import { RTTI } from "../../middleend/RTTI";
 import { getPrimitiveType } from "../../common/PrimitiveTypes";
 import { applyAliasValueModifiers } from "../../common/TypeAliasModifiers";
 import { CallExpressionGenerator } from "./CallExpressionGenerator";
+import { isAggregateType } from "./utils";
 
 type EnumPattern =
   AST.PatternEnum | AST.PatternEnumTuple | AST.PatternEnumStruct;
@@ -518,7 +519,7 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
           this.bindPatternValue(pattern, matched);
           return;
         }
-        const type: AST.BasicTypeNode = {
+        const named: AST.TypeNode = pattern.heldType ?? {
           kind: "BasicType",
           name: pattern.variantName,
           genericArgs: [],
@@ -526,6 +527,10 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
           arrayDimensions: [],
           location: pattern.location,
         };
+        const type =
+          this.currentTypeMap.size > 0
+            ? this.substituteType(named, this.currentTypeMap)
+            : named;
         const matches = this.newRegister();
         this.emit(
           `  ${matches} = icmp eq %struct.TypeInfo* ${typeInfo}, ${this.getOrCreateTypeInfo(type)}`,
@@ -547,7 +552,7 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
   }
 
   /** The value that the 64 data bits of an `Any` stand for. */
-  private decodeAnyData(data: string, llvmType: string): string {
+  protected decodeAnyData(data: string, llvmType: string): string {
     const value = this.newRegister();
     if (llvmType === "i64") {
       this.emit(`  ${value} = bitcast i64 ${data} to i64`);
@@ -560,7 +565,7 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
       return decoded;
     } else if (llvmType.endsWith("*")) {
       this.emit(`  ${value} = inttoptr i64 ${data} to ${llvmType}`);
-    } else if (llvmType.startsWith("%struct.")) {
+    } else if (isAggregateType(llvmType)) {
       const decoded = this.newRegister();
       this.emit(`  ${value} = inttoptr i64 ${data} to ${llvmType}*`);
       this.emit(`  ${decoded} = load ${llvmType}, ${llvmType}* ${value}`);

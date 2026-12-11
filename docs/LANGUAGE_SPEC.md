@@ -208,6 +208,15 @@ Implicit conversions are intentionally narrow:
   `value != 0`. Floating-point to integer casts truncate toward zero and
   saturate at the destination range; NaN converts to `0`. Casting an integer to
   `string` is rejected with `BPL_CAST_INTEGER_TO_STRING`.
+- **[R-CONV-11]** Any value converts to `Any` (from `std/type.bpl`) with a
+  cast or as an argument for a `...Any` parameter. Integers, floating-point
+  values and pointers are kept in its data bits. A struct, enum, tuple, lambda
+  or fixed array value is copied into the current function's frame and the
+  `Any` holds that copy's address, so it must not be used after the function
+  returns. `value is T` tests the type it holds. `cast<T>(value)` and
+  `value as T` read what it holds as a `T` without checking; test `is T`
+  first. A `match` on an `Any` selects an arm `T(v)` by the type held, which
+  `v` receives (R-MATCH-2).
 
 ## 3. ABI Lowering Contract
 
@@ -959,6 +968,12 @@ try {
   otherwise the pattern is rejected with
   `BPL_MATCH_LITERAL_PATTERN_TYPE_MISMATCH`. An integer literal may match a
   floating-point value.
+  A match on an `Any` (R-CONV-11) uses type patterns `T(v)`: the arm is
+  selected when the `Any` holds a `T`, and `v` receives it. `T` is a primitive
+  type, struct or enum, written by any of its names: an alias such as `i32`
+  for `int`, an import alias, or a module-qualified name (`types.Point(v)`).
+  An arm for a type that an earlier unguarded arm already matches, however
+  it is written, can never be selected (R-MATCH-3).
 - **[R-MATCH-3]** An enum match must cover every variant or include a
   catch-all arm. Other matches must include an unguarded `_` or identifier
   arm, unless their unguarded arms cover every value of a finite type, such as

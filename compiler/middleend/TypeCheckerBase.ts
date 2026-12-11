@@ -3255,17 +3255,18 @@ export abstract class TypeCheckerBase {
     const resolvedSource = this.resolveType(source);
     const resolvedTarget = this.resolveType(target);
 
-    const arrayAllowance = arrayCastAllowance(resolvedSource, resolvedTarget);
-    if (arrayAllowance !== undefined) return arrayAllowance;
-
-    // Allow casting TO Any from anything
+    // Allow casting TO Any from anything, arrays included (R-CONV-11).
     if (
       resolvedTarget.kind === "BasicType" &&
       resolvedTarget.name === "Any" &&
-      resolvedTarget.pointerDepth === 0
+      resolvedTarget.pointerDepth === 0 &&
+      !resolvedTarget.arrayDimensions?.length
     ) {
       return true;
     }
+
+    const arrayAllowance = arrayCastAllowance(resolvedSource, resolvedTarget);
+    if (arrayAllowance !== undefined) return arrayAllowance;
 
     // Allow casting FROM Any to anything (unsafe cast)
     if (

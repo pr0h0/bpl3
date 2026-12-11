@@ -4,6 +4,49 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-933: A repeated `Any` arm under another type name was accepted
+
+**Status**: Fixed
+
+`int(v) => ..., i32(w) => ...` on an `Any` was accepted although the second
+arm can never be selected: reachability compared the names as written. Arms
+of a type pattern are now compared by the type they resolve to, so `int` and
+`i32`, `double` and `f64`, or an import alias and the original are the same.
+
+### BUG-932: `Any` arms could not name imported types by alias or module
+
+**Status**: Fixed
+
+A `Type(v)` arm that named a struct through an import alias passed checking,
+but code generation used the alias as the type name and clang rejected
+`alloca %struct.OtherPt`. `types.Point(v)` with a namespace import was
+rejected as an unknown type. The checker now records the type a pattern
+resolves to, which code generation uses, and resolves module-qualified names.
+Found by the `Any` program generator.
+
+### BUG-931: Casting an `Any` back to its value did not compile
+
+**Status**: Fixed
+
+The checker accepts `cast<T>(any)` and `any as T` for every `T`, but code
+generation had no conversion from `Any`: `as string` and `as (int, long)` failed
+with "Unsupported cast from %struct.Any", and `as int` took the struct-to-base
+path and read the type pointer instead of the value. A cast from `Any` now
+reads the value it holds as a `T`, the same way a `T(v)` match arm does.
+
+### BUG-930: Tuples, enums, lambdas and arrays could not be passed as `Any`
+
+**Status**: Fixed
+
+Only struct values were copied into the frame when boxed into an `Any`; a
+tuple, enum, lambda or fixed array argument to a `...Any` parameter, or a cast
+of one to `Any`, was widened with `zext` and produced invalid LLVM IR, and a
+`T(v)` arm for an enum type truncated the data bits to the enum. They are now
+stored like structs and read back through the stored address. Boxing an `f32`
+also defined its LLVM registers out of order, which clang rejected, and
+`cast<Any>(array)` was rejected although an array argument to `...Any` was
+accepted; a cast of any value to `Any` is now allowed.
+
 ### BUG-929: Calling a lambda held in a tuple failed to compile
 
 **Status**: Fixed

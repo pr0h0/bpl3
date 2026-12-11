@@ -493,7 +493,11 @@ Each campaign iteration picks one input lane:
   `fuzz/closureProgramGenerator.ts` (lambdas, bound methods and functions kept in
   locals, struct fields, arrays, tuples and enums, nested in each other,
   called after the captured variables changed, from `defer` blocks and from
-  `catch` clauses, and hiding variables of the same name) and from
+  `catch` clauses, and hiding variables of the same name), from
+  `fuzz/anyProgramGenerator.ts` (values of every kind passed as `Any`, told
+  apart by type-pattern arms with guards, `is`, `match<T>` and read back with
+  `as` and `cast`, with types named through primitive, user and import
+  aliases) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

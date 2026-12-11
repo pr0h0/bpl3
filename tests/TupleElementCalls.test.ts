@@ -3,6 +3,7 @@ import { expectCorrectnessSuite } from "./helpers/compilerCorrectness";
 
 // BUG-929: `pair.0(x)` was compiled as a call to a method named `0` and
 // failed with "Member access on non-struct type".
+// spec: R-LAMBDA-5
 it("calls the lambdas and functions that tuple elements hold", () => {
   expectCorrectnessSuite([
     {

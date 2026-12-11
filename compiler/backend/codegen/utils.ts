@@ -107,6 +107,14 @@ export function isStructType(llvmType: string): boolean {
 }
 
 /**
+ * Whether a value of this type is a struct, enum, tuple, lambda or array
+ * value rather than a scalar or pointer that fits in a register.
+ */
+export function isAggregateType(llvmType: string): boolean {
+  return !llvmType.endsWith("*") && /^[%{[<]/.test(llvmType);
+}
+
+/**
  * Check if a type is an enum type
  */
 export function isEnumType(llvmType: string): boolean {

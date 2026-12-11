@@ -190,9 +190,21 @@ export function splitIntoModules(
       [
         ...(index === last
           ? mainHeader
-          : members.some(({ text }) => /\bprintf\(/.test(text))
-            ? ["extern printf(fmt: string, ...);"]
-            : []),
+          : [
+              ...(members.some(({ text }) => /\bprintf\(/.test(text))
+                ? ["extern printf(fmt: string, ...);"]
+                : []),
+              // Library imports go to the modules that use what they bring.
+              ...mainHeader.filter((line) => {
+                const imported = /^import \[(\w+)\] from "std\//.exec(line);
+                return (
+                  imported &&
+                  members.some(({ text }) =>
+                    new RegExp(`\\b${imported[1]}\\b`).test(text),
+                  )
+                );
+              }),
+            ]),
         ...imports,
         ...body,
         ...exports,
