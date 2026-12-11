@@ -1316,7 +1316,10 @@ describe("TypeChecker", () => {
       join(process.cwd(), "compiler/middleend/TypeChecker.ts"),
       "utf8",
     );
-    const functionCase = source.indexOf('case "FunctionDecl":');
+    const functionCase = source.indexOf(
+      'case "FunctionDecl":',
+      source.indexOf("public hoistDeclaration("),
+    );
     const typeAliasCase = source.indexOf('case "TypeAlias":', functionCase);
 
     expect(functionCase).toBeGreaterThanOrEqual(0);

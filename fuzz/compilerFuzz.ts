@@ -37,6 +37,13 @@ import {
 export const DEFAULT_MIN_TOKENS = 20;
 export const DEFAULT_MAX_TOKENS = 100;
 
+/**
+ * Limit for one compile-and-run command. An optimized build of a large program
+ * takes tens of seconds when other jobs share the machine, so only a real hang
+ * may reach it.
+ */
+const COMMAND_TIMEOUT_MS = 180_000;
+
 const KEYWORDS = [
   "global",
   "local",
@@ -2067,7 +2074,7 @@ function runBplHostedWasm(
       "-o",
       wasmPath,
     ],
-    { cwd, encoding: "utf8", timeout: 60000 },
+    { cwd, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS },
   );
   if (build.status !== 0) {
     return {
@@ -2131,7 +2138,7 @@ function runBplCommand(
   const result = spawnSync("bun", args, {
     cwd,
     encoding: "utf8",
-    timeout: 30000,
+    timeout: COMMAND_TIMEOUT_MS,
     env: sanitizer
       ? {
           ...process.env,
@@ -2183,7 +2190,7 @@ function runBplBuildLlvmCommand(
     {
       cwd,
       encoding: "utf8",
-      timeout: 30000,
+      timeout: COMMAND_TIMEOUT_MS,
       maxBuffer: 1024 * 1024 * 16,
     },
   );

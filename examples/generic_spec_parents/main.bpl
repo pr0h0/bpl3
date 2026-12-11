@@ -1,5 +1,5 @@
 # Generic specs reached through other specs, parent structs and constraints.
-extern printf(fmt: string, ...);
+import printf from "std/c.bpl";
 
 spec Getter<T> {
     frame val(this: *Self) ret T;

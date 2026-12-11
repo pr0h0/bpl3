@@ -1,6 +1,6 @@
 # `*T` converted to a `*Spec` inside generic code, and specs and spec aliases
 # used as type arguments.
-extern printf(fmt: string, ...);
+import printf from "std/c.bpl";
 
 spec Scored {
     frame score(this: *Self) ret int;

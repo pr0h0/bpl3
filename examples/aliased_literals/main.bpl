@@ -2,7 +2,7 @@
 # and their fields convert like any other literal's (BUG-872, BUG-873).
 import * as n from "./shapes.bpl";
 import [AG], [AE], [AH], [ARec] from "./shapes.bpl";
-extern printf(fmt: string, ...);
+import printf from "std/c.bpl";
 struct Own {
     q: short,
     in: n.Rec,

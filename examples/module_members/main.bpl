@@ -1,7 +1,7 @@
 # Types and functions of a module used by their qualified names as parents,
 # constraints, generic calls, function values and inside lambdas.
 import * as shapes from "./shapes.bpl";
-extern printf(fmt: string, ...);
+import printf from "std/c.bpl";
 
 struct Holder {
     k: int,
