@@ -1789,49 +1789,13 @@ export abstract class StatementGenerator extends AsmGenerator {
       );
     }
 
-    let declaredInBlock: Set<string> | undefined;
-
-    const collectDestructuringNames = (pattern: AST.DestructuringPattern[]) => {
-      for (const item of pattern) {
-        if (Array.isArray(item)) {
-          collectDestructuringNames(item);
-        } else {
-          const declaredNames = (declaredInBlock ??= new Set<string>());
-          declaredNames.add(item.name);
-        }
-      }
-    };
-
-    // Scan for variable declarations in this block (shallow scan)
-    for (const stmt of block.statements) {
-      if (stmt.kind === "VariableDecl") {
-        const decl = stmt as AST.VariableDecl;
-        if (typeof decl.name === "string") {
-          const declaredNames = (declaredInBlock ??= new Set<string>());
-          declaredNames.add(decl.name);
-        } else {
-          collectDestructuringNames(decl.name);
-        }
-      }
-    }
-
-    // Save state of variables that will be modified
-    let savedPointers: Map<string, string> | undefined;
-    let savedTypes: Map<string, AST.TypeNode> | undefined;
-
-    if (declaredInBlock) {
-      savedPointers = new Map<string, string>();
-      savedTypes = new Map<string, AST.TypeNode>();
-
-      for (const name of declaredInBlock) {
-        if (this.localPointers.has(name)) {
-          savedPointers.set(name, this.localPointers.get(name)!);
-        }
-        if (this.localTypes.has(name)) {
-          savedTypes.set(name, this.localTypes.get(name)!);
-        }
-      }
-    }
+    const restoreBindings = this.saveBindings(
+      block.statements.flatMap((stmt) =>
+        stmt.kind === "VariableDecl"
+          ? this.collectDeclaredNames(stmt as AST.VariableDecl)
+          : [],
+      ),
+    );
 
     // Generate statements
     for (const stmt of block.statements) {
@@ -1845,27 +1809,7 @@ export abstract class StatementGenerator extends AsmGenerator {
       }
     }
 
-    // Restore state
-    if (declaredInBlock) {
-      const blockSavedPointers = savedPointers!;
-      const blockSavedTypes = savedTypes!;
-
-      for (const name of declaredInBlock) {
-        // Restore pointer
-        if (blockSavedPointers.has(name)) {
-          this.localPointers.set(name, blockSavedPointers.get(name)!);
-        } else {
-          this.localPointers.delete(name);
-        }
-
-        // Restore type
-        if (blockSavedTypes.has(name)) {
-          this.localTypes.set(name, blockSavedTypes.get(name)!);
-        } else {
-          this.localTypes.delete(name);
-        }
-      }
-    }
+    restoreBindings();
 
     // Generate deferred statements (LIFO)
     const scope = this.scopeStack.pop()!;
@@ -3106,21 +3050,40 @@ export abstract class StatementGenerator extends AsmGenerator {
     return current;
   }
 
+  /**
+   * Remembers what `names` refer to before a scope declares them. The returned
+   * function restores that at the scope's end, so a name is again the outer
+   * local, or no local at all when it named a global or nothing.
+   */
+  private saveBindings(names: readonly string[]): () => void {
+    const saved = names.map((name) => ({
+      name,
+      isLocal: this.locals.has(name),
+      pointer: this.localPointers.get(name),
+      type: this.localTypes.get(name),
+    }));
+    return () => {
+      for (const { name, isLocal, pointer, type } of saved) {
+        if (isLocal) this.locals.add(name);
+        else this.locals.delete(name);
+        if (pointer !== undefined) this.localPointers.set(name, pointer);
+        else this.localPointers.delete(name);
+        if (type !== undefined) this.localTypes.set(name, type);
+        else this.localTypes.delete(name);
+      }
+    };
+  }
+
   protected generateLoop(stmt: AST.LoopStmt) {
     // A variable declared in the init belongs to the loop, so a name it
     // shadows is restored afterwards. Without this the outer binding keeps
     // pointing at the loop's storage, and a parameter shadowed here is read
     // as the wrong type once the loop ends.
-    const initNames: string[] =
+    const restoreBindings = this.saveBindings(
       stmt.init?.kind === "VariableDecl"
         ? this.collectDeclaredNames(stmt.init as AST.VariableDecl)
-        : [];
-    const savedInitPointers = new Map<string, string | undefined>();
-    const savedInitTypes = new Map<string, AST.TypeNode | undefined>();
-    for (const name of initNames) {
-      savedInitPointers.set(name, this.localPointers.get(name));
-      savedInitTypes.set(name, this.localTypes.get(name));
-    }
+        : [],
+    );
 
     const snapshotted = this.snapshotLoopGlobals(stmt);
 
@@ -3177,15 +3140,7 @@ export abstract class StatementGenerator extends AsmGenerator {
 
     this.loopStack.pop();
 
-    for (const name of initNames) {
-      const pointer = savedInitPointers.get(name);
-      if (pointer === undefined) this.localPointers.delete(name);
-      else this.localPointers.set(name, pointer);
-
-      const type = savedInitTypes.get(name);
-      if (type === undefined) this.localTypes.delete(name);
-      else this.localTypes.set(name, type);
-    }
+    restoreBindings();
     for (const global of snapshotted) this.loopGlobalSnapshots.delete(global);
     this.emit(`${endLabel}:`);
   }

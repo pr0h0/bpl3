@@ -4,6 +4,17 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-869: A global used in `defer` after a block that shadowed it
+
+**Status**: Fixed
+
+After a block or loop header declared a local with the name of a global, the
+code generator still counted the name as a local of the function. A later
+`defer` using the global captured that local, and the program failed with "use
+of undefined value '%total_ptr'". The end of a scope now restores whether the
+name is a local, along with its storage and type. Found by the endless fuzz
+campaign; `examples/shadowed_initializer` covers it.
+
 ### BUG-868: Optimized WebAssembly called C functions it does not have
 
 **Status**: Fixed

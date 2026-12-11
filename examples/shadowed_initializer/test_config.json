@@ -1,3 +1,11 @@
 {
-  "expectedOutput": ["inner 100", "outer 99", "count 10", "deferred 3"]
+  "expectedOutput": [
+    "tuple 7 9",
+    "loop 0",
+    "globals 6 8",
+    "inner 100",
+    "outer 99",
+    "count 10",
+    "deferred 3"
+  ]
 }
