@@ -5,7 +5,11 @@ import * as AST from "../common/AST";
 import { CompilerError } from "../common/CompilerError";
 import { isConstantArrayStorage } from "../common/ArrayElementStorage";
 import { lowerImplicitConversion } from "./lowering/ImplicitConversions";
-import { TypeUtils, implicitlyAddressesConstant } from "./TypeUtils";
+import {
+  TypeUtils,
+  implicitlyAddressesConstant,
+  nominalType,
+} from "./TypeUtils";
 import {
   rejectConstantOperatorAddress,
   type OperatorOverloadRejections,
@@ -765,10 +769,9 @@ function handleEnumVariantCall(
 
   // Return specialized type if generics were inferred
   if (enumDecl.genericParams && typeMap.size > 0) {
-    return {
-      kind: "BasicType",
-      name: enumDecl.name,
-      genericArgs: enumDecl.genericParams.map(
+    return nominalType(
+      enumDecl,
+      enumDecl.genericParams.map(
         (p) =>
           typeMap.get(p.name) ||
           ({
@@ -777,10 +780,8 @@ function handleEnumVariantCall(
             location: expr.location,
           } as AST.TypeNode),
       ),
-      pointerDepth: 0,
-      arrayDimensions: [],
-      location: expr.location,
-    };
+      expr.location,
+    );
   }
 
   return calleeType;
@@ -881,15 +882,11 @@ export function checkMember(
       }
 
       if (symbol && symbol.kind === "Struct") {
-        effectiveObjectType = {
-          kind: "BasicType",
-          name: symbol.name,
-          genericArgs: [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: objectType.location,
-          resolvedDeclaration: symbol.declaration as AST.StructDecl,
-        };
+        effectiveObjectType = nominalType(
+          symbol.declaration as AST.StructDecl,
+          [],
+          objectType.location,
+        );
       }
     }
   }
@@ -929,15 +926,7 @@ export function checkMember(
       const enumDecl = symbol.declaration as AST.EnumDecl;
       return {
         kind: "MetaType",
-        type: {
-          kind: "BasicType",
-          name: enumDecl.name,
-          genericArgs: [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: expr.location,
-          resolvedDeclaration: enumDecl,
-        },
+        type: nominalType(enumDecl, [], expr.location),
         location: expr.location,
       } as any;
     }
@@ -954,15 +943,11 @@ export function checkMember(
     if (symbol.kind === "Struct") {
       return {
         kind: "MetaType",
-        type: {
-          kind: "BasicType",
-          name: symbol.name,
-          genericArgs: [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: expr.location,
-          resolvedDeclaration: symbol.declaration,
-        },
+        type: nominalType(
+          symbol.declaration as AST.StructDecl,
+          [],
+          expr.location,
+        ),
         location: expr.location,
       } as any;
     }
@@ -1024,14 +1009,11 @@ export function checkMember(
         };
 
         // Return the enum type - variant construction returns enum type
-        return {
-          kind: "BasicType",
-          name: innerType.name,
-          genericArgs: innerType.genericArgs || [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: expr.location,
-        };
+        return nominalType(
+          enumDecl,
+          innerType.genericArgs || [],
+          expr.location,
+        );
       }
       // If not a variant, fall through to check for methods (handled below)
     }

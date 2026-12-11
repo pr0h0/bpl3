@@ -735,6 +735,18 @@ function peg$parse(input, options) {
         expr = index(expr, post.index, mergeLocToEndPos(expr.location, post.endPos));
       } else if (post.type === "member") {
         expr = member(expr, post.property, mergeLocToEndPos(expr.location, post.endPos));
+      } else if (post.type === "qualifiedStruct") {
+        // `module.Box<int> { v: 1 }`
+        const qualifiers = [];
+        let base = expr;
+        while (base.kind === "Member" && typeof base.property === "string") {
+          qualifiers.unshift(base.property);
+          base = base.object;
+        }
+        if (base.kind !== "Identifier") {
+          error("A struct literal requires a struct name before its fields");
+        }
+        expr = structLiteral([base.name, ...qualifiers].join("."), post.fields, mergeLocToEndPos(expr.location, post.endPos), post.genericArgs);
       } else if (post.type === "enumStructVariant") {
         // For enum struct variant like Shape.Circle { radius: 5.0 }
         // expr should be an Identifier (enum name)
@@ -765,8 +777,10 @@ function peg$parse(input, options) {
     }
     return expr;
   }
-  function peg$f117(args) {
-    return { type: "generic", genericArgs: args };
+  function peg$f117(args, fields) {
+    return fields
+      ? { type: "qualifiedStruct", genericArgs: args, fields }
+      : { type: "generic", genericArgs: args };
   }
   function peg$f118(args) {
     return { type: "call", args: args || [] };
@@ -786,13 +800,14 @@ function peg$parse(input, options) {
   function peg$f123(op) {
     return { type: "postfixUnary", operator: op, operatorType: operatorTypeMap[op] || "Unknown" };
   }
-  function peg$f124(head, tail) {
+  function peg$f124(fields) {    return fields || [];  }
+  function peg$f125(head, tail) {
     return collectTailIndex(head, tail, 3);
   }
-  function peg$f125(head, tail) {
+  function peg$f126(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f126(elems) {
+  function peg$f127(elems) {
     const loc = location();
     if (!elems) {
       return literal(null, "()", "unit", loc);
@@ -804,53 +819,53 @@ function peg$parse(input, options) {
     if (elems.length === 1) return group(elems[0], loc);
     return tupleLiteral(elems, loc);
   }
-  function peg$f127(head, tail) {
+  function peg$f128(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f128(type, expr) {
+  function peg$f129(type, expr) {
     return castNode(type, expr, location());
   }
-  function peg$f129(type) {    return sizeofNode(type, location());  }
-  function peg$f130(arg) {    return sizeofNode(arg, location());  }
-  function peg$f131(expr) {    return sizeofNode(expr, location());  }
-  function peg$f132(type) {    return typeOfNode(type, location());  }
-  function peg$f133(arg) {    return typeOfNode(arg, location());  }
-  function peg$f134(type, member) {    return offsetofNode(type, member, location());  }
-  function peg$f135(type, val) {    return matchNode(type, val, location());  }
-  function peg$f136(value, arms) {
+  function peg$f130(type) {    return sizeofNode(type, location());  }
+  function peg$f131(arg) {    return sizeofNode(arg, location());  }
+  function peg$f132(expr) {    return sizeofNode(expr, location());  }
+  function peg$f133(type) {    return typeOfNode(type, location());  }
+  function peg$f134(arg) {    return typeOfNode(arg, location());  }
+  function peg$f135(type, member) {    return offsetofNode(type, member, location());  }
+  function peg$f136(type, val) {    return matchNode(type, val, location());  }
+  function peg$f137(value, arms) {
     return matchExpr(value, arms || [], location());
   }
-  function peg$f137(head, tail) {
+  function peg$f138(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f138(pattern, guard, body) {
+  function peg$f139(pattern, guard, body) {
     const guardExpr = guard ? guard[3] : undefined;
     return matchArm(pattern, guardExpr, body, location());
   }
-  function peg$f139() {    return patternWildcard(location());  }
-  function peg$f140(patterns) {
+  function peg$f140() {    return patternWildcard(location());  }
+  function peg$f141(patterns) {
     return patternTuple(patterns, location());
   }
-  function peg$f141(head, tail) {
+  function peg$f142(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f142(retType, body) {
+  function peg$f143(retType, body) {
     return lambdaExpression([], retType ? retType[2] : null, body, location());
   }
-  function peg$f143(params, retType, body) {
+  function peg$f144(params, retType, body) {
     return lambdaExpression(params || [], retType ? retType[2] : null, body, location());
   }
-  function peg$f144(head, tail) {
+  function peg$f145(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f145(name, type) {
-    return { name, type: type ? type[2] : null, location: location() };
+  function peg$f146(name, type) {
+    return { kind: "LambdaParameter", name, type: type ? type[2] : null, location: location() };
   }
-  function peg$f146(expr) {
+  function peg$f147(expr) {
     // Wrap expression in a block with return statement
     return { kind: "Block", statements: [{ kind: "Return", value: expr, location: location() }], location: location() };
   }
-  function peg$f147(lit) {
+  function peg$f148(lit) {
     // A negative number literal (`-3`, `-1.5`), as in switch case labels.
     const negated = literal(
       typeof lit.value === "bigint" ? -lit.value : -lit.value,
@@ -860,20 +875,20 @@ function peg$parse(input, options) {
     );
     return patternLiteral(negated, location());
   }
-  function peg$f148(lit) {
+  function peg$f149(lit) {
          return patternLiteral(lit, location());
   }
-  function peg$f149(name) {    return patternIdentifier(name, location());  }
-  function peg$f150(name, gen) {
+  function peg$f150(name) {    return patternIdentifier(name, location());  }
+  function peg$f151(name, gen) {
     return { name: name, genericArgs: gen || [] };
   }
-  function peg$f151(enumName, rest) {
+  function peg$f152(enumName, rest) {
          // Ensure there's at least one dot (in qualified identifier or explicit)
          return (enumName.genericArgs && enumName.genericArgs.length > 0) ||
                 rest !== null ||
                 enumName.name.includes(".");
   }
-  function peg$f152(enumName, rest) {
+  function peg$f153(enumName, rest) {
     let name = enumName.name;
     let generics = enumName.genericArgs;
     let variant = "";
@@ -894,7 +909,7 @@ function peg$parse(input, options) {
 
     return patternEnum(name, generics, variant, location());
   }
-  function peg$f153(enumName, rest, bindings) {
+  function peg$f154(enumName, rest, bindings) {
     let name = enumName.name;
     let generics = enumName.genericArgs;
     let variant = "";
@@ -919,7 +934,7 @@ function peg$parse(input, options) {
     }
     return patternEnumTuple(name, generics, variant, bindings || [], location());
   }
-  function peg$f154(enumName, rest, fields) {
+  function peg$f155(enumName, rest, fields) {
     let name = enumName.name;
     let generics = enumName.genericArgs;
     let variant = "";
@@ -944,40 +959,40 @@ function peg$parse(input, options) {
     }
     return patternEnumStruct(name, generics, variant, fields || [], location());
   }
-  function peg$f155(head, tail) {
-    return [head, ...tail.map(t => t[3])];
-  }
   function peg$f156(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f157(fieldName, pattern) {
+  function peg$f157(head, tail) {
+    return [head, ...tail.map(t => t[3])];
+  }
+  function peg$f158(fieldName, pattern) {
     // A name binds the field; `_` ignores it; any other pattern must match it.
     if (pattern.kind === "PatternIdentifier") return { fieldName, binding: pattern.name };
     if (pattern.kind === "PatternWildcard") return { fieldName, binding: "_" };
     return { fieldName, binding: "_", pattern };
   }
-  function peg$f158(elems) {
+  function peg$f159(elems) {
     return arrayLiteral(elems || [], location());
   }
-  function peg$f159(head, tail) {    return [head, ...tail.map(t => t[3])];  }
-  function peg$f160(name, gen, fields) {
+  function peg$f160(head, tail) {    return [head, ...tail.map(t => t[3])];  }
+  function peg$f161(name, gen, fields) {
     return structLiteral(name, fields || [], location(), gen || []);
   }
-  function peg$f161(head, tail) {
+  function peg$f162(head, tail) {
     return collectTailIndex(head, tail, 3);
   }
-  function peg$f162(key, value) {    return { name: key, value };  }
-  function peg$f164(name) {
+  function peg$f163(key, value) {    return { name: key, value };  }
+  function peg$f165(name) {
     return name;
   }
-  function peg$f165() {    return literal(true, "true", "bool", location());  }
-  function peg$f166() {    return literal(false, "false", "bool", location());  }
-  function peg$f167() {    return literal(null, "nullptr", "nullptr", location());  }
-  function peg$f168(raw) {    return literal(parseNumber(raw), raw, "number", location());  }
-  function peg$f169(raw) {
+  function peg$f166() {    return literal(true, "true", "bool", location());  }
+  function peg$f167() {    return literal(false, "false", "bool", location());  }
+  function peg$f168() {    return literal(null, "nullptr", "nullptr", location());  }
+  function peg$f169(raw) {    return literal(parseNumber(raw), raw, "number", location());  }
+  function peg$f170(raw) {
          return literal(decodeString(raw), raw, "string", location());
   }
-  function peg$f170(raw) {
+  function peg$f171(raw) {
          const parsed = parseChar(raw);
          if (parsed.length !== 1) {
            if (/^'\\[^xu]'$/.test(raw)) {
@@ -987,10 +1002,10 @@ function peg$parse(input, options) {
          }
          return literal(parsed, raw, "char", location());
   }
-  function peg$f171(head, tail) {
+  function peg$f172(head, tail) {
     return collectTailIndex(head, tail, 3);
   }
-  function peg$f172(attrs, isConstPrefix, isVariadicPrefix, name, isConstType, isVariadicSuffix, type) {
+  function peg$f173(attrs, isConstPrefix, isVariadicPrefix, name, isConstType, isVariadicSuffix, type) {
     const isVariadic = !!isVariadicPrefix || !!isVariadicSuffix;
     const attributes = attrs ? attrs[0] : undefined;
 
@@ -1022,23 +1037,23 @@ function peg$parse(input, options) {
       location: location(),
     };
   }
-  function peg$f173(head, tail) {
+  function peg$f174(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f174(name, constraint) {
+  function peg$f175(name, constraint) {
     return { name, constraint: constraint ? constraint[3] : undefined };
   }
-  function peg$f175(head, tail) {
+  function peg$f176(head, tail) {
     return [head, ...tail.map(t => t[3])];
   }
-  function peg$f176(type) {    return { returnType: type };  }
-  function peg$f177(isConst, t) {
+  function peg$f177(type) {    return { returnType: type };  }
+  function peg$f178(isConst, t) {
     if (isConst) {
       t.isConst = true;
     }
     return t;
   }
-  function peg$f178(t, arr) {
+  function peg$f179(t, arr) {
     if (arr.length > 0) {
       if (!t.arrayDimensions) {
         t.arrayDimensions = [];
@@ -1047,34 +1062,34 @@ function peg$parse(input, options) {
     }
     return t;
   }
-  function peg$f179(ret, params, arr) {
+  function peg$f180(ret, params, arr) {
          const t = functionType(ret, params || [], location());
          t.arrayDimensions = arr.length ? arr.map(a => a) : [];
          return t;
   }
-  function peg$f180(ret, params, arr) {
+  function peg$f181(ret, params, arr) {
          const t = lambdaType(ret, params || [], location());
          t.arrayDimensions = arr.length ? arr.map(a => a) : [];
          return t;
   }
-  function peg$f181(head, tail) {    return [head, ...tail.map(t => t[3])];  }
-  function peg$f182(head, tail, arr) {
+  function peg$f182(head, tail) {    return [head, ...tail.map(t => t[3])];  }
+  function peg$f183(head, tail, arr) {
     const types = [head, ...tail.map(t => t[3])];
     const t = tupleType(types, location());
     t.arrayDimensions = arr.length ? arr.map(a => a) : [];
     return t;
   }
-  function peg$f183(ptrs, name, gen, arr) {
+  function peg$f184(ptrs, name, gen, arr) {
     const pointerDepth = ptrs ? ptrs.length : 0;
     const genericArgs = gen ? gen : [];
     const arrayDimensions = arr.length ? arr.map(a => a) : [];
     return basicType(name, genericArgs, pointerDepth, arrayDimensions, location());
   }
-  function peg$f184() {    return "Self";  }
-  function peg$f185(head, tail) {    return [head, ...tail.map(t => t[3])].join(".");  }
-  function peg$f186(sign, size) {    return sign ? -size.value : size.value;  }
-  function peg$f187() {    return null;  }
-  function peg$f188(c) {
+  function peg$f185() {    return "Self";  }
+  function peg$f186(head, tail) {    return [head, ...tail.map(t => t[3])].join(".");  }
+  function peg$f187(sign, size) {    return sign ? -size.value : size.value;  }
+  function peg$f188() {    return null;  }
+  function peg$f189(c) {
     if (options && options.comments) {
       const loc = location();
       options.comments.push({
@@ -1088,15 +1103,15 @@ function peg$parse(input, options) {
     }
     return c;
   }
-  function peg$f189(parts) {
+  function peg$f190(parts) {
     return {
       kind: "InterpolatedString",
       parts: parts,
       location: location()
     };
   }
-  function peg$f190(expr) {    return expr;  }
-  function peg$f191(text) {
+  function peg$f191(expr) {    return expr;  }
+  function peg$f192(text) {
     // Same escapes as a string literal (R-LEX-8), plus \` and \$.
     const unescaped = text.replace(/\\([\s\S])/g, (escape, c) =>
       c === "`" || c === "$" ? c : escape,
@@ -7205,8 +7220,12 @@ function peg$parse(input, options) {
           if (peg$collectExpected && peg$silentFails === 0) { peg$fail(peg$e71); }
         }
         if (s5 !== peg$FAILED) {
+          s6 = peg$parseQualifiedStructFields();
+          if (s6 === peg$FAILED) {
+            s6 = null;
+          }
           peg$savedPos = s0;
-          s0 = peg$f117(s3);
+          s0 = peg$f117(s3, s6);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -7443,6 +7462,47 @@ function peg$parse(input, options) {
     return s0;
   }
 
+  function peg$parseQualifiedStructFields() {
+    let s0, s1, s2, s3, s4, s5, s6;
+
+    s0 = peg$currPos;
+    s1 = peg$parse_();
+    if (input.charCodeAt(peg$currPos) === 123) {
+      s2 = peg$c9;
+      peg$currPos++;
+    } else {
+      s2 = peg$FAILED;
+      if (peg$collectExpected && peg$silentFails === 0) { peg$fail(peg$e11); }
+    }
+    if (s2 !== peg$FAILED) {
+      s3 = peg$parse_();
+      s4 = peg$parseStructLiteralFields();
+      if (s4 === peg$FAILED) {
+        s4 = null;
+      }
+      s5 = peg$parse_();
+      if (input.charCodeAt(peg$currPos) === 125) {
+        s6 = peg$c0;
+        peg$currPos++;
+      } else {
+        s6 = peg$FAILED;
+        if (peg$collectExpected && peg$silentFails === 0) { peg$fail(peg$e1); }
+      }
+      if (s6 !== peg$FAILED) {
+        peg$savedPos = s0;
+        s0 = peg$f124(s4);
+      } else {
+        peg$currPos = s0;
+        s0 = peg$FAILED;
+      }
+    } else {
+      peg$currPos = s0;
+      s0 = peg$FAILED;
+    }
+
+    return s0;
+  }
+
   function peg$parsePostfixTrivia() {
     let s0, s1, s2, s3;
 
@@ -7561,7 +7621,7 @@ function peg$parse(input, options) {
         s4 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f124(s1, s2);
+      s0 = peg$f125(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -7627,7 +7687,7 @@ function peg$parse(input, options) {
         }
       }
       peg$savedPos = s0;
-      s0 = peg$f125(s1, s2);
+      s0 = peg$f126(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -7719,7 +7779,7 @@ function peg$parse(input, options) {
       }
       if (s5 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f126(s3);
+        s0 = peg$f127(s3);
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -7800,7 +7860,7 @@ function peg$parse(input, options) {
         s4 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f127(s1, s2);
+      s0 = peg$f128(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -7858,7 +7918,7 @@ function peg$parse(input, options) {
                 }
                 if (s13 !== peg$FAILED) {
                   peg$savedPos = s0;
-                  s0 = peg$f128(s5, s11);
+                  s0 = peg$f129(s5, s11);
                 } else {
                   peg$currPos = s0;
                   s0 = peg$FAILED;
@@ -7937,7 +7997,7 @@ function peg$parse(input, options) {
               }
               if (s11 !== peg$FAILED) {
                 peg$savedPos = s0;
-                s0 = peg$f129(s5);
+                s0 = peg$f130(s5);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -7991,7 +8051,7 @@ function peg$parse(input, options) {
             }
             if (s7 !== peg$FAILED) {
               peg$savedPos = s0;
-              s0 = peg$f130(s5);
+              s0 = peg$f131(s5);
             } else {
               peg$currPos = s0;
               s0 = peg$FAILED;
@@ -8034,7 +8094,7 @@ function peg$parse(input, options) {
               }
               if (s7 !== peg$FAILED) {
                 peg$savedPos = s0;
-                s0 = peg$f131(s5);
+                s0 = peg$f132(s5);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -8103,7 +8163,7 @@ function peg$parse(input, options) {
               }
               if (s11 !== peg$FAILED) {
                 peg$savedPos = s0;
-                s0 = peg$f132(s5);
+                s0 = peg$f133(s5);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -8157,7 +8217,7 @@ function peg$parse(input, options) {
             }
             if (s7 !== peg$FAILED) {
               peg$savedPos = s0;
-              s0 = peg$f133(s5);
+              s0 = peg$f134(s5);
             } else {
               peg$currPos = s0;
               s0 = peg$FAILED;
@@ -8219,7 +8279,7 @@ function peg$parse(input, options) {
               }
               if (s11 !== peg$FAILED) {
                 peg$savedPos = s0;
-                s0 = peg$f134(s5, s9);
+                s0 = peg$f135(s5, s9);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -8300,7 +8360,7 @@ function peg$parse(input, options) {
                 }
                 if (s13 !== peg$FAILED) {
                   peg$savedPos = s0;
-                  s0 = peg$f135(s5, s11);
+                  s0 = peg$f136(s5, s11);
                 } else {
                   peg$currPos = s0;
                   s0 = peg$FAILED;
@@ -8384,7 +8444,7 @@ function peg$parse(input, options) {
               }
               if (s13 !== peg$FAILED) {
                 peg$savedPos = s0;
-                s0 = peg$f136(s5, s11);
+                s0 = peg$f137(s5, s11);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -8481,7 +8541,7 @@ function peg$parse(input, options) {
         s4 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f137(s1, s2);
+      s0 = peg$f138(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -8530,7 +8590,7 @@ function peg$parse(input, options) {
         s7 = peg$parseMatchArmBody();
         if (s7 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f138(s1, s3, s7);
+          s0 = peg$f139(s1, s3, s7);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -8614,7 +8674,7 @@ function peg$parse(input, options) {
       }
       if (s2 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f139();
+        s0 = peg$f140();
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -8652,7 +8712,7 @@ function peg$parse(input, options) {
         }
         if (s5 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f140(s3);
+          s0 = peg$f141(s3);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -8726,7 +8786,7 @@ function peg$parse(input, options) {
         }
       }
       peg$savedPos = s0;
-      s0 = peg$f141(s1, s2);
+      s0 = peg$f142(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -8789,7 +8849,7 @@ function peg$parse(input, options) {
           s9 = peg$parseLambdaBody();
           if (s9 !== peg$FAILED) {
             peg$savedPos = s0;
-            s0 = peg$f142(s7, s9);
+            s0 = peg$f143(s7, s9);
           } else {
             peg$currPos = s0;
             s0 = peg$FAILED;
@@ -8860,7 +8920,7 @@ function peg$parse(input, options) {
           s9 = peg$parseLambdaBody();
           if (s9 !== peg$FAILED) {
             peg$savedPos = s0;
-            s0 = peg$f143(s3, s7, s9);
+            s0 = peg$f144(s3, s7, s9);
           } else {
             peg$currPos = s0;
             s0 = peg$FAILED;
@@ -8935,7 +8995,7 @@ function peg$parse(input, options) {
         }
       }
       peg$savedPos = s0;
-      s0 = peg$f144(s1, s2);
+      s0 = peg$f145(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -8977,7 +9037,7 @@ function peg$parse(input, options) {
         s3 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f145(s1, s3);
+      s0 = peg$f146(s1, s3);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -8995,7 +9055,7 @@ function peg$parse(input, options) {
       s1 = peg$parseAssignment();
       if (s1 !== peg$FAILED) {
         peg$savedPos = s0;
-        s1 = peg$f146(s1);
+        s1 = peg$f147(s1);
       }
       s0 = s1;
     }
@@ -9019,7 +9079,7 @@ function peg$parse(input, options) {
       s3 = peg$parseNumberLiteral();
       if (s3 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f147(s3);
+        s0 = peg$f148(s3);
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -9045,7 +9105,7 @@ function peg$parse(input, options) {
       }
       if (s1 !== peg$FAILED) {
         peg$savedPos = s0;
-        s1 = peg$f148(s1);
+        s1 = peg$f149(s1);
       }
       s0 = s1;
     }
@@ -9060,7 +9120,7 @@ function peg$parse(input, options) {
     s1 = peg$parseIdentifier();
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f149(s1);
+      s1 = peg$f150(s1);
     }
     s0 = s1;
 
@@ -9078,7 +9138,7 @@ function peg$parse(input, options) {
         s2 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f150(s1, s2);
+      s0 = peg$f151(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -9120,7 +9180,7 @@ function peg$parse(input, options) {
         s2 = null;
       }
       peg$savedPos = peg$currPos;
-      s3 = peg$f151(s1, s2);
+      s3 = peg$f152(s1, s2);
       if (s3) {
         s3 = undefined;
       } else {
@@ -9154,7 +9214,7 @@ function peg$parse(input, options) {
         }
         if (s4 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f152(s1, s2);
+          s0 = peg$f153(s1, s2);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -9227,7 +9287,7 @@ function peg$parse(input, options) {
         }
         if (s8 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f153(s1, s2, s6);
+          s0 = peg$f154(s1, s2, s6);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -9300,7 +9360,7 @@ function peg$parse(input, options) {
         }
         if (s8 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f154(s1, s2, s6);
+          s0 = peg$f155(s1, s2, s6);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -9374,7 +9434,7 @@ function peg$parse(input, options) {
         }
       }
       peg$savedPos = s0;
-      s0 = peg$f155(s1, s2);
+      s0 = peg$f156(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -9451,7 +9511,7 @@ function peg$parse(input, options) {
         s4 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f156(s1, s2);
+      s0 = peg$f157(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -9479,7 +9539,7 @@ function peg$parse(input, options) {
         s5 = peg$parsePattern();
         if (s5 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f157(s1, s5);
+          s0 = peg$f158(s1, s5);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -9523,7 +9583,7 @@ function peg$parse(input, options) {
       }
       if (s5 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f158(s3);
+        s0 = peg$f159(s3);
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -9604,7 +9664,7 @@ function peg$parse(input, options) {
         s4 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f159(s1, s2);
+      s0 = peg$f160(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -9661,7 +9721,7 @@ function peg$parse(input, options) {
         }
         if (s8 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f160(s1, s2, s6);
+          s0 = peg$f161(s1, s2, s6);
           if (!peg$collectExpected && !peg$hasBplCommentMarker) {
             peg$bplLastStructLiteralStart = startPos;
             peg$bplLastStructLiteralEnd = peg$currPos;
@@ -9751,7 +9811,7 @@ function peg$parse(input, options) {
         s4 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f161(s1, s2);
+      s0 = peg$f162(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -9779,7 +9839,7 @@ function peg$parse(input, options) {
         s5 = peg$parseAssignment();
         if (s5 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f162(s1, s5);
+          s0 = peg$f163(s1, s5);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -9916,7 +9976,7 @@ function peg$parse(input, options) {
     s1 = peg$parseK_true();
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f165();
+      s1 = peg$f166();
     }
     s0 = s1;
     if (s0 === peg$FAILED) {
@@ -9924,7 +9984,7 @@ function peg$parse(input, options) {
       s1 = peg$parseK_false();
       if (s1 !== peg$FAILED) {
         peg$savedPos = s0;
-        s1 = peg$f166();
+        s1 = peg$f167();
       }
       s0 = s1;
     }
@@ -9942,7 +10002,7 @@ function peg$parse(input, options) {
     }
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f167();
+      s1 = peg$f168();
     }
     s0 = s1;
 
@@ -9962,7 +10022,7 @@ function peg$parse(input, options) {
     }
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f168(s1);
+      s1 = peg$f169(s1);
     }
     s0 = s1;
 
@@ -9999,7 +10059,7 @@ function peg$parse(input, options) {
     const raw = peg$scanBplStringLiteral();
     if (raw === peg$FAILED) return peg$FAILED;
     peg$savedPos = startPos;
-    return peg$f169(raw);
+    return peg$f170(raw);
   }
 
   function peg$parseStringLiteralDetailed() {
@@ -10117,7 +10177,7 @@ function peg$parse(input, options) {
     }
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f169(s1);
+      s1 = peg$f170(s1);
     }
     s0 = s1;
 
@@ -10248,7 +10308,7 @@ function peg$parse(input, options) {
     }
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f170(s1);
+      s1 = peg$f171(s1);
     }
     s0 = s1;
 
@@ -10391,7 +10451,7 @@ function peg$parse(input, options) {
         }
       }
       peg$savedPos = s0;
-      s0 = peg$f171(s1, s2);
+      s0 = peg$f172(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -10466,7 +10526,7 @@ function peg$parse(input, options) {
           s14 = null;
         }
         peg$savedPos = s0;
-        s0 = peg$f172(s1, s2, s4, s6, s10, s12, s14);
+        s0 = peg$f173(s1, s2, s4, s6, s10, s12, s14);
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -10554,7 +10614,7 @@ function peg$parse(input, options) {
         }
         if (s6 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f173(s3, s4);
+          s0 = peg$f174(s3, s4);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -10604,7 +10664,7 @@ function peg$parse(input, options) {
         s2 = null;
       }
       peg$savedPos = s0;
-      s0 = peg$f174(s1, s2);
+      s0 = peg$f175(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -10688,7 +10748,7 @@ function peg$parse(input, options) {
         }
         if (s6 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f175(s3, s4);
+          s0 = peg$f176(s3, s4);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -10715,7 +10775,7 @@ function peg$parse(input, options) {
       s3 = peg$parseType();
       if (s3 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f176(s3);
+        s0 = peg$f177(s3);
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -10740,7 +10800,7 @@ function peg$parse(input, options) {
     s3 = peg$parseBaseType();
     if (s3 !== peg$FAILED) {
       peg$savedPos = s0;
-      s0 = peg$f177(s1, s3);
+      s0 = peg$f178(s1, s3);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -10802,7 +10862,7 @@ function peg$parse(input, options) {
             s7 = peg$parseArraySuffix();
           }
           peg$savedPos = s0;
-          s0 = peg$f178(s3, s6);
+          s0 = peg$f179(s3, s6);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -10875,7 +10935,7 @@ function peg$parse(input, options) {
                   s14 = peg$parseArraySuffix();
                 }
                 peg$savedPos = s0;
-                s0 = peg$f179(s4, s10, s13);
+                s0 = peg$f180(s4, s10, s13);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -10960,7 +11020,7 @@ function peg$parse(input, options) {
                   s14 = peg$parseArraySuffix();
                 }
                 peg$savedPos = s0;
-                s0 = peg$f180(s4, s10, s13);
+                s0 = peg$f181(s4, s10, s13);
               } else {
                 peg$currPos = s0;
                 s0 = peg$FAILED;
@@ -11046,7 +11106,7 @@ function peg$parse(input, options) {
         }
       }
       peg$savedPos = s0;
-      s0 = peg$f181(s1, s2);
+      s0 = peg$f182(s1, s2);
     } else {
       peg$currPos = s0;
       s0 = peg$FAILED;
@@ -11141,7 +11201,7 @@ function peg$parse(input, options) {
               s8 = peg$parseArraySuffix();
             }
             peg$savedPos = s0;
-            s0 = peg$f182(s3, s4, s7);
+            s0 = peg$f183(s3, s4, s7);
           } else {
             peg$currPos = s0;
             s0 = peg$FAILED;
@@ -11224,7 +11284,7 @@ function peg$parse(input, options) {
       s2 = peg$parseIdBoundary();
       if (s2 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f184();
+        s0 = peg$f185();
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -11335,7 +11395,7 @@ function peg$parse(input, options) {
         }
         if (s7 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f186(s3, s5);
+          s0 = peg$f187(s3, s5);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -11368,7 +11428,7 @@ function peg$parse(input, options) {
         }
         if (s3 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f187();
+          s0 = peg$f188();
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -12911,7 +12971,7 @@ function peg$parse(input, options) {
     }
     if (s1 !== peg$FAILED) {
       peg$savedPos = s0;
-      s1 = peg$f188(s1);
+      s1 = peg$f189(s1);
     }
     s0 = s1;
 
@@ -13063,7 +13123,7 @@ function peg$parse(input, options) {
       }
       if (s3 !== peg$FAILED) {
         peg$savedPos = s0;
-        s0 = peg$f189(s2);
+        s0 = peg$f190(s2);
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -13101,7 +13161,7 @@ function peg$parse(input, options) {
         }
         if (s5 !== peg$FAILED) {
           peg$savedPos = s0;
-          s0 = peg$f190(s3);
+          s0 = peg$f191(s3);
         } else {
           peg$currPos = s0;
           s0 = peg$FAILED;
@@ -13119,7 +13179,7 @@ function peg$parse(input, options) {
       s1 = peg$parseInterpolatedStringChars();
       if (s1 !== peg$FAILED) {
         peg$savedPos = s0;
-        s1 = peg$f191(s1);
+        s1 = peg$f192(s1);
       }
       s0 = s1;
     }

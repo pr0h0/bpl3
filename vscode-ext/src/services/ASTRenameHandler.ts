@@ -401,13 +401,25 @@ export class ASTRenameHandler {
     );
   }
 
-  /** Map declarations and uses to their owning match-arm binding. */
-  private patternOwners(
+  /** Map declarations and uses to their match-arm binding or lambda parameter. */
+  private bindingOwners(
     ast: AST.ASTNode,
     name: string,
-  ): Map<AST.ASTNode, AST.Pattern> {
-    const owners = new Map<AST.ASTNode, AST.Pattern>();
+  ): Map<AST.ASTNode, AST.Pattern | AST.LambdaParameter> {
+    const owners = new Map<AST.ASTNode, AST.Pattern | AST.LambdaParameter>();
     const visit = (node: AST.ASTNode): void => {
+      if (node.kind === "LambdaExpression") {
+        const lambda = node as AST.LambdaExpr;
+        const parameter = lambda.params.find((param) => param.name === name);
+        if (parameter) {
+          owners.set(parameter, parameter);
+          for (const reference of collectUnshadowedValueReferences(
+            lambda.body,
+            name,
+          ))
+            owners.set(reference, parameter);
+        }
+      }
       if (node.kind === "Match") {
         for (const arm of (node as AST.MatchExpr).arms) {
           const bindings: AST.Pattern[] = [];
@@ -458,18 +470,22 @@ export class ASTRenameHandler {
     const ast = this.astResolver.getCachedAST(filePath);
     const name = this.getSymbolName(node);
     if (!ast || !name) return [];
-    const owners = this.patternOwners(ast, name);
+    const owners = this.bindingOwners(ast, name);
     const owner = owners.get(node);
     if (owner) {
-      if (owner.kind !== "PatternIdentifier") return [];
+      if (
+        owner.kind !== "PatternIdentifier" &&
+        owner.kind !== "LambdaParameter"
+      )
+        return [];
       return [...owners].flatMap(([reference, binding]) => {
         const range =
           binding === owner ? this.getNodeRange(reference, document) : null;
         return range ? [Location.create(document.uri, range)] : [];
       });
     }
-    // Legacy collectors must never attribute pattern declarations or uses to
-    // an outer local, parameter or catch binding with the same spelling.
+    // Legacy collectors must never attribute these declarations or uses to an
+    // outer local, parameter or catch binding with the same spelling.
     const key = (range: Range): string =>
       `${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`;
     const patternRanges = new Set(
@@ -1489,10 +1505,11 @@ export class ASTRenameHandler {
 
     const patternName = this.getSymbolName(node);
     const patternOwner = patternName
-      ? this.patternOwners(ast, patternName).get(node)
+      ? this.bindingOwners(ast, patternName).get(node)
       : undefined;
     if (patternOwner) {
-      return patternOwner.kind === "PatternIdentifier"
+      return patternOwner.kind === "PatternIdentifier" ||
+        patternOwner.kind === "LambdaParameter"
         ? {
             type: "pattern-binding",
             scope: "function",
@@ -2050,6 +2067,7 @@ export class ASTRenameHandler {
       node.kind === "EnumDecl" ||
       node.kind === "VariableDecl" ||
       node.kind === "Parameter" ||
+      node.kind === "LambdaParameter" ||
       node.kind === "PatternIdentifier"
     );
   }
@@ -2263,6 +2281,8 @@ export class ASTRenameHandler {
       }
       case "Parameter":
         return (node as AST.Parameter).name;
+      case "LambdaParameter":
+        return (node as AST.LambdaParameter).name;
       case "PatternIdentifier":
         return (node as AST.PatternIdentifier).name;
       default:

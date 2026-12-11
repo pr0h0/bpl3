@@ -4,6 +4,46 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-899: Renaming a local in the editor changed a lambda's parameter uses
+
+**Status**: Fixed
+
+With `local x` outside and `|x: long| ret long { return x; }` after it,
+renaming the local also renamed the `x` in the lambda body, which then returned
+the local. A lambda's own parameter could not be renamed at all. The parser
+did not mark lambda parameters with their node kind, which also kept the linter
+from visiting their types and the editor from highlighting them.
+
+### BUG-898: A module's generic struct could not be used in a literal
+
+**Status**: Fixed
+
+`shapes.Box<int> { value: 1 }` was a syntax error, although the non-generic
+`shapes.Point { x: 1 }` worked and `shapes.Box<int>` was accepted as a type.
+
+### BUG-897: Generic types imported under an alias did not compile
+
+**Status**: Fixed
+
+With `import Result as Parsed`, `Parsed<int>.Ok(1)` ended in "Missing LLVM
+layout declaration: %struct.E", and a type argument such as `Drawn<int>` for an
+aliased spec in "use of undefined type named 'struct.Drawn'". The checker kept
+the local name in the type, which code generation does not know. A type now
+always carries its declaration and the declared name.
+
+### BUG-896: Types were identified by name across modules
+
+**Status**: Fixed
+
+When two modules declared a spec or struct under one name, or a module
+imported one under an alias, the checker confused or lost them. A struct
+implementing an aliased spec did not convert to a pointer to it or satisfy it
+as a constraint; `struct Item: ShapeItem`, where `ShapeItem` is another
+module's `Item`, was reported as "Circular inheritance detected" and its
+inherited fields and methods were not found. Parents and constraints are now bound to
+their declarations up front, and subtyping, cycle detection, overrides and the
+extern ABI check compare declarations instead of names.
+
 ### BUG-895: Struct variants could not be constructed with type arguments
 
 **Status**: Fixed

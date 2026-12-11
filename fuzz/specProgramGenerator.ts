@@ -11,6 +11,7 @@
  * All declarations share a small pool of type parameter names, so a name
  * resolved in the wrong declaration gives a wrong type rather than an error.
  */
+import { splitIntoModules } from "./moduleSplitter";
 import {
   EXPECT_MARKER,
   type GeneratedProgram,
@@ -197,7 +198,7 @@ const wrap = (value: bigint, type: TypeName): bigint => {
 
 export function generateSpecProgram(
   rng: () => number,
-  options: { wasm?: boolean } = {},
+  options: { wasm?: boolean; modules?: boolean } = {},
 ): GeneratedProgram {
   const int = (min: number, max: number) =>
     min + Math.floor(rng() * (max - min + 1));
@@ -630,18 +631,20 @@ export function generateSpecProgram(
     output.push(`r${index}=${evaluate(instance, method, argument)}`);
   }
 
-  const source = [
+  const header = [
     ...(options.wasm ? [WASM_MARKER] : []),
     "extern printf(fmt: string, ...);",
-    ...shuffled([
-      "enum Maybe<T> {\n    Some(T),\n    None,\n}",
-      ...declarations,
-      `frame main() ret int {\n${statements.map((line) => `    ${line}\n`).join("")}    return 0;\n}`,
-    ]),
-    ...output.map((line) => `${EXPECT_MARKER}${line}`),
   ];
+  const texts = shuffled([
+    "enum Maybe<T> {\n    Some(T),\n    None,\n}",
+    ...declarations,
+    `frame main() ret int {\n${statements.map((line) => `    ${line}\n`).join("")}    return 0;\n}`,
+  ]);
+  const expectations = output.map((line) => `${EXPECT_MARKER}${line}`);
   return {
-    source: `${source.join("\n")}\n`,
+    source: options.modules
+      ? splitIntoModules(texts, expectations.join("\n"), rng, header)
+      : `${[...header, ...texts, ...expectations].join("\n")}\n`,
     expectedStdout: output.map((line) => `${line}\n`).join(""),
   };
 }

@@ -16,7 +16,7 @@ import { CompilerError, DiagnosticSeverity } from "../common/CompilerError";
 import { typeCheckerLog } from "../common/Logger";
 import { TokenType } from "../frontend/TokenType";
 import { type Symbol, SymbolTable } from "./SymbolTable";
-import { TypeUtils, KNOWN_TYPES } from "./TypeUtils";
+import { TypeUtils, KNOWN_TYPES, nominalType } from "./TypeUtils";
 import {
   OPERATOR_METHOD_MAP,
   rejectConstantOperatorAddress,
@@ -507,14 +507,11 @@ export function checkIdentifier(
   if (symbol.kind === "Struct") {
     return {
       kind: "MetaType",
-      type: {
-        kind: "BasicType",
-        name: expr.name,
-        genericArgs: [],
-        pointerDepth: 0,
-        arrayDimensions: [],
-        location: expr.location,
-      },
+      type: nominalType(
+        symbol.declaration as AST.StructDecl,
+        [],
+        expr.location,
+      ),
       location: expr.location,
     } as any;
   }
@@ -531,7 +528,14 @@ export function checkIdentifier(
       } as any;
     }
   }
-  if (symbol.kind === "Enum" || symbol.kind === "TypeAlias") {
+  if (symbol.kind === "Enum") {
+    return {
+      kind: "MetaType",
+      type: nominalType(symbol.declaration as AST.EnumDecl, [], expr.location),
+      location: expr.location,
+    } as any;
+  }
+  if (symbol.kind === "TypeAlias") {
     return {
       kind: "MetaType",
       type: {
@@ -1415,14 +1419,7 @@ export function checkStructLiteral(
   }
 
   if (aliased) return { ...aliased.type, location: expr.location };
-  return {
-    kind: "BasicType",
-    name: expr.structName,
-    genericArgs: expr.genericArgs || [],
-    pointerDepth: 0,
-    arrayDimensions: [],
-    location: expr.location,
-  };
+  return nominalType(decl, expr.genericArgs ?? [], expr.location);
 }
 
 /**

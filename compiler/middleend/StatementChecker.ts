@@ -6,7 +6,12 @@
 import * as AST from "../common/AST";
 import { ENUM_VARIANT_LABELS } from "./CallChecker";
 import { CompilerError, DiagnosticSeverity } from "../common/CompilerError";
-import { INTEGER_TYPES, TypeUtils } from "./TypeUtils";
+import {
+  INTEGER_TYPES,
+  TypeUtils,
+  namesDeclaration,
+  namesSameType,
+} from "./TypeUtils";
 import {
   isImplicitIntegerToBool,
   lowerImplicitConversion,
@@ -266,7 +271,7 @@ function findReturnedArrayViewCast(
       aggregateType.genericArgs.length > 0 &&
       (aggregateType.resolvedDeclaration === variantInfo.enumDecl ||
         (aggregateType.resolvedDeclaration?.kind !== "EnumDecl" &&
-          aggregateType.name === variantInfo.enumDecl.name))
+          namesDeclaration(aggregateType, variantInfo.enumDecl)))
         ? aggregateType.genericArgs
         : variantInfo.genericArgs;
     variantInfo.enumDecl.genericParams.forEach((parameter, index) => {
@@ -1577,7 +1582,7 @@ export function checkVariableDecl(
           declaredType.kind === "BasicType" &&
           declaredType.genericArgs.length > 0 &&
           initType.kind === "BasicType" &&
-          initType.name === declaredType.name &&
+          namesSameType(initType, declaredType) &&
           (!initType.genericArgs || initType.genericArgs.length === 0)
         ) {
           // Check if initializer is an enum variant
@@ -1628,7 +1633,7 @@ export function checkVariableDecl(
             const isStructLiteralToPointer =
               resolvedDecl.kind === "BasicType" &&
               resolvedInit.kind === "BasicType" &&
-              resolvedDecl.name === resolvedInit.name &&
+              namesSameType(resolvedDecl, resolvedInit) &&
               resolvedDecl.pointerDepth === resolvedInit.pointerDepth + 1 &&
               decl.initializer?.kind === "StructLiteral";
 
@@ -1649,7 +1654,7 @@ export function checkVariableDecl(
           const isStructLiteralToPointer =
             resolvedDecl.kind === "BasicType" &&
             resolvedInit.kind === "BasicType" &&
-            resolvedDecl.name === resolvedInit.name &&
+            namesSameType(resolvedDecl, resolvedInit) &&
             resolvedDecl.pointerDepth === resolvedInit.pointerDepth + 1 &&
             decl.initializer?.kind === "StructLiteral";
 

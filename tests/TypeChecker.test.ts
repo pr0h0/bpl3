@@ -1776,10 +1776,7 @@ describe("TypeChecker", () => {
       "function isOperatorOverloadFreeBasicTypeName",
     );
     const binaryStart = source.indexOf("export function checkBinary");
-    const firstResolverCall = source.indexOf(
-      "this.findOperatorOverload(",
-      binaryStart,
-    );
+    const firstResolverCall = source.indexOf("resolveOperator(", binaryStart);
     const binaryGuard = source.indexOf(
       "canHaveOperatorOverload(leftType)",
       binaryStart,

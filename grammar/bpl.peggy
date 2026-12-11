@@ -1277,6 +1277,18 @@ Postfix
           expr = index(expr, post.index, mergeLocToEndPos(expr.location, post.endPos));
         } else if (post.type === "member") {
           expr = member(expr, post.property, mergeLocToEndPos(expr.location, post.endPos));
+        } else if (post.type === "qualifiedStruct") {
+          // `module.Box<int> { v: 1 }`
+          const qualifiers = [];
+          let base = expr;
+          while (base.kind === "Member" && typeof base.property === "string") {
+            qualifiers.unshift(base.property);
+            base = base.object;
+          }
+          if (base.kind !== "Identifier") {
+            error("A struct literal requires a struct name before its fields");
+          }
+          expr = structLiteral([base.name, ...qualifiers].join("."), post.fields, mergeLocToEndPos(expr.location, post.endPos), post.genericArgs);
         } else if (post.type === "enumStructVariant") {
           // For enum struct variant like Shape.Circle { radius: 5.0 }
           // expr should be an Identifier (enum name)
@@ -1316,8 +1328,10 @@ PostfixTail
     }
 
 PostfixTailAfterTrivia
-  = "<" _ args:GenericArgList _ ">" {
-      return { type: "generic", genericArgs: args };
+  = "<" _ args:GenericArgList _ ">" fields:QualifiedStructFields? {
+      return fields
+        ? { type: "qualifiedStruct", genericArgs: args, fields }
+        : { type: "generic", genericArgs: args };
     }
   / "(" _ args:ArgumentList? _ ")" {
       return { type: "call", args: args || [] };
@@ -1337,6 +1351,10 @@ PostfixTailAfterTrivia
   / op:("++" / "--") {
       return { type: "postfixUnary", operator: op, operatorType: operatorTypeMap[op] || "Unknown" };
     }
+
+// The fields of `module.Box<int> { v: 1 }`.
+QualifiedStructFields
+  = _ "{" _ fields:StructLiteralFields? _ "}" { return fields || []; }
 
 // Generic application is adjacent; other postfix operators may follow trivia.
 PostfixTrivia
@@ -1468,7 +1486,7 @@ LambdaParams
 
 LambdaParam
   = name:Identifier _ type:(":" _ Type)? {
-      return { name, type: type ? type[2] : null, location: location() };
+      return { kind: "LambdaParameter", name, type: type ? type[2] : null, location: location() };
     }
 
 LambdaBody

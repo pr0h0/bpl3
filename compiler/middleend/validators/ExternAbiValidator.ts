@@ -14,14 +14,14 @@ export type TypeResolver = (type: AST.TypeNode) => AST.TypeNode;
  * because no wrapper can adapt them.
  */
 /**
- * `parentStructs` names the structs another struct inherits from. They carry
+ * `parentStructs` holds the structs another struct inherits from. They carry
  * a hidden vtable pointer, which needs the whole program to know, so callers
  * that have not seen every struct yet leave it out and check again later.
  */
 export function validateExternSignature(
   decl: AST.ExternDecl,
   resolve: TypeResolver,
-  parentStructs?: ReadonlySet<string>,
+  parentStructs?: ReadonlySet<AST.ASTNode>,
 ): void {
   const type = decl.resolvedType;
   if (!type || type.kind !== "FunctionType") return;
@@ -79,7 +79,7 @@ function validateValue(
   resolve: TypeResolver,
   allowAggregates: boolean,
   allowVoid = false,
-  parentStructs?: ReadonlySet<string>,
+  parentStructs?: ReadonlySet<AST.ASTNode>,
 ): void {
   if (isVoidValue(type)) {
     if (!allowVoid)
@@ -146,7 +146,7 @@ function cCompatibilityProblem(
   type: AST.TypeNode,
   resolve: TypeResolver,
   visiting: Set<AST.StructDecl>,
-  parentStructs?: ReadonlySet<string>,
+  parentStructs?: ReadonlySet<AST.ASTNode>,
 ): string | undefined {
   if (type.kind !== "BasicType") {
     return "tuples, lambdas and other non-C value types";
@@ -206,7 +206,7 @@ function cCompatibilityProblem(
   if (declaration.members.some((member) => member.kind === "FunctionDecl")) {
     return `struct '${type.name}' with methods`;
   }
-  if (parentStructs?.has(declaration.name)) {
+  if (parentStructs?.has(declaration)) {
     return `struct '${type.name}', which another struct inherits from`;
   }
   if (visiting.has(declaration)) return `recursive struct '${type.name}'`;

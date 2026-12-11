@@ -1394,7 +1394,10 @@ export function generateFuzzInput(
     if (options.oracleOnly && iteration % 6 === 4) {
       source = generateModuleProgram(rng, { wasm: options.wasm }).source;
     } else if (options.oracleOnly && iteration % 6 === 5) {
-      source = generateSpecProgram(rng, { wasm: options.wasm }).source;
+      source = generateSpecProgram(rng, {
+        wasm: options.wasm,
+        modules: iteration % 12 === 11,
+      }).source;
     } else if (options.oracleOnly && iteration % 6 === 2) {
       source = generateStdlibProgram(rng).source;
     } else if (options.oracleOnly && iteration % 6 === 1) {
@@ -2164,9 +2167,16 @@ function runBplCommand(
     maxBuffer: 1024 * 1024 * 16,
   });
 
+  // Say so when the time limit ended the run, which otherwise looks like
+  // wrong output or an unexplained exit code.
+  const timedOut =
+    (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ||
+    result.signal === "SIGTERM";
   return {
     stdout: String(result.stdout ?? ""),
-    stderr: String(result.stderr ?? ""),
+    stderr:
+      String(result.stderr ?? "") +
+      (timedOut ? `\ntimed out after ${COMMAND_TIMEOUT_MS} ms` : ""),
     exitCode: result.status ?? -1,
   };
 }

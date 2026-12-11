@@ -50,6 +50,7 @@ import {
   generateModuleProgram,
   readFuzzModules,
 } from "./moduleProgramGenerator";
+import { generateSpecProgram } from "./specProgramGenerator";
 import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
@@ -426,7 +427,10 @@ async function checkDocument(
  */
 function checkModuleRenames(rng: () => number): void {
   const int = (max: number) => Math.floor(rng() * (max + 1));
-  const { source } = generateModuleProgram(rng);
+  const { source } =
+    rng() < 0.5
+      ? generateModuleProgram(rng)
+      : generateSpecProgram(rng, { modules: true });
   current.source = source;
   const directory = mkdtempSync(join(workDir, "modules-"));
   const main = source.slice(0, source.indexOf(MODULE_MARKER));
@@ -455,7 +459,7 @@ function checkModuleRenames(rng: () => number): void {
     const { document, name: file } = documents[int(documents.length - 1)]!;
     const words = [...document.getText().matchAll(/(?<![\w"./])[A-Za-z_]\w*/g)];
     const word = words[int(words.length - 1)]!;
-    if (NOT_RENAMED.test(word[0])) continue;
+    if (!word || NOT_RENAMED.test(word[0])) continue;
     const position = document.positionAt(word.index);
     const params = { textDocument: { uri: document.uri }, position };
     if (!attempt("prepareRename", () => rename.prepareRename(params, document)))

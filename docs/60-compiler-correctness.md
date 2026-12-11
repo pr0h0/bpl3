@@ -480,7 +480,9 @@ Each campaign iteration picks one input lane:
   hierarchies of generic specs and structs whose declarations reuse a few type
   parameter names, called directly, through `*Spec` and parent pointers, and
   from constrained generic functions, methods and structs, with `is` and `as`
-  tests on the way. A further
+  tests on the way. Half of these are split over several modules by
+  `fuzz/moduleSplitter.ts`, which mixes every import form and lets modules
+  declare different things under one name. A further
   sixth comes from `fuzz/typeMutation.ts`, which damages valid programs: the
   checker must reject the result, or it must compile to valid IR, so an error
   from code generation is a bug.

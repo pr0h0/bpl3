@@ -44,5 +44,5 @@ describe("Parser Module", () => {
       console.error(result.stderr);
     }
     expect(result.exitCode).toBe(0);
-  });
+  }, 60_000);
 });

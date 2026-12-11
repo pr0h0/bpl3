@@ -976,7 +976,9 @@ export { variable };
 - **[R-MOD-3]** `import a, [T], { b } from "path";` binds the listed exported
   symbols. The bracket and brace spellings are accepted for any exported
   symbol; by convention, types are written in brackets. `import name as alias`
-  binds a bare name under another name.
+  binds a bare name under another name. A type is identified by its
+  declaration: it is the same type under every name that reaches it, and types
+  that different modules declare under one name are distinct.
 - **[R-MOD-4]** Importing a symbol that the module does not export is rejected
   with `BPL_IMPORT_EXPORT_NOT_FOUND`, and a module path that does not resolve is
   rejected with `BPL_MODULE_NOT_FOUND`.
@@ -984,7 +986,9 @@ export { variable };
   accesses only exported symbols. An exported type is named `ns.Type` wherever
   a type is written, including as a parent (`struct Dog : ns.Animal`) and as a
   constraint (`<T: ns.Named>`). An exported enum is used through the
-  namespace in values, patterns and `switch` case labels:
+  namespace, and a struct in literals, also a generic one
+  (`ns.Box<int> { value: 1 }`). An enum works in values, patterns and `switch`
+  case labels:
   `ns.Shape.Circle { radius: 1 }`, `ns.Shade.Dark(n) => ...`,
   `case ns.Shade.Light:`. An exported function named without a call,
   `ns.handler`, is a function value usable as a `Func` or `Lambda`, as an

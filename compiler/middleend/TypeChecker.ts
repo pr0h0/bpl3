@@ -51,7 +51,12 @@ import {
   METHOD_RECEIVER_TYPE_MISMATCH_CODE,
   UNUSED_VARIABLE_CODE,
 } from "./TypeCheckerBase";
-import { KNOWN_TYPES, TypeUtils } from "./TypeUtils";
+import {
+  KNOWN_TYPES,
+  TypeUtils,
+  namesDeclaration,
+  nominalType,
+} from "./TypeUtils";
 import {
   OverloadResolver,
   rejectConstantOperatorAddress,
@@ -363,8 +368,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
   private importHandler: ImportHandler;
   private overloadResolver: OverloadResolver;
   private implicitPrimitiveWrappersLoaded = false;
-  /** Names of structs that another struct lists as its parent. */
-  private readonly inheritedNames = new Set<string>();
+  /** Structs that another struct lists as its parent. */
+  private readonly inheritedStructs = new Set<AST.ASTNode>();
   /** Externs awaiting the whole-program parent-struct check. */
   private readonly checkedExterns: AST.ExternDecl[] = [];
   private implicitPrimitiveWrappersLoading = false;
@@ -476,7 +481,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
-    this.bindQualifiedDeclarationNames(program);
+    this.bindDeclarationNames(program);
 
     // Pass 1: Hoist declarations
     let invalidTopLevelStatements: Set<AST.Statement> | undefined;
@@ -543,7 +548,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         validateExternSignature(
           extern,
           (type) => this.resolveType(type),
-          this.inheritedNames,
+          this.inheritedStructs,
         );
       } catch (e) {
         if (e instanceof CompilerError) this.addError(e);
@@ -562,37 +567,58 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
   }
 
   /**
-   * Parents and constraints written as `module.Type` are bound to their
-   * declarations before anything uses them. A signature or body that comes
-   * before the declaration, or in a module without that import, then sees the
-   * same type as one that comes after it.
+   * Parents and constraints are bound to their declarations before anything
+   * uses them. A signature or body that comes before the declaration, or in a
+   * module that calls the type something else, then sees the same type.
    */
-  private bindQualifiedDeclarationNames(program: AST.Program): void {
-    const bind = (type: AST.TypeNode | undefined): void => {
-      if (type?.kind !== "BasicType" || !type.name.includes(".")) return;
-      const symbol = resolveQualifiedTypeSymbol(this.currentScope, type.name);
-      if (symbol?.kind !== "Struct" && symbol?.kind !== "Spec") return;
-      const declaration = symbol.declaration as AST.StructDecl | AST.SpecDecl;
-      type.name = declaration.name;
-      type.resolvedDeclaration = declaration;
+  private bindDeclarationNames(program: AST.Program): void {
+    const own = new Map<string, AST.ASTNode>();
+    for (const stmt of program.statements)
+      if (
+        (stmt.kind === "StructDecl" || stmt.kind === "SpecDecl") &&
+        !own.has(stmt.name)
+      )
+        own.set(stmt.name, stmt);
+    const bind = (
+      type: AST.TypeNode | undefined,
+      params: readonly AST.GenericParam[],
+    ): void => {
+      if (type?.kind !== "BasicType" || type.resolvedDeclaration) return;
+      if (params.some((param) => param.name === type.name)) return;
+      const declaration =
+        own.get(type.name) ??
+        resolveQualifiedTypeSymbol(this.currentScope, type.name)?.declaration;
+      if (
+        declaration?.kind !== "StructDecl" &&
+        declaration?.kind !== "SpecDecl"
+      )
+        return;
+      const nominal = declaration as AST.StructDecl | AST.SpecDecl;
+      type.name = nominal.name;
+      type.resolvedDeclaration = nominal;
     };
-    const bindConstraints = (params: readonly AST.GenericParam[]): void =>
-      params.forEach((param) => bind(param.constraint));
+    const bindConstraints = (
+      params: readonly AST.GenericParam[],
+      outer: readonly AST.GenericParam[] = [],
+    ): void =>
+      params.forEach((param) => bind(param.constraint, [...params, ...outer]));
 
     for (const stmt of program.statements) {
       switch (stmt.kind) {
         case "StructDecl":
-          stmt.inheritanceList.forEach(bind);
+          stmt.inheritanceList.forEach((type) =>
+            bind(type, stmt.genericParams),
+          );
           for (const member of stmt.members)
             if (member.kind === "FunctionDecl")
-              bindConstraints(member.genericParams);
+              bindConstraints(member.genericParams, stmt.genericParams);
           break;
         case "SpecDecl":
-          stmt.extends.forEach(bind);
+          stmt.extends.forEach((type) => bind(type, stmt.genericParams));
           break;
         case "EnumDecl":
           for (const method of stmt.methods)
-            bindConstraints(method.genericParams);
+            bindConstraints(method.genericParams, stmt.genericParams);
           break;
         case "FunctionDecl":
         case "TypeAlias":
@@ -692,7 +718,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     switch (stmt.kind) {
       case "StructDecl":
         for (const parent of stmt.inheritanceList) {
-          if (parent.kind === "BasicType") this.inheritedNames.add(parent.name);
+          if (parent.kind === "BasicType" && parent.resolvedDeclaration)
+            this.inheritedStructs.add(parent.resolvedDeclaration);
         }
         this.ensureNotBuiltinTypeRedefinition(stmt.name, stmt.location);
         const structType: AST.TypeNode = {
@@ -1584,7 +1611,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       type.kind === "BasicType" &&
       type.pointerDepth <= 1 &&
       type.arrayDimensions.length === 0 &&
-      (type.name === decl.name || type.name === "Self")
+      (namesDeclaration(type, decl) || type.name === "Self")
     ) {
       return;
     }
@@ -1604,12 +1631,15 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
    */
   private detectInheritanceCycle(
     decl: AST.StructDecl,
-    visited: Set<string> = new Set(),
+    visited: Set<AST.StructDecl> = new Set(),
     path: string[] = [],
   ): void {
     // Check for self-inheritance
     for (const parent of decl.inheritanceList) {
-      if (parent.kind === "BasicType" && parent.name === decl.name) {
+      if (
+        parent.kind === "BasicType" &&
+        this.typeSymbol(parent)?.declaration === decl
+      ) {
         throw new CompilerError(
           `Struct '${decl.name}' cannot inherit from itself`,
           "Self-inheritance is not allowed. Remove the inheritance or use a different parent type.",
@@ -1619,7 +1649,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
-    if (visited.has(decl.name)) {
+    if (visited.has(decl)) {
       // Found a cycle
       const cyclePath = [...path, decl.name].join(" -> ");
       throw new CompilerError(
@@ -1630,7 +1660,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       );
     }
 
-    visited.add(decl.name);
+    visited.add(decl);
     path.push(decl.name);
 
     for (const parent of decl.inheritanceList) {
@@ -1782,7 +1812,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     methodName: string,
   ): AST.FunctionDecl[] {
     const methods: AST.FunctionDecl[] = [];
-    const visited = new Set<string>();
+    const visited = new Set<AST.StructDecl>();
 
     const visitParent = (parentType: AST.TypeNode): void => {
       if (
@@ -1804,8 +1834,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
 
       const parentDecl = resolvedParent.resolvedDeclaration as AST.StructDecl;
-      if (visited.has(parentDecl.name)) return;
-      visited.add(parentDecl.name);
+      if (visited.has(parentDecl)) return;
+      visited.add(parentDecl);
 
       const genericMap = new Map<string, AST.TypeNode>();
       for (let i = 0; i < parentDecl.genericParams.length; i++) {
@@ -2268,7 +2298,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         // Check for recursive struct definition without pointer
         if (
           fieldType.kind === "BasicType" &&
-          fieldType.name === decl.name &&
+          namesDeclaration(fieldType, decl) &&
           fieldType.pointerDepth === 0 &&
           fieldType.arrayDimensions.length === 0
         ) {
@@ -2448,7 +2478,9 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     // `spec A : B` and `spec B : A` would each require the other's methods.
     // Naming itself directly is reported where parents are resolved.
     const pending = decl.extends.filter(
-      (parent) => parent.kind !== "BasicType" || parent.name !== decl.name,
+      (parent) =>
+        parent.kind !== "BasicType" ||
+        this.typeSymbol(parent)?.declaration !== decl,
     );
     const seen = new Set<AST.SpecDecl>();
     while (pending.length > 0) {
@@ -2515,7 +2547,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           );
         }
         // Check for self-extension
-        if (parentType.kind === "BasicType" && parentType.name === decl.name) {
+        if (this.typeSymbol(parentType)?.declaration === decl) {
           throw new CompilerError(
             `Spec '${decl.name}' cannot extend itself`,
             "Self-extension is not allowed. Remove the extension or use a different spec.",
@@ -3222,7 +3254,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     if (
       !expr.genericArgs &&
       contextualType?.kind === "BasicType" &&
-      contextualType.name === enumDecl.name &&
+      namesDeclaration(contextualType, enumDecl) &&
       enumDecl.genericParams.length > 0
     ) {
       for (
@@ -3316,14 +3348,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
     if (aliased)
       return { ...aliased.type, genericArgs, location: expr.location };
-    return {
-      kind: "BasicType",
-      name: expr.enumName,
-      genericArgs,
-      pointerDepth: 0,
-      arrayDimensions: [],
-      location: expr.location,
-    };
+    return nominalType(enumDecl, genericArgs, expr.location);
   }
 
   private checkGenericInstantiation(

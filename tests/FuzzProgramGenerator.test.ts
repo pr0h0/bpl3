@@ -127,6 +127,34 @@ describe("generated spec programs", () => {
       expect(outcome.ok).toBe(true);
     }
   }, 120_000);
+
+  test("split over modules that repeat names and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) =>
+        generateSpecProgram(createSeededRandom(seed), { modules: true }).source,
+    );
+    for (const feature of [
+      /^import \[S\d\] from/m,
+      /^import S\d as OtherS\d from/m,
+      /^import \* as part\d from/m,
+      /^#\| import "\.\/part\d\.bpl";/m,
+      /part\d\.h\d+<.*> \{ p:/,
+    ])
+      expect(sources.some((source) => feature.test(source))).toBe(true);
+    // Two modules declare the same name.
+    expect(
+      sources.some((source) => {
+        const files = [...readFuzzModules(source).values()];
+        return files.filter((text) => /^spec S0\b/m.test(text)).length > 1;
+      }),
+    ).toBe(true);
+    for (const [seed, source] of sources.slice(0, 4).entries()) {
+      const outcome = runBplOraclePipeline(source, `split-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
 });
 
 describe("generated fuzz programs", () => {

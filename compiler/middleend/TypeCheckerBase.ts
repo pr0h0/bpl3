@@ -22,7 +22,7 @@ import {
 import {
   TypeUtils,
   arrayCastAllowance,
-  haveDistinctNominalDeclarations,
+  namesSameType,
   TypeSubstitution,
   NUMERIC_TYPES,
   TYPE_ALIASES,
@@ -1095,75 +1095,30 @@ export abstract class TypeCheckerBase {
         }
       }
 
-      if (resolvedSymbol && resolvedSymbol.kind === "Struct") {
-        const declaration = resolvedSymbol.declaration as AST.StructDecl;
+      if (
+        resolvedSymbol &&
+        (resolvedSymbol.kind === "Struct" ||
+          resolvedSymbol.kind === "Enum" ||
+          resolvedSymbol.kind === "Spec")
+      ) {
+        const declaration = resolvedSymbol.declaration as
+          AST.StructDecl | AST.EnumDecl | AST.SpecDecl;
+        // Recorded on the node itself: whoever reads it later, in another
+        // module or in code generation, may know the type by another name.
+        type.name = declaration.name;
+        type.resolvedDeclaration = declaration;
         if (
           type.genericArgs.length === 0 &&
           declaration.genericParams.length === 0
-        ) {
-          type.name = resolvedSymbol.name;
-          type.resolvedDeclaration = declaration;
+        )
           return type;
-        }
 
-        const resolvedArgs =
-          constraintResolvedArgs ??
-          type.genericArgs.map((t) => this.resolveType(t, checkConstraints));
-
-        const basicType = { ...type } as AST.BasicTypeNode;
-        basicType.name = resolvedSymbol.name;
-        basicType.resolvedDeclaration = declaration;
-        basicType.genericArgs = resolvedArgs;
-
-        return basicType;
-      }
-
-      if (resolvedSymbol && resolvedSymbol.kind === "Enum") {
-        const declaration = resolvedSymbol.declaration as AST.EnumDecl;
-        if (
-          type.genericArgs.length === 0 &&
-          declaration.genericParams.length === 0
-        ) {
-          type.name = resolvedSymbol.name;
-          type.resolvedDeclaration = declaration;
-          return type;
-        }
-
-        const resolvedArgs =
-          constraintResolvedArgs ??
-          type.genericArgs.map((t) => this.resolveType(t, checkConstraints));
-
-        // The declaration could not see what a type parameter stands for, so
-        // an owning payload is rejected here, where the argument is known.
-        const basicType = { ...type } as AST.BasicTypeNode;
-        basicType.name = resolvedSymbol.name;
-        basicType.resolvedDeclaration = declaration;
-        basicType.genericArgs = resolvedArgs;
-
-        return basicType;
-      }
-
-      if (resolvedSymbol && resolvedSymbol.kind === "Spec") {
-        const declaration = resolvedSymbol.declaration as AST.SpecDecl;
-        if (
-          type.genericArgs.length === 0 &&
-          declaration.genericParams.length === 0
-        ) {
-          type.name = resolvedSymbol.name;
-          type.resolvedDeclaration = declaration;
-          return type;
-        }
-
-        const resolvedArgs =
-          constraintResolvedArgs ??
-          type.genericArgs.map((t) => this.resolveType(t, checkConstraints));
-
-        const basicType = { ...type } as AST.BasicTypeNode;
-        basicType.name = resolvedSymbol.name;
-        basicType.resolvedDeclaration = declaration;
-        basicType.genericArgs = resolvedArgs;
-
-        return basicType;
+        return {
+          ...type,
+          genericArgs:
+            constraintResolvedArgs ??
+            type.genericArgs.map((t) => this.resolveType(t, checkConstraints)),
+        };
       }
 
       if (
@@ -2039,10 +1994,9 @@ export abstract class TypeCheckerBase {
     }
 
     if (rt1.kind === "BasicType" && rt2.kind === "BasicType") {
-      if (rt1.name === rt2.name && haveDistinctNominalDeclarations(rt1, rt2))
-        return false;
+      const sameName = namesSameType(rt1, rt2);
       if (
-        rt1.name === rt2.name &&
+        sameName &&
         rt1.name !== "null" &&
         rt1.pointerDepth === 0 &&
         rt2.pointerDepth === 0 &&
@@ -2094,11 +2048,11 @@ export abstract class TypeCheckerBase {
       }
 
       // Exact name match or inheritance
-      if (rt1.name !== rt2.name) {
+      if (!sameName) {
         // Check aliases
         const n1 = TYPE_ALIASES[rt1.name] || rt1.name;
         const n2 = TYPE_ALIASES[rt2.name] || rt2.name;
-        const isAlias = n1 === n2;
+        const isAlias = rt1.name !== rt2.name && n1 === n2;
 
         if (
           !isAlias &&
@@ -2143,7 +2097,7 @@ export abstract class TypeCheckerBase {
       }
 
       // Check generic arguments compatibility
-      const symbol1 = this.currentScope.resolve(rt1.name);
+      const symbol1 = this.typeSymbol(rt1);
       let isWildcard = false;
       if (symbol1 && (symbol1.kind === "Struct" || symbol1.kind === "Enum")) {
         const decl = symbol1.declaration as AST.StructDecl | AST.EnumDecl;
@@ -2260,9 +2214,7 @@ export abstract class TypeCheckerBase {
     }
 
     if (rt1.kind === "BasicType" && rt2.kind === "BasicType") {
-      if (rt1.name === rt2.name && haveDistinctNominalDeclarations(rt1, rt2))
-        return false;
-      if (rt1.name !== rt2.name) return false;
+      if (!namesSameType(rt1, rt2)) return false;
       if (rt1.pointerDepth !== rt2.pointerDepth) return false;
       if (rt1.arrayDimensions.length !== rt2.arrayDimensions.length)
         return false;
@@ -2347,8 +2299,7 @@ export abstract class TypeCheckerBase {
     parent: AST.BasicTypeNode,
     visited: ReadonlySet<AST.ASTNode> = new Set(),
   ): AST.BasicTypeNode[] {
-    if (child.name === parent.name)
-      return haveDistinctNominalDeclarations(child, parent) ? [] : [child];
+    if (namesSameType(child, parent)) return [child];
 
     const declaration = this.typeSymbol(child)?.declaration;
     if (!declaration || visited.has(declaration)) return [];
@@ -2387,8 +2338,7 @@ export abstract class TypeCheckerBase {
     child: AST.BasicTypeNode,
     parent: AST.BasicTypeNode,
   ): boolean {
-    if (child.name === parent.name)
-      return !haveDistinctNominalDeclarations(child, parent);
+    if (namesSameType(child, parent)) return true;
 
     const childSymbol = this.typeSymbol(child);
     if (!childSymbol) return false;
@@ -2423,11 +2373,7 @@ export abstract class TypeCheckerBase {
         if (!first || first.kind !== "BasicType") return false;
         const resolved = this.resolveType(first, false);
         if (resolved.kind !== "BasicType") return false;
-        if (
-          resolved.name === parent.name &&
-          !haveDistinctNominalDeclarations(resolved, parent)
-        )
-          return true;
+        if (namesSameType(resolved, parent)) return true;
         const next = this.typeSymbol(resolved);
         if (next?.kind !== "Spec") return false;
         spec = next.declaration as AST.SpecDecl;
@@ -2468,11 +2414,7 @@ export abstract class TypeCheckerBase {
       if (entry.kind !== "BasicType") continue;
       const resolvedEntry = this.resolveType(entry, false);
       if (resolvedEntry.kind !== "BasicType") continue;
-      if (
-        resolvedEntry.name === parent.name &&
-        !haveDistinctNominalDeclarations(resolvedEntry, parent)
-      )
-        return true;
+      if (namesSameType(resolvedEntry, parent)) return true;
       const entrySymbol = this.typeSymbol(resolvedEntry);
       if (
         entrySymbol &&
@@ -2666,7 +2608,11 @@ export abstract class TypeCheckerBase {
         if (argument) specGenerics.set(parameter.name, argument);
       });
       for (const parent of (decl as AST.SpecDecl).extends) {
-        if (parent.kind !== "BasicType" || parent.name === baseType.name)
+        if (
+          parent.kind !== "BasicType" ||
+          (parent.resolvedDeclaration ??
+            this.typeSymbol(parent)?.declaration) === decl
+        )
           continue;
         const parentType =
           specGenerics.size > 0
