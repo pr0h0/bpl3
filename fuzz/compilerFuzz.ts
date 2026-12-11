@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { findWasmLinker, supportsWasmExceptions } from "../cli/WasmToolchain";
+import { Compiler } from "../compiler";
 import { CodeGenerator } from "../compiler/backend/CodeGenerator";
 import { CompilerError } from "../compiler/common/CompilerError";
 import { lexWithGrammar } from "../compiler/frontend/GrammarLexer";
@@ -23,6 +24,7 @@ import {
   generateOracleProgram,
   readExpectedStdout,
 } from "./programGenerator";
+import { checkDebugInfo } from "./debugInfoCheck";
 import {
   generateModuleProgram,
   readFuzzModules,
@@ -706,6 +708,10 @@ export function runBplOraclePipeline(
     for (const [name, text] of modules) {
       writeFileSync(join(dir, name), text);
     }
+    const misdescribed = checkProgramDebugInfo(source, sourcePath);
+    if (misdescribed)
+      return { ok: false, stage: "codegen", message: misdescribed };
+
     const o0 = runBplCommand(sourcePath, dir, 0);
     const o3 = runBplCommand(sourcePath, dir, 3);
     const wrong = (result: DifferentialCommandResult) =>
@@ -743,6 +749,33 @@ export function runBplOraclePipeline(
   } finally {
     removeOracleDir(dir);
   }
+}
+
+/** What a debugger would get wrong about the program's variables, if anything. */
+function checkProgramDebugInfo(
+  source: string,
+  filePath: string,
+): string | undefined {
+  const describe = (): string[] => {
+    try {
+      const { success, output, errors } = new Compiler({
+        filePath,
+        resolveImports: true,
+        dwarf: true,
+        target: "x86_64-unknown-linux-gnu",
+        requireEntryPoint: true,
+      }).compile(source);
+      return success
+        ? checkDebugInfo(output!)
+        : errors!.map((error) => error.message);
+    } catch (error) {
+      return [`compiler crash: ${error}`];
+    }
+  };
+  const problems = describe();
+  return problems.length > 0
+    ? `debug information: ${problems.slice(0, 5).join("; ")}`
+    : undefined;
 }
 
 /**

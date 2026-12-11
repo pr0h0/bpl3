@@ -4,6 +4,31 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-922: Debuggers were told wrong types
+
+**Status**: Fixed
+
+With `--debug`, every tuple with the same number of elements was described as the
+first one in the program, so a `(u8, double)` printed as an `(int, long)`. A
+variadic parameter was described as one element instead of a pointer to them, a
+pointer to a spec had no contents, an alias of a pointer pointed to nothing, and
+parameters of imported functions were placed in the entry file. A struct that
+points to its own type now refers to the full description instead of a
+declaration, and an enum shows its variant's name and fields instead of a number
+and bytes.
+
+The description is now built from the LLVM type a value is stored as, with the
+source type adding names and signs (`compiler/backend/codegen/DebugTypes.ts`).
+`fuzz/debugInfoCheck.ts` compares the two for every variable of every oracle
+program.
+
+### BUG-921: `--debug` crashed on an array of tuples
+
+**Status**: Fixed
+
+`local pairs: (int, bool)[3];` ended the compiler with a `TypeError` while it
+described the variable. See BUG-922 for the new description of types.
+
 ### BUG-920: WebAssembly builds failed with `--cache`
 
 **Status**: Fixed

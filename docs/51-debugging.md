@@ -124,6 +124,21 @@ gdb ./my_program
 - **Print**: `print myVar`
 - **Backtrace**: `bt` (show call stack)
 
+## How Values Look in a Debugger
+
+Debuggers read the program as C, so BPL types appear as the C types they are
+stored as:
+
+- **Enums** are a struct with a `tag`, which shows the variant's name, and a
+  `payload` union with one struct per variant that carries data. The fields of a
+  tuple variant are `_0`, `_1` and so on: `print shape.payload.Circle._0`.
+- **Tuples** have the fields `_0`, `_1` and so on.
+- **Slices** (`T[]`) have `data` and `len`; `print *slice.data@slice.len` shows
+  the elements in GDB.
+- **Lambdas** have `func_ptr` and `env_ptr`, and a **pointer to a spec** has
+  `data`, the object, and `vtable`.
+- **Generic instances** are named after their arguments, such as `Array_String`.
+
 ## Troubleshooting Debug Info
 
 If you don't see source code or variables in the debugger:

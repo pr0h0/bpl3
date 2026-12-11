@@ -579,36 +579,42 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
 
   /** Body of a named LLVM type such as `%struct.Point`. */
   protected resolveLlvmTypeBody(name: string): string {
-    {
-      // Prefer the exact emitted representation (aliases, slices and closures
-      // have already been lowered here).
-      const prefix = `${name} = type `;
-      const emitted = this.declarationsOutput.find((line) =>
-        line.startsWith(prefix),
-      );
-      if (emitted) return emitted.slice(prefix.length).trim();
-      if (name.startsWith("%struct.")) {
-        const decl = this.structMap.get(name.slice(8));
-        if (decl) {
-          this.computeVTableLayout(decl.name);
-          const fields = this.getAllStructFields(decl).map((field) =>
-            this.resolveType(field.type),
-          );
-          if (this.vtableLayouts.get(decl.name)?.length) fields.unshift("i8*");
-          return `{ ${fields.length ? fields.join(", ") : "i8"} }`;
-        }
-      }
-      if (name.startsWith("%enum.")) {
-        const decl = this.enumDeclMap.get(name.slice(6));
-        if (decl) {
-          const payload = this.getEnumPayloadLayout(decl);
-          return payload.size
-            ? `{ i32, [${payload.size / payload.alignment} x i${payload.alignment * 8}] }`
-            : "{ i32 }";
-        }
-      }
+    const body = this.findLlvmTypeBody(name);
+    if (body === undefined)
       throw new Error(`Missing LLVM layout declaration: ${name}`);
+    return body;
+  }
+
+  /** Like `resolveLlvmTypeBody`; undefined when nothing defined the type. */
+  protected findLlvmTypeBody(name: string): string | undefined {
+    // Prefer the exact emitted representation (aliases, slices and closures
+    // have already been lowered here).
+    const prefix = `${name} = type `;
+    const emitted = this.declarationsOutput.find((line) =>
+      line.startsWith(prefix),
+    );
+    if (emitted) return emitted.slice(prefix.length).trim();
+    if (name.startsWith("%struct.")) {
+      const decl = this.structMap.get(name.slice(8));
+      if (decl) {
+        this.computeVTableLayout(decl.name);
+        const fields = this.getAllStructFields(decl).map((field) =>
+          this.resolveType(field.type),
+        );
+        if (this.vtableLayouts.get(decl.name)?.length) fields.unshift("i8*");
+        return `{ ${fields.length ? fields.join(", ") : "i8"} }`;
+      }
     }
+    if (name.startsWith("%enum.")) {
+      const decl = this.enumDeclMap.get(name.slice(6));
+      if (decl) {
+        const payload = this.getEnumPayloadLayout(decl);
+        return payload.size
+          ? `{ i32, [${payload.size / payload.alignment} x i${payload.alignment * 8}] }`
+          : "{ i32 }";
+      }
+    }
+    return undefined;
   }
 
   protected getTypeLayout(type: AST.TypeNode): TypeLayout {

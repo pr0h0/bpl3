@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- `--debug` describes tuples, enums, slices, aliases, variadic parameters and
+  pointers to specs correctly, shows enum variants by name, and no longer
+  crashes on arrays of tuples (BUG-921, BUG-922).
 - `--cache --jobs N` links programs that use generic code across modules and
   catches exceptions thrown by other modules by their right type, and
   `bpl run --cache` prints only the program's output (BUG-917..919).

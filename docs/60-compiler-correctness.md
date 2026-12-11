@@ -495,6 +495,9 @@ Each campaign iteration picks one input lane:
   `fuzz/typeMutation.ts`, which damages valid programs: the checker must reject
   the result, or it must compile to valid IR, so an error from code generation is
   a bug, except for an owning value copied by generic code.
+  Each oracle program is also compiled with debug information, and
+  `fuzz/debugInfoCheck.ts` compares the debug type of every variable with the
+  LLVM type it is stored as.
   `--oracle-only` (or `FUZZ_ORACLE_ONLY=1`) makes every iteration an oracle
   program, for a local campaign aimed at miscompiles:
   `bun run fuzz -- --oracle-only --iterations 2000 --seeds 0x1,0x2`.

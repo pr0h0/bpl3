@@ -2765,10 +2765,13 @@ export abstract class StatementGenerator extends AsmGenerator {
 
     // DWARF: Variable declaration
     if (this.generateDwarf && this.currentSubprogramId !== -1) {
+      // The annotation keeps names such as `char` and `string`, but an alias
+      // from another module only has its meaning in the resolved type.
+      const annotation = decl.typeAnnotation;
       const dwarfTypeNode =
-        decl.typeAnnotation ||
-        decl.initializer?.resolvedType ||
-        decl.resolvedType;
+        annotation && this.resolveType(annotation) === type
+          ? annotation
+          : decl.resolvedType || decl.initializer?.resolvedType;
       if (dwarfTypeNode) {
         const typeId = this.getDwarfTypeId(dwarfTypeNode);
         const fileId = this.debugInfoGenerator.getFileNodeId(
@@ -4099,7 +4102,7 @@ export abstract class StatementGenerator extends AsmGenerator {
           const paramType = effectiveFuncType.paramTypes[i]!;
           const dwarfTypeId = this.getDwarfTypeId(paramType);
           const fileId = this.debugInfoGenerator.getFileNodeId(
-            this.currentFilePath,
+            decl.location.file || this.currentFilePath,
           );
           const paramVarId = this.debugInfoGenerator.createParameterVariable(
             param.name,
@@ -4118,12 +4121,8 @@ export abstract class StatementGenerator extends AsmGenerator {
             this.currentSubprogramId,
           );
 
-          // For variadic, stackAddr is type** (pointer to array pointer)
-          // For normal, stackAddr is type* (pointer to value)
-          const addrType = param.isVariadic ? `${type}**` : `${type}*`;
-
           this.emit(
-            `  call void @llvm.dbg.declare(metadata ${addrType} ${stackAddr}, metadata !${paramVarId}, metadata !DIExpression()), !dbg !${locationId}`,
+            `  call void @llvm.dbg.declare(metadata ${type}* ${stackAddr}, metadata !${paramVarId}, metadata !DIExpression()), !dbg !${locationId}`,
           );
         }
       }
