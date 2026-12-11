@@ -189,7 +189,8 @@ Implicit conversions are intentionally narrow:
 - **[R-CONV-6]** Slice-to-pointer and slice-to-fixed-array conversions are not
   implicit.
 - **[R-CONV-7]** A child struct value is accepted where a parent struct value
-  is expected; the conversion copies the parent part (struct slicing). A
+  is expected; the conversion copies the parent part (struct slicing). It is
+  rejected when the part cut off owns a destructor (R-DTOR-3). A
   pointer to a child converts implicitly to a pointer to its parent. Parent to
   child conversions are rejected for values and pointers.
 - **[R-CONV-8]** `*void` converts implicitly to and from every pointer type.
@@ -542,6 +543,7 @@ frame identity<T>(val: T) ret T {
   use the value's static type.
 - **[R-STRUCT-8]** For type checking, every struct is a subtype of the root
   `Type` struct, so a pointer to any struct converts implicitly to `*Type`.
+  `Type` is a reserved name that no declaration may take.
   Subtyping applies to a struct value or a single pointer (`Dog` → `Animal`,
   `*Dog` → `*Animal`). Deeper pointers and arrays need identical element types:
   `**Dog` does not convert to `**Animal`, nor `Dog[2]` to `Animal[2]` or
@@ -577,6 +579,33 @@ struct Box<T> {
     }
 }
 ```
+
+### Destructors
+
+- **[R-DTOR-1]** A method `@[auto_destroy] frame destroy(this: *S)` is the
+  destructor of `S`. It runs for a value when the variable that owns the value
+  goes out of scope. A value owns its struct fields, tuple elements and
+  fixed-array elements, at any depth. Pointers and slices own nothing, and
+  globals are never destroyed.
+- **[R-DTOR-2]** Variables are destroyed in reverse order of declaration. For
+  one value its own destructor runs first, then those of its parent structs,
+  then those of its fields and elements in reverse order. A struct that does
+  not declare a destructor inherits its parent's, and a `destroy` that
+  overrides an inherited destructor is one too, with or without the attribute.
+- **[R-DTOR-3]** A value that owns a destructor has one owner. Reading one out
+  of existing storage by value is rejected (`BPL_OWNING_VALUE_COPIED`), also
+  for a value receiver, and so is assigning over one or converting one to a
+  parent struct that leaves a destructor behind. New values, returned locals and
+  parameters, and thrown locals hand ownership over instead; a local declared
+  outside the innermost `try` cannot be thrown from it. Generic code is checked
+  for each set of type arguments it is built with.
+- **[R-DTOR-4]** A new value that nothing takes over is a temporary. Temporaries
+  are destroyed in reverse order when the statement, condition or loop step that
+  made them ends, and before control leaves it early. When a declaration or an
+  assignment keeps a slice, spec object or pointer, the temporaries of that
+  statement live until the end of the enclosing block.
+- **[R-DTOR-5]** When evaluating an operand, argument, field or element throws,
+  the new values already made for the same expression are destroyed.
 
 ## 7.1 Specs - Interfaces
 
@@ -812,7 +841,10 @@ frame processFile(path: string) {
 - **[R-EXC-4]** On the way to the handler, deferred code and
   `@[auto_destroy]` destructors run in one last-in, first-out order. They may
   throw and catch exceptions of their own; one that leaves them replaces the
-  pending exception.
+  pending exception, whose value is then not destroyed.
+- **[R-EXC-5]** A `catch` binding owns the value it caught and destroys it when
+  the clause exits. A clause without a binding destroys the value before its
+  body runs.
 
 ```bpl
 try {

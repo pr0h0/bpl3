@@ -52,6 +52,7 @@ import {
 } from "./moduleProgramGenerator";
 import { generateSpecProgram } from "./specProgramGenerator";
 import { generateEnumProgram } from "./enumProgramGenerator";
+import { generateOwnershipProgram } from "./ownershipProgramGenerator";
 import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
@@ -428,13 +429,12 @@ async function checkDocument(
  */
 function checkModuleRenames(rng: () => number): void {
   const int = (max: number) => Math.floor(rng() * (max + 1));
-  const generator = int(3);
-  const { source } =
-    generator === 0
-      ? generateSpecProgram(rng, { modules: true })
-      : generator === 1
-        ? generateEnumProgram(rng, { modules: true })
-        : generateModuleProgram(rng);
+  const { source } = [
+    () => generateSpecProgram(rng, { modules: true }),
+    () => generateEnumProgram(rng, { modules: true }),
+    () => generateOwnershipProgram(rng, { modules: true }),
+    () => generateModuleProgram(rng),
+  ][int(3)]!();
   current.source = source;
   const directory = mkdtempSync(join(workDir, "modules-"));
   const main = source.slice(0, source.indexOf(MODULE_MARKER));
@@ -497,6 +497,8 @@ function checkModuleRenames(rng: () => number): void {
 }
 
 for (let seed = from; seed < to; seed++) {
+  // The last line names the seed that a campaign was stopped in.
+  console.log(`seed ${seed} at ${Math.round(performance.now() / 1000)}s`);
   current = { seed, source: "" };
   const rng = createSeededRandom(seed);
   const int = (max: number) => Math.floor(rng() * (max + 1));

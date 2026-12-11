@@ -110,3 +110,42 @@ describe("generic struct literals of a module", () => {
     expect(new Formatter().format(program, source)).toBe(source);
   });
 });
+
+// spec: R-STRUCT-8
+test("names the compiler uses itself do not get in the way", () => {
+  // `Type` is the root struct and cannot be declared, but an import may be
+  // renamed to it; the others name types of the generated code.
+  writeFileSync(
+    join(dir, "named.bpl"),
+    `struct Thing { a: int, b: int, frame destroy(this: *Thing) { this.a = 0; } }
+struct DeferNode { a: double }
+struct ExceptionFrame { a: double }
+export [Thing]; export [DeferNode]; export [ExceptionFrame];`,
+  );
+  const entry = join(dir, "names.bpl");
+  writeFileSync(
+    entry,
+    `import Thing as Type, [DeferNode], [ExceptionFrame] from "./named.bpl";
+import printf from "std/c.bpl";
+struct S { v: int, frame get(this: *S) ret int { return this.v; } @[auto_destroy] frame destroy(this: *S) { printf("~S\\n"); } }
+frame main() ret int {
+    local s: S = S { v: 5 };
+    local t: Type = Type { a: 1, b: 2 };
+    local d: DeferNode = DeferNode { a: 0.5 };
+    local e: ExceptionFrame = ExceptionFrame { a: 1.5 };
+    defer { printf("%.1f\\n", d.a + e.a); }
+    try { throw t.b; } catch (n: int) { printf("%d %d\\n", s.get(), n); }
+    return 0;
+}`,
+  );
+  const { status, stdout, stderr } = spawnSync(
+    "bun",
+    [resolve("index.ts"), "run", entry],
+    { encoding: "utf8", timeout: 60_000 },
+  );
+  expect({ status, stdout, stderr }).toEqual({
+    status: 0,
+    stdout: "5 2\n2.0\n~S\n",
+    stderr: "",
+  });
+}, 120_000);

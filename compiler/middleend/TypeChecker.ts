@@ -999,6 +999,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       case "Call":
         try {
           type = CallChecker.checkCall.call(this, expr);
+          CallChecker.rejectOwningReceiverCopy(this, expr);
         } catch (error) {
           if (error instanceof CompilerError) this.markCallNamesUsed(expr);
           throw error;
@@ -2215,34 +2216,17 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
         if (hasMethods) {
           // Add Type as parent
-          // We rely on Type being available in the scope (e.g. via std import)
-          try {
-            const typeStruct = this.resolveType({
+          const root = this.globalScope.resolve("Type");
+          if (root?.kind === "Struct") {
+            decl.inheritanceList.push({
               kind: "BasicType",
               name: "Type",
               genericArgs: [],
               pointerDepth: 0,
               arrayDimensions: [],
               location: decl.location,
+              resolvedDeclaration: root.declaration as AST.StructDecl,
             });
-
-            if (
-              typeStruct.kind === "BasicType" &&
-              typeStruct.resolvedDeclaration &&
-              typeStruct.resolvedDeclaration.kind === "StructDecl"
-            ) {
-              decl.inheritanceList.push({
-                kind: "BasicType",
-                name: "Type",
-                genericArgs: [],
-                pointerDepth: 0,
-                arrayDimensions: [],
-                location: decl.location,
-                resolvedDeclaration: typeStruct.resolvedDeclaration,
-              });
-            }
-          } catch (_e) {
-            // Type struct not found (e.g. std not imported), ignore
           }
         }
       }

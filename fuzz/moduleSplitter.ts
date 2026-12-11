@@ -2,7 +2,8 @@
  * Spreads the declarations of a generated program over several modules.
  *
  * A declaration goes into a module at or after those of the declarations it
- * names, so imports never form a cycle, and `main` stays in the last file.
+ * names, and together with those that name it back, so imports never form a
+ * cycle, and `main` stays in the last file.
  * Every module reaches the others' declarations through a random import form
  * (named, aliased, namespace, whole-module or re-exported), and modules may
  * declare different things under one name: nothing may be identified by its
@@ -49,21 +50,42 @@ export function splitIntoModules(
     ]),
   );
 
+  const reachable = new Map(
+    names.map((name) => {
+      const found = new Set<string>();
+      const visit = (from: string) => {
+        for (const next of declarations.get(from)!.dependencies)
+          if (!found.has(next)) {
+            found.add(next);
+            visit(next);
+          }
+      };
+      visit(name);
+      return [name, found];
+    }),
+  );
   const last = int(1, 4);
   const place = (declaration: Declaration): number => {
     if (declaration.module < 0) {
+      const { original } = declaration;
+      const needed = [...reachable.get(original)!];
+      const together = needed.filter((name) =>
+        reachable.get(name)!.has(original),
+      );
       const earliest = Math.max(
         0,
-        ...declaration.dependencies.map((name) =>
-          place(declarations.get(name)!),
-        ),
+        ...needed
+          .filter((name) => !together.includes(name))
+          .map((name) => place(declarations.get(name)!)),
       );
       declaration.module =
-        declaration.original === "main"
+        original === "main"
           ? last
           : chance(0.5)
             ? earliest
             : int(earliest, last);
+      for (const name of together)
+        declarations.get(name)!.module = declaration.module;
     }
     return declaration.module;
   };
@@ -166,7 +188,11 @@ export function splitIntoModules(
     return [
       fileName(index),
       [
-        ...(index === last ? mainHeader : []),
+        ...(index === last
+          ? mainHeader
+          : members.some(({ text }) => /\bprintf\(/.test(text))
+            ? ["extern printf(fmt: string, ...);"]
+            : []),
         ...imports,
         ...body,
         ...exports,

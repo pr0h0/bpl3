@@ -4,6 +4,98 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-915: A struct named `Type` became the parent of every struct
+
+**Status**: Fixed
+
+Structs with methods inherit from the built-in root `Type`, which was looked up by
+name. With a `struct Type` of its own, a program's other structs inherited that
+one's methods and destructor instead and lost `getTypeName`, and one in an
+imported module failed in LLVM. `Type` is now reserved like `Any` and
+`TypeInfo`, and the root is found without its name, so an import may still be
+renamed to `Type`. Structs named `DeferNode` or `ExceptionFrame` clashed with
+types of the generated code, which now have reserved names.
+
+### BUG-914: Throwing a local from outside the `try` destroyed it twice
+
+**Status**: Fixed
+
+`local r: R = make(); try { throw r; } catch { }` handed `r` to the exception
+and destroyed it again at the end of its own scope, which is still running after
+the handler. A `try` may now only throw locals declared inside it; anything else
+is an owning copy and rejected as one.
+
+### BUG-913: A `catch` without a binding leaked the exception
+
+**Status**: Fixed
+
+`catch { }` never destroyed the value it dropped. It is now destroyed before the
+clause's body runs (R-EXC-5).
+
+### BUG-912: A method's slice parameter received a copy of an array
+
+**Status**: Fixed
+
+Passing a local fixed array to a `T[]` parameter makes a view of it (R-ARR-8),
+but virtual and spec method calls converted their arguments with their own code,
+which made a view of a copy: what the method wrote was lost. All calls now share
+one argument conversion.
+
+### BUG-911: Converting a child struct to its parent lost a destructor
+
+**Status**: Fixed
+
+`local r: R = makeChild();` keeps the parent part of the value. When the part cut
+off owned a destructor, nothing ran it. The conversion is now an error in that
+case, in every position (R-CONV-7, R-DTOR-3).
+
+### BUG-910: Value receivers copied owning values unchecked
+
+**Status**: Fixed
+
+Calling `existing.consume()` where `consume` takes `this: R` by value passed a
+copy and destroyed the resource in the callee and again in the caller. Every
+other by-value parameter already rejected this; calls and bound methods now do
+too.
+
+### BUG-909: Generic code copied owning values unchecked
+
+**Status**: Fixed
+
+`frame twice<T>(v: T) { local copy: T = v; }` is fine for `int`, so the checker
+accepts it, and `twice<Resource>` then destroyed the resource twice. Generic code
+is now checked again for each set of type arguments it is built with. That also
+lifts a restriction: a generic operator that returns a new owning value can be
+used like any other call.
+
+### BUG-908: Generic structs with methods destroyed the wrong field
+
+**Status**: Fixed
+
+The destructor of `Box<Resource>` ignored the hidden vtable pointer when it
+looked up the field to destroy, so it ran on the wrong address. Field positions
+now come from the struct's layout.
+
+### BUG-907: An inherited destructor did not run
+
+**Status**: Fixed
+
+`struct D : R { x: int }` without a `destroy` of its own was never destroyed, and
+in a longer chain the parents of such a struct were skipped. Destruction now
+walks the whole chain (R-DTOR-2).
+
+### BUG-906: Temporaries were never destroyed
+
+**Status**: Fixed
+
+Only variables ran their `@[auto_destroy]` destructor. A new value used in place
+leaked: `make();`, `make().id`, a condition, an operand of an operator, a slice of
+an array literal, a variadic argument, or a value passed to a spec parameter. So
+did operands already made when a later one threw. Temporaries are now destroyed
+at the end of their statement, or of the block when the statement keeps a view
+of them (R-DTOR-4, R-DTOR-5). Found by the new ownership generator
+(`fuzz/ownershipProgramGenerator.ts`).
+
 ### BUG-905: Cleanup during a `throw` could replace the exception
 
 **Status**: Fixed

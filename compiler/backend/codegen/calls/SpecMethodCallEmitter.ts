@@ -12,13 +12,13 @@ export interface SpecMethodCallHost {
     type: AST.TypeNode,
     map: Map<string, AST.TypeNode>,
   ): AST.TypeNode;
-  emitCast(
-    val: string,
-    srcType: string,
-    destType: string,
-    srcTypeNode: AST.TypeNode,
-    destTypeNode: AST.TypeNode,
-  ): string;
+  generateArgument(arg: AST.Expression, target: AST.TypeNode): string;
+  holdUnowned(
+    held: AST.TemporaryCleanupStmt[],
+    operands: readonly AST.Expression[],
+    index: number,
+  ): void;
+  releaseHeld(held: readonly AST.TemporaryCleanupStmt[]): void;
 }
 
 export function emitSpecMethodCall(
@@ -68,46 +68,24 @@ export function emitSpecMethodCall(
   const methodVoidPtr = host.newRegister();
   host.emit(`  ${methodVoidPtr} = load i8*, i8** ${methodPtrPtr}`);
 
-  const { retType, paramTypes, paramTypeNodes, funcPtr } =
-    resolveSpecMethodSignature(
-      host,
-      specDecl,
-      objType,
-      allMethods[methodIndex]!,
-      methodVoidPtr,
-    );
+  const { retType, paramTypeNodes, funcPtr } = resolveSpecMethodSignature(
+    host,
+    specDecl,
+    objType,
+    allMethods[methodIndex]!,
+    methodVoidPtr,
+  );
 
-  const argRegs: string[] = [];
-  for (let i = 0; i < callExpr.args.length; i++) {
-    const arg = callExpr.args[i]!;
-    const val = host.generateExpression(arg);
-    // Attempt cast if type mismatch.
-    if (i < paramTypes.length) {
-      const srcType = host.resolveType(arg.resolvedType!);
-      const destType = paramTypes[i]!; // paramTypes excludes this (implied objPtr)
-
-      if (srcType !== destType) {
-        // Convert to the declared (generic-substituted) parameter type.
-        const castVal = host.emitCast(
-          val,
-          srcType,
-          destType,
-          arg.resolvedType!,
-          paramTypeNodes[i]!,
-        );
-        argRegs.push(castVal);
-      } else {
-        argRegs.push(val);
-      }
-    } else {
-      argRegs.push(val);
-    }
-  }
-
-  const callArgs = [`i8* ${objPtr}`];
-  for (let i = 0; i < argRegs.length; i++) {
-    callArgs.push(`${paramTypes[i]} ${argRegs[i]}`);
-  }
+  const held: AST.TemporaryCleanupStmt[] = [];
+  const callArgs = [
+    `i8* ${objPtr}`,
+    ...callExpr.args.map((arg, index) => {
+      const lowered = host.generateArgument(arg, paramTypeNodes[index]!);
+      host.holdUnowned(held, callExpr.args, index);
+      return lowered;
+    }),
+  ];
+  host.releaseHeld(held);
 
   const resultReg = host.newRegister();
   if (retType === "void") {
@@ -128,7 +106,6 @@ function resolveSpecMethodSignature(
   methodVoidPtr: string,
 ): {
   retType: string;
-  paramTypes: string[];
   paramTypeNodes: AST.TypeNode[];
   funcPtr: string;
 } {
@@ -178,5 +155,5 @@ function resolveSpecMethodSignature(
   const funcPtr = host.newRegister();
   host.emit(`  ${funcPtr} = bitcast i8* ${methodVoidPtr} to ${funcSig}*`);
 
-  return { retType, paramTypes, paramTypeNodes, funcPtr };
+  return { retType, paramTypeNodes, funcPtr };
 }

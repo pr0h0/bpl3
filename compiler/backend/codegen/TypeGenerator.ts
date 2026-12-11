@@ -310,6 +310,15 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     return elementPtr;
   }
 
+  /** Gives a value that is only read from its register a place to be cleaned. */
+  protected spillUnowned(value: string, type: AST.TypeNode | undefined): void {
+    if (!type || !this.unownedValues.has(value)) return;
+    const llvmType = this.resolveType(type);
+    const slot = this.allocateStackSlot(llvmType);
+    this.emit(`  store ${llvmType} ${value}, ${llvmType}* ${slot}`);
+    this.adoptTemporary(slot, value, type);
+  }
+
   protected emitSliceFromArrayValue(
     val: string,
     sourceArrayType: ArrayTypeNode,
@@ -321,6 +330,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
       sourceType,
     );
     this.emit(`  store ${sourceType} ${val}, ${sourceType}* ${spill}`);
+    this.adoptTemporary(spill, val, sourceArrayType, true);
     return this.emitSliceFromArrayAddress(
       spill,
       sourceArrayType,
@@ -338,6 +348,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
       sourceType,
     );
     this.emit(`  store ${sourceType} ${val}, ${sourceType}* ${spill}`);
+    this.adoptTemporary(spill, val, sourceArrayType, true);
     return this.emitPointerFromArrayAddress(spill, sourceArrayType);
   }
 
@@ -2696,98 +2707,5 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     map: Map<string, AST.TypeNode>,
   ): AST.TypeNode {
     return TypeSubstitution.substituteType(type, map);
-  }
-
-  protected emitParentDestroy(
-    parentStruct: AST.StructDecl,
-    currentMethod: AST.FunctionDecl,
-  ) {
-    // Find parent type
-    let parentType: AST.TypeNode | undefined;
-    if (parentStruct.inheritanceList) {
-      for (const t of parentStruct.inheritanceList) {
-        if (t.kind === "BasicType") {
-          // Check if it is a struct (skip Specs)
-          if (
-            this.structMap.has(t.name) ||
-            (t.resolvedDeclaration &&
-              t.resolvedDeclaration.kind === "StructDecl")
-          ) {
-            parentType = t;
-            break;
-          }
-        }
-      }
-    }
-
-    if (!parentType) return;
-
-    // Resolve parent type name
-    const parentTypeName = this.resolveType(parentType);
-
-    // Extract struct name
-    let structName = parentTypeName;
-    if (structName.startsWith("%struct.")) {
-      structName = structName.substring(8);
-    }
-    while (structName.endsWith("*")) {
-      structName = structName.slice(0, -1);
-    }
-
-    const destroyMethodName = `${structName}_destroy`;
-
-    // Get 'this' parameter (first parameter)
-    const thisParamName = currentMethod.params[0]!.name;
-    const thisPtrAddr = this.localPointers.get(thisParamName);
-
-    if (!thisPtrAddr) {
-      // Should not happen if generateFunction set it up
-      throw new CompilerError(
-        "Could not find 'this' pointer for parent destroy call",
-        "Internal compiler error.",
-        currentMethod.location,
-      );
-    }
-
-    const thisType = this.resolveType(
-      (currentMethod.resolvedType as AST.FunctionTypeNode).paramTypes[0]!,
-    );
-    const thisPtr = this.newRegister();
-    this.emit(`  ${thisPtr} = load ${thisType}, ${thisType}* ${thisPtrAddr}`);
-
-    // Bitcast to parent pointer type
-    const parentPtrType = parentTypeName + "*";
-    const casted = this.newRegister();
-    this.emit(
-      `  ${casted} = bitcast ${thisType} ${thisPtr} to ${parentPtrType}`,
-    );
-
-    // Call parent destroy
-    let callName = destroyMethodName;
-    let shouldCall = true;
-
-    // Try to find the parent struct and its destroy method to get the correct mangled name
-    const parentDecl = this.structMap.get(structName);
-    if (parentDecl) {
-      const destroyMethod = parentDecl.members.find(
-        (m) => m.kind === "FunctionDecl" && m.name === "destroy",
-      ) as AST.FunctionDecl | undefined;
-
-      if (!destroyMethod) {
-        shouldCall = false;
-      } else if (
-        destroyMethod.resolvedType &&
-        destroyMethod.resolvedType.kind === "FunctionType"
-      ) {
-        callName = this.getMangledName(
-          destroyMethodName,
-          destroyMethod.resolvedType,
-        );
-      }
-    }
-
-    if (shouldCall) {
-      this.emit(`  call void @${callName}(${parentPtrType} ${casted})`);
-    }
   }
 }

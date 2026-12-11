@@ -1,5 +1,5 @@
 export [TypeKind];
-export [Type];
+export [SemanticType];
 
 import [String] from "std/string.bpl";
 import [Array] from "std/array.bpl";
@@ -18,20 +18,20 @@ enum TypeKind {
     Enum,
 }
 
-struct Type {
+struct SemanticType {
     kind: TypeKind,
     name: String,
     size: int,
     align: int,
 
     # For Pointer/Array
-    base: *Type,
+    base: *SemanticType,
 
     # For Struct/Enum
     # We might reference the AST Symbol
     symbol: *void,
 
-    frame isInteger(this: *Type) ret bool {
+    frame isInteger(this: *SemanticType) ret bool {
         return this.kind == TypeKind.Int; # Simplification
     }
 }

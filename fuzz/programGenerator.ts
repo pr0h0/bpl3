@@ -4581,18 +4581,22 @@ class ProgramBuilder {
 
   /**
    * A local that owns a destructor. The destructor runs at block exit, in
-   * reverse order with `defer`, so the oracle treats it as one.
-   *
-   * Not generated where a `throw` could leave its scope: a throw from a
-   * callee skips automatic destructors (a limit documented in
-   * docs/21-constructors-destructors.md), and on a direct throw they run
-   * before `defer` blocks instead of interleaving with them.
+   * reverse order with `defer`, so the oracle treats it as one. Resources
+   * already made for an initializer are destroyed if a later part throws.
    */
   private resourceStatement(): Stmt | undefined {
-    if (this.tryDepth > 0) return undefined;
     const r = this.resources!;
     const arg = () => guard(this.expr(INT, 2, false));
     const id = (expr: Expr, env: Env) => convert(expr.eval(env), INT) as bigint;
+    /** `next` of an initializer that already made the resources `made`. */
+    const after = (made: readonly bigint[], next: () => bigint): bigint => {
+      try {
+        return next();
+      } catch (thrown) {
+        for (const value of [...made].reverse()) this.destroyRs(value);
+        throw thrown;
+      }
+    };
     switch (this.int(0, 3)) {
       case 0: {
         const value = arg();
@@ -4629,8 +4633,8 @@ class ProgramBuilder {
           exec: () => undefined,
           defer: (env) => {
             const first = id(a, env);
-            const second = id(b, env);
-            const label = id(tag, env);
+            const second = after([first], () => id(b, env));
+            const label = after([first, second], () => id(tag, env));
             return () => {
               this.out.push(`${r.ownLabel}=${label},${first},${second}`);
               this.destroyRs(second);
@@ -4648,7 +4652,7 @@ class ProgramBuilder {
           exec: () => undefined,
           defer: (env) => {
             const first = id(a, env);
-            const second = id(b, env);
+            const second = after([first], () => id(b, env));
             return () => {
               this.destroyRs(second);
               this.destroyRs(first);

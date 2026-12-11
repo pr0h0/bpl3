@@ -99,16 +99,11 @@ destructuring is an ordinary local that destroys what it holds.
 
 A built-in dereference reads existing pointee storage even when its pointer
 comes from a call, conditional, cast or address expression. The no-copy rule
-applies to that read just as it does to reading a local binding. A checked
-overloaded `*` expression on a nongeneric receiver is a method call rather than
-built-in pointee access;
+applies to that read just as it does to reading a local binding. An overloaded
+`*` or index getter is a method call rather than built-in pointee access, and
 its returned value follows the same transfer rules as other fresh call results.
-The same applies to a nongeneric overloaded index getter returning a value. If a getter
-returns a pointer instead, dereferencing it still reads existing pointee storage.
-Owning results from generic receiver or method overloads retain the no-copy restriction:
-their bodies are not yet checked again with the concrete owner arguments.
-Nonowning results and borrowed pointer results are unaffected. Fresh owning
-values can initialize a new binding or be passed to a value parameter. Owning
+If a getter returns a pointer instead, dereferencing it still reads existing
+pointee storage. Fresh owning values can initialize a new binding or be passed to a value parameter. Owning
 replacement assignments are unsupported because they do not release the previous
 value; use declaration initializers instead. This restriction also applies when
 the new value comes from an ordinary call, conditional, match or aggregate.
@@ -131,6 +126,15 @@ producing a value fresh from a call or a literal, returning a local or a
 parameter, and throwing one. So `local r: Resource = make();`, `use(make())`,
 and `return r;` are all valid, and passing a pointer copies nothing.
 
+Generic code is checked for each set of type arguments it is built with, because
+only then is it known whether a `T` owns anything. `local copy: T = value;` is
+fine in `twice<int>` and an error in `twice<Resource>`. `bpl check` does not
+build generic code, so `bpl build` and `bpl run` report such a copy.
+
+Converting a child struct to its parent by value keeps only the parent part. If
+the part cut off owns a destructor, nothing would run it, so the conversion is
+an error; use a pointer to the parent.
+
 A value-producing `match` checks each arm's owning value. Fresh results can
 transfer, and an explicit arm-block return can transfer an arm-local value.
 Fields and outer locals whose scopes remain live cannot be copied into the
@@ -146,19 +150,39 @@ A by-value parameter is therefore always a transfer, and the callee destroys it
 when it returns, including when it leaves through a `throw`. Returning the
 parameter hands it on instead. A pointer receiver (`this: *T`) borrows the
 value it was called on. A value receiver (`this: T`) follows the same
-owning-copy and cleanup rules as other value parameters.
+owning-copy and cleanup rules as other value parameters: `make().consume()`
+hands the new value over, while `existing.consume()` would copy it and is an
+error, as is binding `existing.consume` as a `Lambda`.
 
-One consequence is worth knowing: a tuple holding owning values can be built
-and destroyed but not read, because destructuring it would copy the elements
-out. Use a struct and read its fields, or hold pointers.
+One consequence is worth knowing: a tuple holding owning values cannot be
+destructured, because that would copy the elements out. Read the elements in
+place, as in `pair.0.id`.
 
 A `catch` binding owns the value it caught and destroys it when the handler
-exits, including when the handler itself throws.
+exits, including when the handler itself throws. A `catch` without a binding
+destroys the value before its body runs. Throwing a local hands it over, so a
+`try` can only throw locals declared inside it: one declared outside is still in
+use after the handler.
 
-Two positions are not covered. A value returned into a discarded expression
-statement, as in `makeResource();`, has no owner and is not destroyed; bind it
-to a local instead. A global is never destroyed, since program exit does not
-run cleanup.
+A new value that nothing takes over is a temporary. It is destroyed at the end
+of the statement that made it, in reverse order with the other temporaries of
+that statement:
+
+```bpl
+makeResource();                       # destroyed right away
+printf("%d\n", makeResource().id);    # destroyed after printf returns
+if (makeResource().ready()) { }       # destroyed before the branch runs
+use(makeResource(), mayThrow());      # destroyed if mayThrow() throws
+```
+
+When a declaration or an assignment keeps a view of a temporary, such as
+`local items: Resource[] = [makeResource(), makeResource()];` or
+`local shape: Shape = makeSquare();`, the temporaries of that statement live
+until the end of the block instead. Binding a method of a temporary does not
+extend its life: `local f: Lambda<int>() = makeResource().get;` leaves `f` with
+a destroyed receiver.
+
+A global is never destroyed, since program exit does not run cleanup.
 
 Only fixed array dimensions are walked. Values reached through a pointer or a
 slice are not owned by the local, so they are not destroyed; free those
@@ -188,10 +212,14 @@ declared before it. A local moved into the thrown value is not destroyed. Each
 owning local registers a stack-allocated node with the same runtime list that
 `defer` uses, so this costs a few stores per declaration and no allocation.
 Cleanup may throw and catch exceptions of its own without disturbing the one on
-its way. An exception that nobody catches runs the cleanup of all frames before
+its way. One that leaves the cleanup replaces it, and the value of the replaced
+exception is not destroyed. An exception that nobody catches runs the cleanup of all frames before
 it is reported.
 
-If a struct inherits from other structs, calling its destructor also runs parent destructors through the generated destructor chain.
+A struct inherits its parent's destructor, and destroying a value runs the
+destructors of its whole parent chain, the child's first. A `destroy` that
+overrides an inherited destructor takes part in this with or without the
+attribute.
 
 ```bpl
 extern free(ptr: *void);

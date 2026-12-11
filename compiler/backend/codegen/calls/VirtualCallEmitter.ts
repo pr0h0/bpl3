@@ -19,6 +19,7 @@ export interface VirtualCallHost {
   generateAddress(expr: AST.Expression): string;
   allocateStack(name: string, type: string): string;
   emit(line: string): void;
+  adoptTemporary(address: string, value: string, type: AST.TypeNode): void;
   newRegister(): string;
   substituteType(
     type: AST.TypeNode,
@@ -30,13 +31,13 @@ export interface VirtualCallHost {
     isExtern?: boolean,
     genericArgs?: AST.TypeNode[],
   ): string;
-  emitCast(
-    val: string,
-    srcType: string,
-    destType: string,
-    srcTypeNode: AST.TypeNode,
-    destTypeNode: AST.TypeNode,
-  ): string;
+  generateArgument(arg: AST.Expression, target: AST.TypeNode): string;
+  holdUnowned(
+    held: AST.TemporaryCleanupStmt[],
+    operands: readonly AST.Expression[],
+    index: number,
+  ): void;
+  releaseHeld(held: readonly AST.TemporaryCleanupStmt[]): void;
 }
 
 export function emitVirtualCall(
@@ -48,6 +49,12 @@ export function emitVirtualCall(
   argsToGenerate: AST.Expression[],
 ): string {
   const objType = host.resolveType(memberExpr.object.resolvedType!);
+  const {
+    funcType: _funcType,
+    retType,
+    paramTypes,
+    takesValue,
+  } = resolveVirtualMethodSignature(host, callExpr, memberExpr, structName);
 
   // An addressable struct receiver is dispatched through its address, so its
   // value is not loaded first (the load was unused and, being a first-class
@@ -61,6 +68,7 @@ export function emitVirtualCall(
       host.generateExpression(memberExpr.object),
       objType,
       structName,
+      takesValue,
     );
 
   const staticVTable = host.staticVTableFor(
@@ -75,12 +83,6 @@ export function emitVirtualCall(
     staticVTable,
   );
 
-  const {
-    funcType: _funcType,
-    retType,
-    paramTypes,
-  } = resolveVirtualMethodSignature(host, callExpr, memberExpr, structName);
-
   const funcSig = `${retType} (${paramTypes.join(", ")})`;
   const funcPtr = host.newRegister();
   host.emit(`  ${funcPtr} = bitcast i8* ${methodVoidPtr} to ${funcSig}*`);
@@ -90,7 +92,7 @@ export function emitVirtualCall(
     objPtr,
     structType,
     paramTypes,
-    argsToGenerate,
+    [memberExpr.object, ...argsToGenerate],
     _funcType.paramTypes,
   );
 
@@ -171,6 +173,7 @@ function prepareVirtualCallObject(
   objRaw: string,
   objType: string,
   structName: string,
+  takesValue: boolean,
 ): { objPtr: string; structType: string } {
   let objPtr = objRaw;
   let structType = objType;
@@ -192,6 +195,8 @@ function prepareVirtualCallObject(
       objType,
     );
     host.emit(`  store ${objType} ${objRaw}, ${objType}* ${spillAddr}`);
+    // A value receiver is handed over instead of borrowed.
+    if (!takesValue) host.adoptTemporary(spillAddr, objRaw, resolvedType);
     objPtr = spillAddr;
     structType = objType + "*";
   }
@@ -280,7 +285,12 @@ function resolveVirtualMethodSignature(
   callExpr: AST.CallExpr,
   memberExpr: AST.MemberExpr,
   structName: string,
-): { funcType: AST.FunctionTypeNode; retType: string; paramTypes: string[] } {
+): {
+  funcType: AST.FunctionTypeNode;
+  retType: string;
+  paramTypes: string[];
+  takesValue: boolean;
+} {
   let structDecl = host.structMap.get(structName);
   if (!structDecl) {
     const typeNode = memberExpr.object.resolvedType as AST.BasicTypeNode;
@@ -322,9 +332,10 @@ function resolveVirtualMethodSignature(
   const paramTypes = funcType.paramTypes.map((t) => host.resolveType(t));
   // Value-receiver vtable entries are adapters that load the concrete receiver
   // from its original address, including derived fields hidden by a base view.
-  if (paramTypes[0] && !paramTypes[0].endsWith("*")) paramTypes[0] = "i8*";
+  const takesValue = Boolean(paramTypes[0] && !paramTypes[0].endsWith("*"));
+  if (takesValue) paramTypes[0] = "i8*";
 
-  return { funcType, retType, paramTypes };
+  return { funcType, retType, paramTypes, takesValue };
 }
 
 function findVirtualMethod(
@@ -465,7 +476,7 @@ function prepareVirtualCallArgs(
   objPtr: string,
   structType: string,
   paramTypes: string[],
-  argsToGenerate: AST.Expression[],
+  operands: readonly AST.Expression[],
   paramTypeNodes: AST.TypeNode[],
 ): string[] {
   const callArgs: string[] = [];
@@ -486,40 +497,14 @@ function prepareVirtualCallArgs(
     callArgs.push(`${thisType} ${valReg}`);
   }
 
-  for (let i = 0; i < argsToGenerate.length; i++) {
-    const arg = argsToGenerate[i]!;
-    const val = host.generateExpression(arg);
-    const destTypeStr = paramTypes[i + 1]!;
-    const destTypeNode = paramTypeNodes[i + 1]!;
-
-    let resolvedArgType: AST.TypeNode = arg.resolvedType!;
-    if (
-      arg.kind === "Identifier" &&
-      arg.resolvedDeclaration &&
-      arg.resolvedDeclaration.kind === "FunctionDecl"
-    ) {
-      const fnDecl = arg.resolvedDeclaration as AST.FunctionDecl;
-      resolvedArgType = {
-        kind: "FunctionType",
-        returnType: fnDecl.returnType,
-        paramTypes: fnDecl.params.map((p) => p.type),
-        declaration: fnDecl,
-        isVariadic: false,
-        location: arg.location,
-      };
-    }
-
-    const srcTypeStr = host.resolveType(resolvedArgType);
-    const castVal = host.emitCast(
-      val,
-      srcTypeStr,
-      destTypeStr,
-      resolvedArgType,
-      destTypeNode,
-    );
-
-    callArgs.push(`${destTypeStr} ${castVal}`);
-  }
+  // A value receiver is handed over like the arguments are.
+  const held: AST.TemporaryCleanupStmt[] = [];
+  operands.forEach((operand, index) => {
+    if (index > 0)
+      callArgs.push(host.generateArgument(operand, paramTypeNodes[index]!));
+    host.holdUnowned(held, operands, index);
+  });
+  host.releaseHeld(held);
 
   return callArgs;
 }

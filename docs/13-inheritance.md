@@ -88,7 +88,7 @@ struct Dog : Animal {
 
 ## The `Type` Root Struct
 
-Structs with methods and no explicit parent implicitly inherit from `Type` (defined in `std/type.bpl`). This provides common methods like:
+Structs with methods and no explicit parent implicitly inherit from the built-in `Type`. The name is reserved: a program cannot declare its own `Type`. The root struct provides common methods like:
 
 - `getTypeName() ret string`
 - `toString() ret string`

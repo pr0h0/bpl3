@@ -881,8 +881,9 @@ Built-in type redefinition failures use `BPL_BUILTIN_TYPE_REDEFINITION`. This
 covers type aliases, structs, enums, and specs named after reserved primitive
 types. For example, `struct bool { ... }` reports
 `Cannot redefine builtin type 'bool'` with the hint
-`Builtin type names are reserved.`. The guard is limited to reserved primitive
-type names, so standard-library wrapper structs such as `Long` remain valid.
+`Builtin type names are reserved.`. The guard covers the primitive type names,
+`Self`, `Any`, `TypeInfo` and the root struct `Type`; standard-library wrapper
+names such as `Long` remain valid.
 Reproduce the type-checker and JSON contracts with:
 
 ```bash

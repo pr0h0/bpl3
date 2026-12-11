@@ -29,7 +29,11 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
       type: AST.TypeNode;
     }[],
   ): void;
-  protected abstract ownsAutoDestroy(type: AST.TypeNode | undefined): boolean;
+  protected abstract withTemporaries<T>(run: () => T): T;
+  protected abstract getDestroyThunk(
+    type: AST.TypeNode,
+    location: AST.ASTNode["location"],
+  ): { thunk: string; llvmType: string };
   protected abstract generateStatement(stmt: AST.Statement): void;
   protected abstract releaseThrownLocal(movedAddress?: string): void;
   protected abstract getThrownAutoDestroyAddress(
@@ -46,39 +50,39 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     // 1. Allocate ExceptionFrame
     const framePtr = this.allocateStack(
       "exception_frame",
-      "%struct.ExceptionFrame",
+      "%struct.__bpl_ExceptionFrame",
     );
 
     // 2. Link previous frame
     const prevFramePtrReg = this.newRegister();
     this.emit(
-      `  ${prevFramePtrReg} = load %struct.ExceptionFrame*, %struct.ExceptionFrame** @exception_top`,
+      `  ${prevFramePtrReg} = load %struct.__bpl_ExceptionFrame*, %struct.__bpl_ExceptionFrame** @exception_top`,
     );
 
     const prevFieldPtr = this.newRegister();
     this.emit(
-      `  ${prevFieldPtr} = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* ${framePtr}, i32 0, i32 1`,
+      `  ${prevFieldPtr} = getelementptr inbounds %struct.__bpl_ExceptionFrame, %struct.__bpl_ExceptionFrame* ${framePtr}, i32 0, i32 1`,
     );
     this.emit(
-      `  store %struct.ExceptionFrame* ${prevFramePtrReg}, %struct.ExceptionFrame** ${prevFieldPtr}`,
+      `  store %struct.__bpl_ExceptionFrame* ${prevFramePtrReg}, %struct.__bpl_ExceptionFrame** ${prevFieldPtr}`,
     );
 
     // Save current defer_top
     const currentDeferTop = this.newRegister();
     this.emit(
-      `  ${currentDeferTop} = load %struct.DeferNode*, %struct.DeferNode** @defer_top`,
+      `  ${currentDeferTop} = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** @defer_top`,
     );
     const deferFieldPtr = this.newRegister();
     this.emit(
-      `  ${deferFieldPtr} = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* ${framePtr}, i32 0, i32 2`,
+      `  ${deferFieldPtr} = getelementptr inbounds %struct.__bpl_ExceptionFrame, %struct.__bpl_ExceptionFrame* ${framePtr}, i32 0, i32 2`,
     );
     this.emit(
-      `  store %struct.DeferNode* ${currentDeferTop}, %struct.DeferNode** ${deferFieldPtr}`,
+      `  store %struct.__bpl_DeferNode* ${currentDeferTop}, %struct.__bpl_DeferNode** ${deferFieldPtr}`,
     );
 
     // 3. Set new top
     this.emit(
-      `  store %struct.ExceptionFrame* ${framePtr}, %struct.ExceptionFrame** @exception_top`,
+      `  store %struct.__bpl_ExceptionFrame* ${framePtr}, %struct.__bpl_ExceptionFrame** @exception_top`,
     );
 
     // A nonlocal return skips the exit hooks of every unwound function. Save
@@ -89,7 +93,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     // 4. Call setjmp on buf
     const bufFieldPtr = this.newRegister();
     this.emit(
-      `  ${bufFieldPtr} = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* ${framePtr}, i32 0, i32 0`,
+      `  ${bufFieldPtr} = getelementptr inbounds %struct.__bpl_ExceptionFrame, %struct.__bpl_ExceptionFrame* ${framePtr}, i32 0, i32 0`,
     );
 
     // Cast to i8* for setjmp
@@ -127,7 +131,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     // Or we keep it if we want to rethrow?
     // Standard practice: pop it.
     this.emit(
-      `  store %struct.ExceptionFrame* ${prevFramePtrReg}, %struct.ExceptionFrame** @exception_top`,
+      `  store %struct.__bpl_ExceptionFrame* ${prevFramePtrReg}, %struct.__bpl_ExceptionFrame** @exception_top`,
     );
 
     // Dispatch based on type
@@ -299,7 +303,14 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         const boxVoid = this.newRegister();
         this.emit(`  ${boxBits} = load i64, i64* @exception_value`);
         this.emit(`  ${boxVoid} = inttoptr i64 ${boxBits} to i8*`);
-        this.emit(`  call void @free(i8* ${boxVoid})`);
+        if (this.hasDestructors()) {
+          this.needsDropHelper = true;
+          this.emit(
+            `  call void @__bpl_drop_exception(i32 ${exceptionTypeReg}, i8* ${boxVoid})`,
+          );
+        } else {
+          this.emit(`  call void @free(i8* ${boxVoid})`);
+        }
         this.emit(`  br label %${keepLabel}`);
         this.emit(`${keepLabel}:`);
       }
@@ -351,7 +362,9 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
 
   protected generateThrow(stmt: AST.ThrowStmt) {
     // 1. Evaluate
-    const val = this.generateExpression(stmt.expression);
+    const val = this.withTemporaries(() =>
+      this.generateExpression(stmt.expression),
+    );
     const movedAddress = stmt.expression.resolvedType
       ? this.getThrownAutoDestroyAddress(
           stmt.expression,
@@ -369,6 +382,10 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     const typeStr = this.resolveType(type);
 
     const typeId = this.getTypeIdFromNode(type);
+    if (this.hasDestructors() && this.ownsAutoDestroy(type)) {
+      const { thunk } = this.getDestroyThunk(type, stmt.location);
+      this.owningExceptions.set(`${typeId}`, thunk);
+    }
     let payload: string;
 
     // 2. Encode the value in 64 bits.
@@ -425,6 +442,35 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
   }
 
   private needsUnwindHelper = false;
+  private needsDropHelper = false;
+  /** Destroy function of each thrown type that owns a destructor, by id. */
+  private readonly owningExceptions = new Map<string, string>();
+
+  /**
+   * `@__bpl_drop_exception(type, box)` releases a boxed exception that a
+   * catch-all clause swallowed. It runs the destructor of the value, which
+   * only the type id tells.
+   */
+  private emitDropHelper(): void {
+    if (!this.needsDropHelper) return;
+    this.needsDropHelper = false;
+    const group = this.functionAttributeGroups.defaultReference();
+    const cases = [...this.owningExceptions].map(([typeId, thunk], index) => ({
+      target: `    i32 ${typeId}, label %drop.${index}`,
+      body: `drop.${index}:\n  call void @${thunk}(i8* %box)\n  br label %release`,
+    }));
+    this
+      .emit(`define internal void @__bpl_drop_exception(i32 %type, i8* %box) noinline cold${group} {
+entry:
+  switch i32 %type, label %release [
+${cases.map(({ target }) => target).join("\n")}
+  ]
+${cases.map(({ body }) => body).join("\n")}
+release:
+  call void @free(i8* %box)
+  ret void
+}`);
+  }
 
   /**
    * `@__bpl_unwind(type, value)` runs the `defer` blocks and destructors
@@ -434,41 +480,42 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
    * handler it unwinds everything and returns.
    */
   protected emitUnwindHelper(): void {
+    this.emitDropHelper();
     if (!this.needsUnwindHelper) return;
     this.needsUnwindHelper = false;
     const group = this.functionAttributeGroups.defaultReference();
     this
       .emit(`define internal void @__bpl_unwind(i32 %type, i64 %value) noinline cold${group} {
 entry:
-  %frame = load %struct.ExceptionFrame*, %struct.ExceptionFrame** @exception_top
-  %uncaught = icmp eq %struct.ExceptionFrame* %frame, null
+  %frame = load %struct.__bpl_ExceptionFrame*, %struct.__bpl_ExceptionFrame** @exception_top
+  %uncaught = icmp eq %struct.__bpl_ExceptionFrame* %frame, null
   br i1 %uncaught, label %next, label %handled
 handled:
-  %limit.ptr = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* %frame, i32 0, i32 2
-  %handler.limit = load %struct.DeferNode*, %struct.DeferNode** %limit.ptr
+  %limit.ptr = getelementptr inbounds %struct.__bpl_ExceptionFrame, %struct.__bpl_ExceptionFrame* %frame, i32 0, i32 2
+  %handler.limit = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** %limit.ptr
   br label %next
 next:
-  %limit = phi %struct.DeferNode* [ null, %entry ], [ %handler.limit, %handled ], [ %limit, %run ]
-  %node = load %struct.DeferNode*, %struct.DeferNode** @defer_top
-  %done = icmp eq %struct.DeferNode* %node, %limit
+  %limit = phi %struct.__bpl_DeferNode* [ null, %entry ], [ %handler.limit, %handled ], [ %limit, %run ]
+  %node = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** @defer_top
+  %done = icmp eq %struct.__bpl_DeferNode* %node, %limit
   br i1 %done, label %finish, label %unlink
 unlink:
-  %callback.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 0
+  %callback.ptr = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* %node, i32 0, i32 0
   %callback.raw = load i8*, i8** %callback.ptr
   %callback = bitcast i8* %callback.raw to void (i8*)*
-  %context.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 1
+  %context.ptr = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* %node, i32 0, i32 1
   %context = load i8*, i8** %context.ptr
   ; Unlink and release the node first: a callback that throws must not run it
   ; again. Nodes of \`@[auto_destroy]\` locals are stack slots (flag 1).
-  %next.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 2
-  %next.node = load %struct.DeferNode*, %struct.DeferNode** %next.ptr
-  store %struct.DeferNode* %next.node, %struct.DeferNode** @defer_top
-  %flag.ptr = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* %node, i32 0, i32 3
+  %next.ptr = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* %node, i32 0, i32 2
+  %next.node = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** %next.ptr
+  store %struct.__bpl_DeferNode* %next.node, %struct.__bpl_DeferNode** @defer_top
+  %flag.ptr = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* %node, i32 0, i32 3
   %flag = load i64, i64* %flag.ptr
   %on.heap = icmp eq i64 %flag, 0
   br i1 %on.heap, label %release, label %run
 release:
-  %node.raw = bitcast %struct.DeferNode* %node to i8*
+  %node.raw = bitcast %struct.__bpl_DeferNode* %node to i8*
   call void @free(i8* %node.raw)
   br label %run
 run:
@@ -479,7 +526,7 @@ finish:
   store i64 %value, i64* @exception_value
   br i1 %uncaught, label %report, label %jump
 jump:
-  %buffer.ptr = getelementptr inbounds %struct.ExceptionFrame, %struct.ExceptionFrame* %frame, i32 0, i32 0
+  %buffer.ptr = getelementptr inbounds %struct.__bpl_ExceptionFrame, %struct.__bpl_ExceptionFrame* %frame, i32 0, i32 0
   %buffer = bitcast [32 x i64]* %buffer.ptr to i8*
   call void @longjmp(i8* %buffer, i32 1)
   unreachable
@@ -960,7 +1007,7 @@ report:
     );
     const nodePtr = this.newRegister();
     this.emit(
-      `  ${nodePtr} = bitcast i8* ${nodeVoidPtr} to %struct.DeferNode*`,
+      `  ${nodePtr} = bitcast i8* ${nodeVoidPtr} to %struct.__bpl_DeferNode*`,
     );
 
     // 5. Fill DeferNode
@@ -969,39 +1016,39 @@ report:
     this.emit(`  ${funcVoid} = bitcast void (i8*)* ${funcVal} to i8*`);
     const funcField = this.newRegister();
     this.emit(
-      `  ${funcField} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${nodePtr}, i32 0, i32 0`,
+      `  ${funcField} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${nodePtr}, i32 0, i32 0`,
     );
     this.emit(`  store i8* ${funcVoid}, i8** ${funcField}`);
 
     // ctx
     const ctxField = this.newRegister();
     this.emit(
-      `  ${ctxField} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${nodePtr}, i32 0, i32 1`,
+      `  ${ctxField} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${nodePtr}, i32 0, i32 1`,
     );
     this.emit(`  store i8* ${ctxVal}, i8** ${ctxField}`);
 
     const heapField = this.newRegister();
     this.emit(
-      `  ${heapField} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${nodePtr}, i32 0, i32 3`,
+      `  ${heapField} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${nodePtr}, i32 0, i32 3`,
     );
     this.emit(`  store i64 0, i64* ${heapField}`);
 
     // next
     const currentTop = this.newRegister();
     this.emit(
-      `  ${currentTop} = load %struct.DeferNode*, %struct.DeferNode** @defer_top`,
+      `  ${currentTop} = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** @defer_top`,
     );
     const nextField = this.newRegister();
     this.emit(
-      `  ${nextField} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${nodePtr}, i32 0, i32 2`,
+      `  ${nextField} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${nodePtr}, i32 0, i32 2`,
     );
     this.emit(
-      `  store %struct.DeferNode* ${currentTop}, %struct.DeferNode** ${nextField}`,
+      `  store %struct.__bpl_DeferNode* ${currentTop}, %struct.__bpl_DeferNode** ${nextField}`,
     );
 
     // Update top
     this.emit(
-      `  store %struct.DeferNode* ${nodePtr}, %struct.DeferNode** @defer_top`,
+      `  store %struct.__bpl_DeferNode* ${nodePtr}, %struct.__bpl_DeferNode** @defer_top`,
     );
 
     // 6. Push cleanup to scope.deferred

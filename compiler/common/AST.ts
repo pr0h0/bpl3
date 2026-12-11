@@ -10,6 +10,18 @@ export interface ASTNode {
   location: SourceLocation;
   resolvedType?: TypeNode;
   documentation?: string;
+  genericCopy?: GenericCopy;
+}
+
+/**
+ * A copy in generic code of a value whose type names a type parameter. Each
+ * instance checks that the concrete type owns no destructor.
+ */
+export interface GenericCopy {
+  type: TypeNode;
+  position: string;
+  /** An assignment, which would drop the previous value undestroyed. */
+  replaces: boolean;
 }
 
 export interface GenericParam {
@@ -686,6 +698,16 @@ export interface UnwindNodePopStmt extends ASTNode {
   node: string;
   /** Address of the local that the node destroys. */
   ownerAddress: string;
+}
+
+/** Destroys a temporary at the end of its statement if it was created. */
+export interface TemporaryCleanupStmt extends ASTNode {
+  kind: "TemporaryCleanup";
+  /** Its defer node, which also holds its address. */
+  node: string;
+  thunk: string;
+  /** Another value took it over, so it is only unlinked. */
+  released: boolean;
 }
 
 export interface AutoDestroyStmt extends ASTNode {

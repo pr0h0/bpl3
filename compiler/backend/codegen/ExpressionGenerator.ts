@@ -20,6 +20,7 @@ import { codeGenLog } from "../../common/Logger";
 import { TokenType } from "../../frontend/TokenType";
 import { UnaryExpressionGenerator } from "./UnaryExpressionGenerator";
 import { formatFloatingPointLiteral } from "./FloatingPointLiteral";
+import { owningCopyError } from "../../middleend/OwningCopyError";
 import { lowerImplicitConversion } from "../../middleend/lowering/ImplicitConversions";
 import { loadVTableMethod } from "./calls/VirtualCallEmitter";
 
@@ -78,7 +79,73 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
     this.emit(`${successLabel}:`);
   }
 
+  protected abstract ownsAutoDestroy(type: AST.TypeNode | undefined): boolean;
+  protected abstract hasDestructors(): boolean;
+
   protected generateExpression(expr: AST.Expression): string {
+    if (expr.genericCopy) this.rejectGenericOwningCopy(expr);
+    const value = this.lowerExpression(expr);
+    if (this.hasDestructors() && this.producesOwner(expr)) {
+      this.noteUnowned(expr, value, expr.resolvedType!);
+    }
+    return value;
+  }
+
+  /** The no-copy rule for owning values, applied to one generic instance. */
+  private rejectGenericOwningCopy(expr: AST.Expression): void {
+    const { type, position, replaces } = expr.genericCopy!;
+    if (
+      this.currentTypeMap.size === 0 ||
+      !this.hasDestructors() ||
+      !this.ownsAutoDestroy(type)
+    ) {
+      return;
+    }
+    const concrete = this.substituteType(type, this.currentTypeMap);
+    throw owningCopyError(
+      concrete.kind === "BasicType" ? concrete.name : "tuple",
+      position,
+      replaces,
+      expr.location,
+    );
+  }
+
+  private noteUnowned(
+    expr: AST.Expression,
+    value: string,
+    type: AST.TypeNode,
+  ): void {
+    this.unownedValues.add(value);
+    this.newestUnowned = { expr, value, type };
+  }
+
+  /** Whether `expr` hands over a new value that owns a destructor. */
+  private producesOwner(expr: AST.Expression): boolean {
+    switch (expr.kind) {
+      case "Call":
+      case "StructLiteral":
+      case "TupleLiteral":
+      case "ArrayLiteral":
+      case "Ternary":
+      case "Match":
+        break;
+      case "Binary":
+      case "Unary":
+      case "Index":
+        if (!expr.operatorOverload) return false;
+        break;
+      case "Cast":
+      case "As":
+        // A cast passes its operand on; from a spec or pointer it copies.
+        if (!this.ownsAutoDestroy(expr.expression.resolvedType)) return false;
+        break;
+      default:
+        return false;
+    }
+    return this.ownsAutoDestroy(expr.resolvedType);
+  }
+
+  private lowerExpression(expr: AST.Expression): string {
     switch (expr.kind) {
       case "Literal":
         return this.generateLiteral(expr as AST.LiteralExpr);
@@ -570,6 +637,16 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   }
 
   protected generateAssignment(expr: AST.AssignmentExpr): string {
+    const storesViews = this.storesViews;
+    this.storesViews = true;
+    try {
+      return this.lowerAssignment(expr);
+    } finally {
+      this.storesViews = storesViews;
+    }
+  }
+
+  private lowerAssignment(expr: AST.AssignmentExpr): string {
     if (
       expr.assignee.kind === "Index" &&
       expr.assignee.operatorOverload?.methodName === "__set__"
@@ -857,6 +934,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
 
         const tupleVal = this.generateExpression(expr.object);
         const llvmTupleType = this.resolveType(tupleType);
+        this.spillUnowned(tupleVal, tupleType);
         const reg = this.newRegister();
         this.emit(
           `  ${reg} = extractvalue ${llvmTupleType} ${tupleVal}, ${tupleIndex}`,
@@ -893,6 +971,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       this.emit(
         `  store ${llvmObjType} ${valueReg}, ${llvmObjType}* ${basePtr}`,
       );
+      this.adoptTemporary(basePtr, valueReg, callType);
 
       // Determine struct layout
       let structName = callType.name;
@@ -1019,6 +1098,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         valPtr = this.allocateStackSlot(llvmObjType);
         const val = this.generateExpression(expr.object);
         this.emit(`  store ${llvmObjType} ${val}, ${llvmObjType}* ${valPtr}`);
+        this.adoptTemporary(valPtr, val, objType);
         valPtrType = llvmObjType + "*";
       }
     } else if (objType.pointerDepth > 0) {
@@ -1035,6 +1115,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         const val = this.generateExpression(expr.object);
         valPtr = this.allocateStackSlot(llvmObjType);
         this.emit(`  store ${llvmObjType} ${val}, ${llvmObjType}* ${valPtr}`);
+        this.adoptTemporary(valPtr, val, objType);
         valPtrType = llvmObjType + "*";
       }
     }
@@ -1289,6 +1370,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         this.emit(
           `  store ${sourceType} ${originalValue}, ${sourceType}* ${address}`,
         );
+        this.adoptTemporary(address, originalValue!, source);
       }
       const pointerType: AST.TypeNode =
         source.kind === "BasicType"
@@ -1399,6 +1481,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         llvmType,
       );
       this.emit(`  store ${llvmType} ${value}, ${llvmType}* ${objectAddress}`);
+      this.adoptTemporary(objectAddress, value, objectType);
     }
     const addr = this.generateIndexAddress(expr, false, objectAddress);
     const type = this.resolveType(expr.resolvedType!);
@@ -1500,6 +1583,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       arrayDimensions: arrayTypeNode.arrayDimensions!.slice(1),
     };
     const elemType = this.resolveType(targetTypeNode);
+    const held: AST.TemporaryCleanupStmt[] = [];
     for (let i = 0; i < expr.elements.length; i++) {
       const elemExpr = expr.elements[i]!;
       const sourceTypeNode = elemExpr.resolvedType!;
@@ -1510,12 +1594,14 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         sourceTypeNode,
         targetTypeNode,
       );
+      this.holdUnowned(held, expr.elements, i);
       const nextVal = this.newRegister();
       this.emit(
         `  ${nextVal} = insertvalue ${type} ${arrayVal}, ${elemType} ${elemVal}, ${i}`,
       );
       arrayVal = nextVal;
     }
+    this.releaseHeld(held);
 
     return arrayVal;
   }
@@ -1588,7 +1674,9 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
     // Field values are evaluated in source order, as call arguments and other
     // literals are, and then placed in layout order.
     const evaluated = new Map<string, { value: string; type: string }>();
-    for (const field of expr.fields) {
+    const held: AST.TemporaryCleanupStmt[] = [];
+    const values = expr.fields.map((field) => field.value);
+    for (const [index, field] of expr.fields.entries()) {
       const valExpr = field.value;
       let fieldTypeNode = valExpr.resolvedType!;
       if (baseStructDef) {
@@ -1607,7 +1695,9 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         type: this.resolveType(fieldTypeNode),
         value: this.generateAggregateElementForTarget(valExpr, fieldTypeNode),
       });
+      this.holdUnowned(held, values, index);
     }
+    this.releaseHeld(held);
 
     for (const [fieldName, fieldIndex] of sortedFields) {
       if (fieldName === "__vtable__") {
@@ -1750,6 +1840,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
 
     const tupleType = this.resolveType(targetTypeNode);
     let tupleVal = "undef";
+    const held: AST.TemporaryCleanupStmt[] = [];
 
     for (let i = 0; i < expr.elements.length; i++) {
       const elemExpr = expr.elements[i]!;
@@ -1759,12 +1850,17 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         elemExpr,
         targetElemTypeNode,
       );
+      this.holdUnowned(held, expr.elements, i);
 
       const nextVal = this.newRegister();
       this.emit(
         `  ${nextVal} = insertvalue ${tupleType} ${tupleVal}, ${targetElemType} ${elemVal}, ${i}`,
       );
       tupleVal = nextVal;
+    }
+    this.releaseHeld(held);
+    if (this.hasDestructors() && this.ownsAutoDestroy(targetTypeNode)) {
+      this.noteUnowned(expr, tupleVal, targetTypeNode);
     }
 
     return tupleVal;

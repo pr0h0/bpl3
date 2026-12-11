@@ -91,9 +91,11 @@ export abstract class BinaryExpressionGenerator extends AddressExpressionGenerat
     }
 
     const leftRaw = this.generateExpression(expr.left);
+    this.spillUnowned(leftRaw, expr.left.resolvedType);
     const rightRaw = this.generateExpression(expr.right);
     const leftType = this.resolveType(expr.left.resolvedType!);
     const rightType = this.resolveType(expr.right.resolvedType!);
+    this.spillUnowned(rightRaw, expr.right.resolvedType);
 
     // Handle equality operators
     const isEqOp =
@@ -183,12 +185,16 @@ export abstract class BinaryExpressionGenerator extends AddressExpressionGenerat
     const { mangledName, methodType } = this.resolveOperatorMethod(overload);
 
     // Lower operands in source order, even when overload selection swaps them.
-    const operands = [expr.left, expr.right].map((operand, index) => {
+    const held: AST.TemporaryCleanupStmt[] = [];
+    const sources = [expr.left, expr.right];
+    const operands = sources.map((operand, index) => {
       const parameter =
         methodType.paramTypes[overload.swapOperands ? 1 - index : index]!;
       const { value } = this.generateOperatorArgument(operand, parameter);
+      this.holdUnowned(held, sources, index);
       return `${this.resolveType(parameter)} ${value}`;
     });
+    this.releaseHeld(held);
     if (overload.swapOperands) operands.reverse();
 
     const resultReg = this.newRegister();

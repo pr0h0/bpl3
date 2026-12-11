@@ -17,7 +17,10 @@ all related enhancements or platform support are complete.
       variable diagnostics with `_` suppression, and unreachable-code checking.
 - [x] Structs, inheritance, methods with explicit `this`, constructors,
       explicit destructors, and implicit initialization through an instance `new`.
-      Automatic ownership and destructor insertion are not implemented.
+- [x] `@[auto_destroy]` destructors for variables, the values they own and
+      temporaries, on every exit including exceptions, with owning copies
+      rejected (`tests/OwningTemporaries.test.ts`). Missing: replacing an owning
+      value by assignment, moves out of fields and locals, owning enum payloads.
 - [x] Generic functions, structs, enums, constraints, monomorphization, and
       generic-aware operator overload resolution. Inference is context-dependent;
       examples should retain explicit local types and generic arguments.
@@ -475,8 +478,8 @@ Concrete defects are tracked in [BUGS.md](BUGS.md) (BUG-423 onward).
 
 ### Language and library extensions
 
-- [ ] [4] Automatic resource management, ownership/moves, automatic destructor
-      insertion, and smart pointers.
+- [ ] [4] Assignment over owning values, moves out of fields and locals, owning
+      enum payloads, and smart pointers.
 - [ ] [6] Default/named function arguments and explicit member visibility rules
       beyond the existing module import/export mechanism.
 - [ ] [7] Remote package registry/publishing and richer dependency resolution.

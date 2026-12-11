@@ -443,6 +443,7 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
         srcType,
       );
       this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+      this.adoptTemporary(spill, val, srcTypeNode, true);
 
       const cast = this.newRegister();
       this.emit(`  ${cast} = ptrtoint ${srcType}* ${spill} to i64`);
@@ -771,6 +772,7 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     if (destType === srcType + "*") {
       const ptr = this.allocateStackSlot(srcType);
       this.emit(`  store ${srcType} ${val}, ${srcType}* ${ptr}`);
+      this.adoptTemporary(ptr, val, srcTypeNode, true);
       return ptr;
     }
 
@@ -792,6 +794,7 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       if (!srcType.endsWith("*")) {
         const alloca = this.allocateStackSlot(srcType);
         this.emit(`  store ${srcType} ${val}, ${srcType}* ${alloca}`);
+        this.adoptTemporary(alloca, val, srcTypeNode, true);
         const castPtr = this.newRegister();
         this.emit(`  ${castPtr} = bitcast ${srcType}* ${alloca} to i8*`);
         objPtr = castPtr;

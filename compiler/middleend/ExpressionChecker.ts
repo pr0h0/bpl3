@@ -1528,6 +1528,8 @@ export function checkTernary(
     "out of a conditional branch",
     expr.falseExpr.location,
   );
+  this.rejectOwningSlice(expr.trueExpr, resultType);
+  this.rejectOwningSlice(expr.falseExpr, resultType);
   if (resultType) this.contextualizeArrayLiteral(expr, resultType);
   return resultType;
 }

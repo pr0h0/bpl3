@@ -920,7 +920,9 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
 
     // Returning a local or a parameter hands ownership to the caller; any
     // other place expression copies the value and leaves two owners.
-    if (stmt.value && !isOwnershipTransfer(this, stmt.value)) {
+    if (stmt.value && isOwnershipTransfer(this, stmt.value)) {
+      this.rejectOwningSlice(stmt.value, this.currentFunctionReturnType);
+    } else if (stmt.value) {
       this.rejectOwningCopy(
         stmt.value,
         this.currentFunctionReturnType,
@@ -962,7 +964,12 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
  * Check a try statement
  */
 export function checkTry(this: CheckerContext, stmt: AST.TryStmt): void {
-  checkBlock.call(this, stmt.tryBlock);
+  this.tryScopes.push(this.currentScope);
+  try {
+    checkBlock.call(this, stmt.tryBlock);
+  } finally {
+    this.tryScopes.pop();
+  }
 
   // Check catch clauses
   for (const clause of stmt.catchClauses) {
@@ -1007,8 +1014,10 @@ function rejectUnsupportedExceptionType(
 export function checkThrow(this: CheckerContext, stmt: AST.ThrowStmt): void {
   const type = this.checkExpression(stmt.expression);
   rejectUnsupportedExceptionType(this, type, stmt.expression.location);
-  // Throwing a local hands the value over; anything else copies it.
-  if (!isOwnershipTransfer(this, stmt.expression)) {
+  // Throwing a local hands the value over, unless the local is declared
+  // outside a `try` that may catch it: it is still in use there. Anything
+  // else copies the value.
+  if (!isOwnershipTransfer(this, stmt.expression, this.tryScopes.at(-1))) {
     this.rejectOwningCopy(
       stmt.expression,
       type,

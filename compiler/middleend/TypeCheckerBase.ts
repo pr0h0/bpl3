@@ -1,3 +1,4 @@
+import { OWNING_VALUE_COPIED_CODE, owningCopyError } from "./OwningCopyError";
 import { formatDiagnosticType } from "./DiagnosticTypeFormatter";
 import {
   applyAliasValueModifiers,
@@ -54,7 +55,6 @@ export const GENERIC_ARITY_MISMATCH_CODE = "BPL_GENERIC_ARITY_MISMATCH";
 export const TYPE_NOT_FOUND_CODE = "BPL_TYPE_NOT_FOUND";
 export const CAPTURED_VALUE_ASSIGNED_CODE = "BPL_CAPTURED_VALUE_ASSIGNED";
 export const AUTO_DESTROY_ENUM_PAYLOAD_CODE = "BPL_AUTO_DESTROY_ENUM_PAYLOAD";
-export const OWNING_VALUE_COPIED_CODE = "BPL_OWNING_VALUE_COPIED";
 export const SYMBOL_NOT_FOUND_CODE = "BPL_SYMBOL_NOT_FOUND";
 export const VOID_TYPE_INVALID_CODE = "BPL_VOID_TYPE_INVALID";
 export const GLOBAL_INITIALIZER_NOT_CONSTANT_CODE =
@@ -287,6 +287,8 @@ export const RESERVED_BUILTIN_TYPE_NAMES = new Set([
   "Self",
   "TypeInfo",
   "Any",
+  // The parent of every struct that has methods and names no parent.
+  "Type",
 ]);
 
 const STANDARD_LIBRARY_RUNTIME_ERROR_TYPES = new Set([
@@ -878,6 +880,7 @@ export abstract class TypeCheckerBase {
   public warnings: CompilerError[] = [];
   public collectAllErrors: boolean = true;
   public loopDepth: number = 0;
+  public readonly tryScopes: SymbolTable[] = [];
   public switchDepth: number = 0;
   public inDefer: boolean = false;
   /** Parameters the frame being checked assigns to; see CheckerContext. */
@@ -2814,7 +2817,7 @@ export abstract class TypeCheckerBase {
 
     // Check implicit inheritance from Type
     if (decl.kind === "StructDecl" && decl.name !== "Type") {
-      const typeSymbol = this.currentScope.resolve("Type");
+      const typeSymbol = this.globalScope.resolve("Type");
       if (typeSymbol && typeSymbol.kind === "Struct") {
         const typeDecl = typeSymbol.declaration as AST.StructDecl;
         const typeMembers = typeDecl.members.filter(
@@ -2949,7 +2952,7 @@ export abstract class TypeCheckerBase {
    * fields, through type aliases and generic arguments. Pointers stop the
    * walk, since a pointer does not own its target.
    */
-  protected findAutoDestroyOwner(
+  public findAutoDestroyOwner(
     type: AST.TypeNode | undefined,
     bindings: Map<string, AST.TypeNode> = new Map(),
     visiting: Set<string> = new Set(),
@@ -3061,47 +3064,26 @@ export abstract class TypeCheckerBase {
   /**
    * True when this expression names existing storage rather than producing a
    * fresh value. Reading one copies what is there; a call or a literal hands
-   * over something new instead. Checked getter and unary overloads follow
-   * call-result transfer rules for concrete, nongeneric operator owners.
+   * over something new instead, and so does an overloaded operator.
    */
-  protected isPlaceExpression(expr: AST.Expression): boolean {
+  public isPlaceExpression(expr: AST.Expression): boolean {
     switch (expr.kind) {
       case "Identifier":
       case "Member":
         return true;
       case "Index":
-        return (
-          expr.operatorOverload?.methodName !== "__get__" ||
-          this.hasGenericOperatorBody(expr.operatorOverload)
-        );
+        return expr.operatorOverload?.methodName !== "__get__";
       case "Group":
         return this.isPlaceExpression((expr as AST.GroupExpr).expression);
       case "Unary":
         // Computing a pointer does not produce a fresh pointee value.
         return (
           (expr as AST.UnaryExpr).operator.type === TokenType.Star &&
-          (!expr.operatorOverload ||
-            this.hasGenericOperatorBody(expr.operatorOverload))
+          !expr.operatorOverload
         );
       default:
         return false;
     }
-  }
-
-  /** Preserve no-copy checks until generic operator bodies have concrete ownership validation. */
-  private hasGenericOperatorBody(overload: {
-    targetType: AST.TypeNode;
-    methodName: string;
-    methodDeclaration: AST.FunctionDecl;
-  }): boolean {
-    const target = this.resolveType(overload.targetType, false);
-    if (target.kind !== "BasicType") return false;
-    return (
-      target.genericArgs.length > 0 ||
-      overload.methodDeclaration.genericParams.length > 0 ||
-      (this.resolveMemberWithContext(target, overload.methodName)?.decl
-        .genericParams.length ?? 0) > 0
-    );
   }
 
   /**
@@ -3118,22 +3100,117 @@ export abstract class TypeCheckerBase {
     location: AST.ASTNode["location"],
     allowFreshValues = true,
   ): void {
-    if (!expr || (allowFreshValues && !this.isPlaceExpression(expr))) return;
+    if (!expr) return;
+    if (allowFreshValues && !this.isPlaceExpression(expr)) {
+      this.rejectOwningSlice(expr, type);
+      return;
+    }
     const owner = this.findAutoDestroyOwner(type ?? expr.resolvedType);
-    if (!owner) return;
+    if (!owner) {
+      // In generic code the answer depends on the type arguments; code
+      // generation asks again for each instance.
+      const copied = type ?? expr.resolvedType;
+      if (copied && this.namesTypeParameter(copied)) {
+        expr.genericCopy = {
+          type: copied,
+          position,
+          replaces: !allowFreshValues,
+        };
+      }
+      return;
+    }
 
     this.addError(
+      owningCopyError(owner.name, position, !allowFreshValues, location),
+    );
+  }
+
+  public namesTypeParameter(type: AST.TypeNode | undefined): boolean {
+    if (type?.kind === "TupleType") {
+      return type.types.some((element) => this.namesTypeParameter(element));
+    }
+    if (type?.kind !== "BasicType" || type.pointerDepth > 0) return false;
+    const declaration = (type.resolvedDeclaration ??
+      this.currentScope.resolve(type.name)?.declaration) as
+      { kind: string } | undefined;
+    return (
+      declaration?.kind === "GenericParam" ||
+      type.genericArgs.some((argument) => this.namesTypeParameter(argument))
+    );
+  }
+
+  /**
+   * Converting a child struct value to its parent keeps the parent part only.
+   * When the child part owns something, nothing is left to destroy it.
+   */
+  public rejectOwningSlice(
+    expr: AST.Expression,
+    target: AST.TypeNode | undefined,
+  ): void {
+    if (!target || !expr.resolvedType) return;
+    const sliced = this.findOwningSlice(expr.resolvedType, target);
+    if (!sliced) return;
+    this.addError(
       new CompilerError(
-        allowFreshValues
-          ? `Cannot copy '${owner.name}', which has an '@[auto_destroy]' destructor, ${position}`
-          : `Cannot assign owning '${owner.name}' ${position}: replacement cleanup is not supported`,
-        allowFreshValues
-          ? "Copying it would leave two owners and free the same resource twice. Pass a pointer to it, or produce a new value instead of copying this one."
-          : "Initialize an owning value in its declaration instead of replacing existing owning storage.",
-        location,
+        `Cannot convert '${sliced.child}' to its parent '${sliced.parent}' by value: the part that is cut off owns a destructor`,
+        "Nothing would destroy that part. Use a pointer to the parent, or keep the whole value.",
+        expr.location,
         OWNING_VALUE_COPIED_CODE,
       ),
     );
+  }
+
+  private findOwningSlice(
+    source: AST.TypeNode,
+    target: AST.TypeNode,
+  ): { child: string; parent: string } | undefined {
+    const child = this.resolveType(source, false);
+    const parent = this.resolveType(target, false);
+    if (child.kind === "TupleType" && parent.kind === "TupleType") {
+      for (const [index, element] of child.types.entries()) {
+        const expected = parent.types[index];
+        const sliced = expected && this.findOwningSlice(element, expected);
+        if (sliced) return sliced;
+      }
+      return undefined;
+    }
+    if (
+      child.kind !== "BasicType" ||
+      parent.kind !== "BasicType" ||
+      child.pointerDepth > 0 ||
+      parent.pointerDepth > 0 ||
+      child.arrayDimensions.length > 0 ||
+      parent.arrayDimensions.length > 0 ||
+      namesSameType(child, parent) ||
+      this.typeSymbol(parent)?.kind !== "Struct" ||
+      !this.findAutoDestroyOwner(child)
+    ) {
+      return undefined;
+    }
+
+    let current: AST.TypeNode | undefined = child;
+    while (current?.kind === "BasicType" && !namesSameType(current, parent)) {
+      const declaration: AST.ASTNode | undefined =
+        this.typeSymbol(current)?.declaration;
+      if (declaration?.kind !== "StructDecl") return undefined;
+      const struct = declaration as AST.StructDecl;
+      const bindings = this.bindGenericArguments(
+        struct.genericParams,
+        current.genericArgs,
+        new Map(),
+      );
+      const ownsMore = struct.members.some((member) =>
+        member.kind === "StructField"
+          ? this.findAutoDestroyOwner(member.type, bindings) !== undefined
+          : member.kind === "FunctionDecl" && member.name === "destroy",
+      );
+      if (ownsMore) return { child: child.name, parent: parent.name };
+      const next: AST.TypeNode | undefined = struct.inheritanceList[0];
+      current = next
+        ? this.resolveType(this.substituteType(next, bindings), false)
+        : undefined;
+    }
+    return undefined;
   }
 
   /**

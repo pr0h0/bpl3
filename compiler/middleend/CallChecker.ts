@@ -16,6 +16,7 @@ import {
 } from "./OverloadResolver";
 import { PRIMITIVE_STRUCT_MAP } from "./BuiltinTypes";
 import type { CheckerContext } from "./CheckerContext";
+import { owningCopyError } from "./OwningCopyError";
 import { aliasMetaType } from "./AliasedAggregate";
 import { SymbolTable } from "./SymbolTable";
 import {
@@ -148,6 +149,70 @@ function mentionsSelf(method: AST.SpecMethod): boolean {
   return (
     params.some((parameter) => mentions(parameter.type)) ||
     mentions(method.returnType)
+  );
+}
+
+/**
+ * A value receiver takes the object like any value parameter does, so an
+ * owning one has to be a fresh value. A bound method would take it again on
+ * every call.
+ */
+function rejectOwningValueReceiver(
+  context: CheckerContext,
+  member: AST.MemberExpr,
+  method: AST.ASTNode | undefined,
+  bound: boolean,
+  use: AST.ASTNode = member,
+): void {
+  if (method?.kind !== "FunctionDecl") return;
+  const receiver = (method as AST.FunctionDecl).params[0];
+  const object = member.object.resolvedType;
+  if (
+    receiver?.name !== "this" ||
+    receiver.type.kind !== "BasicType" ||
+    receiver.type.pointerDepth > 0 ||
+    object?.kind !== "BasicType"
+  ) {
+    return;
+  }
+  const value = { ...object, pointerDepth: 0 };
+  if (
+    !bound &&
+    object.pointerDepth === 0 &&
+    !context.isPlaceExpression(member.object)
+  ) {
+    context.rejectOwningSlice(
+      member.object,
+      receiver.resolvedType ?? receiver.type,
+    );
+    return;
+  }
+  const position = `into the value receiver of '${member.property}'`;
+  const owner = context.findAutoDestroyOwner(value);
+  if (owner) {
+    context.addError(
+      owningCopyError(owner.name, position, false, member.location),
+    );
+  } else if (context.namesTypeParameter(value)) {
+    use.genericCopy = { type: value, position, replaces: false };
+  }
+}
+
+export function rejectOwningReceiverCopy(
+  context: CheckerContext,
+  expr: AST.CallExpr,
+): void {
+  const callee =
+    expr.callee.kind === "GenericInstantiation"
+      ? expr.callee.base
+      : expr.callee;
+  if (callee.kind !== "Member") return;
+  rejectOwningValueReceiver(
+    context,
+    callee,
+    expr.resolvedDeclaration ?? callee.resolvedDeclaration,
+    false,
+    expr,
   );
 }
 
@@ -1380,6 +1445,12 @@ export function checkMember(
             declaration: method,
           } as AST.LambdaTypeNode;
         };
+
+        if (!CALLEE_MEMBERS.has(expr)) {
+          for (const method of compatibleMethods ?? [compatibleMethod]) {
+            rejectOwningValueReceiver(this, expr, method, true);
+          }
+        }
 
         if (!compatibleMethods) {
           return boundMethodType(compatibleMethod);

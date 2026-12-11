@@ -1,5 +1,6 @@
 import { mutateProgramTypes } from "../fuzz/typeMutation";
 import { generateEnumProgram } from "../fuzz/enumProgramGenerator";
+import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
 import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
 import {
@@ -59,6 +60,44 @@ describe("generated enum programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `enums-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated ownership programs", () => {
+  test("use each feature and match their oracle", () => {
+    const sources = Array.from(
+      { length: 60 },
+      (_, seed) => generateOwnershipProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^struct R\d : R\d/m,
+      /^make\d\(.*\);$/m,
+      /^local _v\d+: R\d\[\] = \[/m,
+      /: Box<.*> = Box<.*> \{/,
+      /\bthrow _v\d+;/,
+      /\bthrow make\d\(/,
+      /\bcatch \(_e\d+: R\d\)/,
+      /^defer /m,
+      /^# fuzz-expect: lost$/m,
+      /^# fuzz-expect: -\w\d+$/m,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateOwnershipProgram(createSeededRandom(2), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `ownership-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

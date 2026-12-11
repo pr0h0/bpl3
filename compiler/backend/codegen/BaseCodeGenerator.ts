@@ -27,6 +27,8 @@ export interface CodegenScope {
   isFunction: boolean;
   isSwitch?: boolean;
   previousExceptionFrame?: string;
+  /** A declaration keeps a view of a temporary: its block cleans up. */
+  outlivesStatement?: boolean;
 }
 
 /**
@@ -277,6 +279,42 @@ export class BaseCodeGenerator {
   protected thunks: Set<string> = new Set();
   protected loopStack: { continueLabel: string; breakLabel: string }[] = [];
   protected scopeStack: CodegenScope[] = [];
+
+  /** Values in registers that own a destructor and have no owner yet. */
+  protected unownedValues = new Set<string>();
+  /** The newest of them, with the expression that produced it. */
+  protected newestUnowned?: {
+    expr: AST.Expression;
+    value: string;
+    type: AST.TypeNode;
+  };
+  /** True while generating a value that a variable will keep. */
+  protected storesViews = false;
+
+  /**
+   * `value` was spilled to `address` to be borrowed. If it is a fresh owning
+   * value, nothing else will destroy it, so its statement has to.
+   */
+  protected adoptTemporary(
+    _address: string,
+    _value: string,
+    _type: AST.TypeNode | undefined,
+    _isView = false,
+  ): void {}
+
+  /**
+   * The operand at `index` was evaluated and its new owner takes it once the
+   * operands after it are. If it owns a destructor and one of those can throw,
+   * it is kept as a temporary until `releaseHeld(held)`.
+   */
+  protected holdUnowned(
+    _held: AST.TemporaryCleanupStmt[],
+    _operands: readonly AST.Expression[],
+    _index: number,
+  ): void {}
+
+  /** The held operands now belong to the value or call that uses them. */
+  protected releaseHeld(_held: readonly AST.TemporaryCleanupStmt[]): void {}
   protected declaredFunctions: Set<string> = new Set();
   // The LLVM signature each external symbol was first declared with. A module
   // only sees its own `extern` line, so two modules can describe the same C

@@ -33,6 +33,26 @@ type NullGuardProof = {
   nonNullWhenCondition: boolean;
 };
 
+/** Whether evaluating this operand runs no code that could throw. */
+function cannotThrow(expr: AST.Expression): boolean {
+  switch (expr.kind) {
+    case "Literal":
+    case "Identifier":
+    case "Sizeof":
+    case "LambdaExpression":
+      return true;
+    case "Group":
+      return cannotThrow(expr.expression);
+    case "StructLiteral":
+      return expr.fields.every((field) => cannotThrow(field.value));
+    case "ArrayLiteral":
+    case "TupleLiteral":
+      return expr.elements.every(cannotThrow);
+    default:
+      return false;
+  }
+}
+
 export abstract class StatementGenerator extends AsmGenerator {
   protected switchStack: { labels: string[]; activeIndex: number }[] = [];
   protected currentFunctionEmitsStackFrameHooks = true;
@@ -40,12 +60,12 @@ export abstract class StatementGenerator extends AsmGenerator {
   private currentFunctionIsCExport = false;
   private structDefaultInitializationRequiredCache: Map<string, boolean> =
     new Map();
-  private autoDestroyMethodCache: Map<AST.StructDecl, AST.FunctionDecl | null> =
+  private destroyMethodCache: Map<AST.StructDecl, AST.FunctionDecl | null> =
     new Map();
 
   protected clearDefaultValueCaches(): void {
     this.structDefaultInitializationRequiredCache.clear();
-    this.autoDestroyMethodCache.clear();
+    this.destroyMethodCache.clear();
   }
 
   protected noteGeneratedMainArgcStore(): void {}
@@ -70,13 +90,38 @@ export abstract class StatementGenerator extends AsmGenerator {
     return this.structMap.get(typeNode.name);
   }
 
+  /**
+   * The destructor that destroying a value of this type runs, and the struct
+   * that declares it: its own `destroy`, or the nearest one it inherits. An
+   * override of an `@[auto_destroy]` method runs automatically too.
+   */
   private findAutoDestroyMethod(
     typeNode: AST.TypeNode | undefined,
-  ): AST.FunctionDecl | undefined {
-    const structDecl = this.getStructDeclForAutoDestroy(typeNode);
-    if (!structDecl) return undefined;
+  ): { method: AST.FunctionDecl; owner: AST.TypeNode } | undefined {
+    let destructor: ReturnType<typeof this.findAutoDestroyMethod>;
+    for (
+      let current = typeNode;
+      current;
+      current = this.getParentStructType(current)
+    ) {
+      const method = this.getDestroyMethod(
+        this.getStructDeclForAutoDestroy(current),
+      );
+      if (!method) continue;
+      destructor ??= { method, owner: current };
+      if (method.attributes.some((attr) => attr.name === "auto_destroy")) {
+        return destructor;
+      }
+    }
+    return undefined;
+  }
 
-    const cached = this.autoDestroyMethodCache.get(structDecl);
+  private getDestroyMethod(
+    structDecl: AST.StructDecl | undefined,
+  ): AST.FunctionDecl | undefined {
+    // The root struct's `destroy` does nothing.
+    if (!structDecl || structDecl.name === "Type") return undefined;
+    const cached = this.destroyMethodCache.get(structDecl);
     if (cached !== undefined) return cached ?? undefined;
 
     const method = structDecl.members.find(
@@ -84,20 +129,81 @@ export abstract class StatementGenerator extends AsmGenerator {
         if (member.kind !== "FunctionDecl" || member.name !== "destroy") {
           return false;
         }
-        if (!member.attributes.some((attr) => attr.name === "auto_destroy")) {
-          return false;
-        }
         const thisParam = member.params[0];
-        if (!thisParam || thisParam.name !== "this") return false;
-        if (thisParam.type.kind !== "BasicType") return false;
         return (
+          member.params.length === 1 &&
+          thisParam?.name === "this" &&
+          thisParam.type.kind === "BasicType" &&
           thisParam.type.name === structDecl.name &&
           thisParam.type.pointerDepth === 1
         );
       },
     );
-    this.autoDestroyMethodCache.set(structDecl, method ?? null);
+    this.destroyMethodCache.set(structDecl, method ?? null);
     return method;
+  }
+
+  private findInheritedDestructor(
+    structDecl: AST.StructDecl,
+  ): { method: AST.FunctionDecl; owner: AST.TypeNode } | undefined {
+    let owner = this.concreteAutoDestroyType(
+      structDecl.inheritanceList.find((inherited) =>
+        this.getStructDeclForAutoDestroy(inherited),
+      ),
+    );
+    while (owner) {
+      const method = this.getDestroyMethod(
+        this.getStructDeclForAutoDestroy(owner),
+      );
+      if (method) return { method, owner };
+      owner = this.getParentStructType(owner);
+    }
+    return undefined;
+  }
+
+  private emitParentDestroy(
+    inherited: { method: AST.FunctionDecl; owner: AST.TypeNode },
+    destroy: AST.FunctionDecl,
+  ): void {
+    const { method, owner } = inherited;
+    const thisType = this.resolveType(
+      (destroy.resolvedType as AST.FunctionTypeNode).paramTypes[0]!,
+    );
+    const thisPointer = this.newRegister();
+    this.emit(
+      `  ${thisPointer} = load ${thisType}, ${thisType}* ${this.localPointers.get(destroy.params[0]!.name)!}`,
+    );
+    const receiver = this.newRegister();
+    this.emit(
+      `  ${receiver} = bitcast ${thisType} ${thisPointer} to ${this.resolveType(owner)}*`,
+    );
+    this.generateAutoDestroy({
+      kind: "AutoDestroy",
+      name: "parent",
+      address: receiver,
+      ownerAddress: receiver,
+      type: owner,
+      method,
+      location: destroy.location,
+    } as AST.AutoDestroyStmt);
+  }
+
+  /** The parent struct of this use of a struct type, with its arguments. */
+  private getParentStructType(
+    typeNode: AST.TypeNode,
+  ): AST.TypeNode | undefined {
+    const structDecl = this.getStructDeclForAutoDestroy(typeNode);
+    if (!structDecl || typeNode.kind !== "BasicType") return undefined;
+    const parent = structDecl.inheritanceList.find((inherited) =>
+      this.getStructDeclForAutoDestroy(inherited),
+    );
+    if (!parent || structDecl.genericParams.length === 0) return parent;
+    const typeMap = new Map<string, AST.TypeNode>();
+    structDecl.genericParams.forEach((parameter, index) => {
+      const argument = typeNode.genericArgs[index];
+      if (argument) typeMap.set(parameter.name, argument);
+    });
+    return this.substituteType(parent, typeMap);
   }
 
   private getAutoDestroyMethodType(
@@ -198,6 +304,144 @@ export abstract class StatementGenerator extends AsmGenerator {
    * True when destroying a value of this type runs anything: its own
    * `@[auto_destroy]` method, or one belonging to something it owns.
    */
+  private destructorScan = { structs: -1, found: false };
+
+  /** Whether any struct in the program has an `@[auto_destroy]` method. */
+  protected hasDestructors(): boolean {
+    const scan = this.destructorScan;
+    if (!scan.found && scan.structs !== this.structMap.size) {
+      scan.structs = this.structMap.size;
+      scan.found = [...this.structMap.values()].some((declaration) =>
+        declaration.members.some(
+          (member) =>
+            member.kind === "FunctionDecl" &&
+            member.attributes.some((attr) => attr.name === "auto_destroy"),
+        ),
+      );
+    }
+    return scan.found;
+  }
+
+  /**
+   * Runs `run`, which evaluates one full expression, and then destroys the
+   * temporaries it created, last one first. Control that leaves the
+   * expression early destroys the ones created so far.
+   */
+  protected withTemporaries<T>(run: () => T): T {
+    if (!this.hasDestructors()) return run();
+    const scope: CodegenScope = {
+      deferred: [],
+      isLoop: false,
+      isFunction: false,
+    };
+    const storesViews = this.storesViews;
+    this.storesViews = false;
+    this.scopeStack.push(scope);
+    let result: T;
+    try {
+      result = run();
+    } finally {
+      this.scopeStack.pop();
+      this.storesViews = storesViews;
+    }
+    if (
+      scope.deferred.length === 0 ||
+      this.isTerminator(this.output[this.output.length - 1] || "")
+    ) {
+      return result;
+    }
+    const block = this.scopeStack[this.scopeStack.length - 1];
+    if (scope.outlivesStatement && block) {
+      block.deferred.push(...scope.deferred);
+    } else {
+      this.emitScopeCleanup(scope);
+    }
+    return result;
+  }
+
+  protected override adoptTemporary(
+    address: string,
+    value: string,
+    type: AST.TypeNode | undefined,
+    isView = false,
+  ): void {
+    if (!type || !this.unownedValues.delete(value)) return;
+    const scope = this.scopeStack[this.scopeStack.length - 1];
+    if (!scope || !this.currentFunctionStackAllocations) return;
+    const location = type.location;
+    const { node, thunk } = this.pushUnwindNode(address, type, location);
+    // The temporary may belong to a branch that does not run, so its node
+    // tells whether it is live: the last field is 0 until it is pushed.
+    this.currentFunctionStackAllocations.push(
+      `  ${node}.live = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${node}, i32 0, i32 3`,
+      `  store i64 0, i64* ${node}.live`,
+    );
+    scope.deferred.push({
+      kind: "TemporaryCleanup",
+      node,
+      thunk,
+      released: false,
+      location,
+    } as unknown as AST.Statement);
+    if (isView && this.storesViews) scope.outlivesStatement = true;
+  }
+
+  protected override holdUnowned(
+    held: AST.TemporaryCleanupStmt[],
+    operands: readonly AST.Expression[],
+    index: number,
+  ): void {
+    const newest = this.newestUnowned;
+    let operand = operands[index]!;
+    while (operand.kind === "Group") operand = operand.expression;
+    if (
+      newest?.expr !== operand ||
+      !this.unownedValues.has(newest.value) ||
+      operands.slice(index + 1).every(cannotThrow)
+    ) {
+      return;
+    }
+    const deferred = this.scopeStack.at(-1)?.deferred ?? [];
+    const registered = deferred.length;
+    this.spillUnowned(newest.value, newest.type);
+    if (deferred.length > registered) {
+      held.push(deferred.at(-1) as unknown as AST.TemporaryCleanupStmt);
+    }
+  }
+
+  protected override releaseHeld(
+    held: readonly AST.TemporaryCleanupStmt[],
+  ): void {
+    for (const cleanup of held) {
+      cleanup.released = true;
+      this.disableUnwindNode(cleanup.node);
+    }
+  }
+
+  protected generateTemporaryCleanup(stmt: AST.TemporaryCleanupStmt): void {
+    const live = this.newRegister();
+    this.emit(`  ${live} = load i64, i64* ${stmt.node}.live`);
+    const created = this.newRegister();
+    this.emit(`  ${created} = icmp ne i64 ${live}, 0`);
+    const destroyLabel = this.newLabel("temporary.destroy");
+    const endLabel = this.newLabel("temporary.end");
+    this.emit(`  br i1 ${created}, label %${destroyLabel}, label %${endLabel}`);
+    this.emit(`${destroyLabel}:`);
+    this.popUnwindNode(stmt.node);
+    this.emit(`  store i64 0, i64* ${stmt.node}.live`);
+    if (!stmt.released) {
+      const contextPointer = this.newRegister();
+      this.emit(
+        `  ${contextPointer} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${stmt.node}, i32 0, i32 1`,
+      );
+      const context = this.newRegister();
+      this.emit(`  ${context} = load i8*, i8** ${contextPointer}`);
+      this.emit(`  call void @${stmt.thunk}(i8* ${context})`);
+    }
+    this.emit(`  br label %${endLabel}`);
+    this.emit(`${endLabel}:`);
+  }
+
   protected ownsAutoDestroy(
     type: AST.TypeNode | undefined,
     visiting: Set<string> = new Set(),
@@ -275,6 +519,20 @@ export abstract class StatementGenerator extends AsmGenerator {
     declaredType: AST.TypeNode,
     location: AST.ASTNode["location"],
   ): void {
+    const { node } = this.pushUnwindNode(address, declaredType, location);
+    this.scopeStack[this.scopeStack.length - 1]!.deferred.push({
+      kind: "UnwindNodePop",
+      node,
+      ownerAddress: address,
+      location,
+    } as unknown as AST.Statement);
+  }
+
+  /** A function that destroys a value of this type through an `i8*`. */
+  protected getDestroyThunk(
+    declaredType: AST.TypeNode,
+    location: AST.ASTNode["location"],
+  ): { thunk: string; llvmType: string } {
     const typeNode = this.concreteAutoDestroyType(declaredType)!;
     const llvmType = this.resolveType(typeNode);
     let thunk = this.unwindThunks.get(llvmType);
@@ -289,11 +547,23 @@ export abstract class StatementGenerator extends AsmGenerator {
         location,
       });
     }
-    const node = this.allocateStackSlot("%struct.DeferNode", "unwind_node");
+    return { thunk, llvmType };
+  }
+
+  private pushUnwindNode(
+    address: string,
+    declaredType: AST.TypeNode,
+    location: AST.ASTNode["location"],
+  ): { node: string; thunk: string } {
+    const { thunk, llvmType } = this.getDestroyThunk(declaredType, location);
+    const node = this.allocateStackSlot(
+      "%struct.__bpl_DeferNode",
+      "unwind_node",
+    );
     const field = (index: number) => {
       const pointer = this.newRegister();
       this.emit(
-        `  ${pointer} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${node}, i32 0, i32 ${index}`,
+        `  ${pointer} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${node}, i32 0, i32 ${index}`,
       );
       return pointer;
     };
@@ -305,34 +575,33 @@ export abstract class StatementGenerator extends AsmGenerator {
     this.emit(`  store i8* ${context}, i8** ${field(1)}`);
     const top = this.newRegister();
     this.emit(
-      `  ${top} = load %struct.DeferNode*, %struct.DeferNode** @defer_top`,
+      `  ${top} = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** @defer_top`,
     );
     this.emit(
-      `  store %struct.DeferNode* ${top}, %struct.DeferNode** ${field(2)}`,
+      `  store %struct.__bpl_DeferNode* ${top}, %struct.__bpl_DeferNode** ${field(2)}`,
     );
     this.emit(`  store i64 1, i64* ${field(3)}`);
     this.emit(
-      `  store %struct.DeferNode* ${node}, %struct.DeferNode** @defer_top`,
+      `  store %struct.__bpl_DeferNode* ${node}, %struct.__bpl_DeferNode** @defer_top`,
     );
-    this.scopeStack[this.scopeStack.length - 1]!.deferred.push({
-      kind: "UnwindNodePop",
-      node,
-      ownerAddress: address,
-      location,
-    } as unknown as AST.Statement);
+    return { node, thunk };
   }
 
   protected generateUnwindNodePop(stmt: AST.UnwindNodePopStmt): void {
+    this.popUnwindNode(stmt.node);
+  }
+
+  private popUnwindNode(node: string): void {
     const nextPointer = this.newRegister();
     this.emit(
-      `  ${nextPointer} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${stmt.node}, i32 0, i32 2`,
+      `  ${nextPointer} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${node}, i32 0, i32 2`,
     );
     const next = this.newRegister();
     this.emit(
-      `  ${next} = load %struct.DeferNode*, %struct.DeferNode** ${nextPointer}`,
+      `  ${next} = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** ${nextPointer}`,
     );
     this.emit(
-      `  store %struct.DeferNode* ${next}, %struct.DeferNode** @defer_top`,
+      `  store %struct.__bpl_DeferNode* ${next}, %struct.__bpl_DeferNode** @defer_top`,
     );
   }
 
@@ -346,7 +615,7 @@ export abstract class StatementGenerator extends AsmGenerator {
     }
     const funcPointer = this.newRegister();
     this.emit(
-      `  ${funcPointer} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${node}, i32 0, i32 0`,
+      `  ${funcPointer} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${node}, i32 0, i32 0`,
     );
     this.emit(
       `  store i8* bitcast (void (i8*)* @__bpl_unwind_noop to i8*), i8** ${funcPointer}`,
@@ -366,6 +635,7 @@ export abstract class StatementGenerator extends AsmGenerator {
         scopeStack: this.scopeStack,
         subprogram: this.currentSubprogramId,
         handler: this.currentFunctionHasExceptionHandler,
+        unownedValues: this.unownedValues,
       };
       try {
         this.registerCount = 0;
@@ -374,6 +644,7 @@ export abstract class StatementGenerator extends AsmGenerator {
         this.currentFunctionStackAllocations = [];
         this.currentFunctionHasExceptionHandler = false;
         this.currentTypeMap = thunk.typeMap;
+        this.unownedValues = new Set();
         this.currentSubprogramId = -1;
         this.scopeStack = [{ deferred: [], isLoop: false, isFunction: true }];
         this.emit(`define internal void @${thunk.name}(i8* %ctx) {`);
@@ -403,6 +674,7 @@ export abstract class StatementGenerator extends AsmGenerator {
         this.scopeStack = saved.scopeStack;
         this.currentSubprogramId = saved.subprogram;
         this.currentFunctionHasExceptionHandler = saved.handler;
+        this.unownedValues = saved.unownedValues;
       }
     }
   }
@@ -461,15 +733,17 @@ export abstract class StatementGenerator extends AsmGenerator {
     const structDecl = this.getStructDeclForAutoDestroy(typeNode);
     if (structDecl && typeNode.kind === "BasicType") {
       const structType = this.resolveType(typeNode);
-      const hasVTable =
-        (this.vtableLayouts.get(structDecl.name)?.length ?? 0) > 0;
+      const layout = this.structLayouts.get(
+        structType.slice("%struct.".length),
+      );
       this.getAutoDestroyFields(typeNode, structDecl).forEach(
         (field, index) => {
           const fieldType = field.type;
           if (!this.ownsAutoDestroy(fieldType)) return;
+          const fieldIndex = layout?.get(field.name) ?? index;
           const fieldAddress = this.newRegister();
           this.emit(
-            `  ${fieldAddress} = getelementptr inbounds ${structType}, ${structType}* ${address}, i32 0, i32 ${index + (hasVTable ? 1 : 0)}`,
+            `  ${fieldAddress} = getelementptr inbounds ${structType}, ${structType}* ${address}, i32 0, i32 ${fieldIndex}`,
           );
           this.registerAutoDestroyEntries(
             `${name}.${field.name}`,
@@ -482,14 +756,24 @@ export abstract class StatementGenerator extends AsmGenerator {
       );
     }
 
-    const method = this.findAutoDestroyMethod(typeNode);
-    if (method) {
+    const destructor = this.findAutoDestroyMethod(typeNode);
+    if (destructor) {
+      const { method, owner } = destructor;
+      const ownerType = this.resolveType(owner);
+      const valueType = this.resolveType(typeNode);
+      let receiver = address;
+      if (ownerType !== valueType) {
+        receiver = this.newRegister();
+        this.emit(
+          `  ${receiver} = bitcast ${valueType}* ${address} to ${ownerType}*`,
+        );
+      }
       this.scopeStack[this.scopeStack.length - 1]!.deferred.push({
         kind: "AutoDestroy",
         name,
-        address,
+        address: receiver,
         ownerAddress,
-        type: typeNode,
+        type: owner,
         method,
         location,
       } as AST.AutoDestroyStmt);
@@ -1872,7 +2156,7 @@ export abstract class StatementGenerator extends AsmGenerator {
     this.emitDeferredStatements(scope.deferred, movedAddress);
     if (scope.previousExceptionFrame !== undefined) {
       this.emit(
-        `  store %struct.ExceptionFrame* ${scope.previousExceptionFrame}, %struct.ExceptionFrame** @exception_top`,
+        `  store %struct.__bpl_ExceptionFrame* ${scope.previousExceptionFrame}, %struct.__bpl_ExceptionFrame** @exception_top`,
       );
     }
   }
@@ -1905,7 +2189,11 @@ export abstract class StatementGenerator extends AsmGenerator {
         this.generateReturn(stmt as AST.ReturnStmt);
         break;
       case "ExpressionStmt":
-        this.generateExpression((stmt as AST.ExpressionStmt).expression);
+        this.withTemporaries(() => {
+          const { expression } = stmt as AST.ExpressionStmt;
+          const value = this.generateExpression(expression);
+          this.spillUnowned(value, expression.resolvedType);
+        });
         break;
       case "If":
         this.generateIf(stmt as AST.IfStmt);
@@ -1948,6 +2236,11 @@ export abstract class StatementGenerator extends AsmGenerator {
       case "AutoDestroy":
         this.generateAutoDestroy(stmt as AST.AutoDestroyStmt);
         break;
+      case "TemporaryCleanup":
+        this.generateTemporaryCleanup(
+          stmt as unknown as AST.TemporaryCleanupStmt,
+        );
+        break;
       case "UnwindNodePop":
         this.generateUnwindNodePop(stmt as unknown as AST.UnwindNodePopStmt);
         break;
@@ -1969,25 +2262,27 @@ export abstract class StatementGenerator extends AsmGenerator {
   protected generateRuntimeDeferCleanup(_stmt: AST.RuntimeDeferCleanupStmt) {
     const curr = this.newRegister();
     this.emit(
-      `  ${curr} = load %struct.DeferNode*, %struct.DeferNode** @defer_top`,
+      `  ${curr} = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** @defer_top`,
     );
 
     const nextPtrPtr = this.newRegister();
     this.emit(
-      `  ${nextPtrPtr} = getelementptr inbounds %struct.DeferNode, %struct.DeferNode* ${curr}, i32 0, i32 2`,
+      `  ${nextPtrPtr} = getelementptr inbounds %struct.__bpl_DeferNode, %struct.__bpl_DeferNode* ${curr}, i32 0, i32 2`,
     );
 
     const next = this.newRegister();
     this.emit(
-      `  ${next} = load %struct.DeferNode*, %struct.DeferNode** ${nextPtrPtr}`,
+      `  ${next} = load %struct.__bpl_DeferNode*, %struct.__bpl_DeferNode** ${nextPtrPtr}`,
     );
 
     this.emit(
-      `  store %struct.DeferNode* ${next}, %struct.DeferNode** @defer_top`,
+      `  store %struct.__bpl_DeferNode* ${next}, %struct.__bpl_DeferNode** @defer_top`,
     );
 
     const currVoid = this.newRegister();
-    this.emit(`  ${currVoid} = bitcast %struct.DeferNode* ${curr} to i8*`);
+    this.emit(
+      `  ${currVoid} = bitcast %struct.__bpl_DeferNode* ${curr} to i8*`,
+    );
 
     this.emit(`  call void @free(i8* ${currVoid})`);
   }
@@ -2303,7 +2598,10 @@ export abstract class StatementGenerator extends AsmGenerator {
       }
 
       // Generate the tuple value
-      const tupleVal = this.generateExpression(decl.initializer);
+      const initializer = decl.initializer;
+      const tupleVal = this.withTemporaries(() =>
+        this.generateExpression(initializer),
+      );
       const tupleType = this.resolveType(decl.initializer.resolvedType!);
 
       // Helper to recursively extract nested tuples
@@ -2658,7 +2956,10 @@ export abstract class StatementGenerator extends AsmGenerator {
       };
       restoreName(shadowed.isLocal, shadowed.pointer, shadowed.type);
       try {
-        this.generateVariableInitializer(decl, type, addr);
+        this.withTemporaries(() => {
+          this.storesViews = true;
+          this.generateVariableInitializer(decl, type, addr);
+        });
       } finally {
         restoreName(true, declared.pointer, declared.type);
       }
@@ -2763,20 +3064,22 @@ export abstract class StatementGenerator extends AsmGenerator {
 
     let retVal: string | undefined;
 
-    if (stmt.value) {
-      retVal =
-        stmt.value.kind === "TupleLiteral" && destTypeNode.kind === "TupleType"
+    const { value } = stmt;
+    if (value) {
+      retVal = this.withTemporaries(() =>
+        value.kind === "TupleLiteral" && destTypeNode.kind === "TupleType"
           ? this.generateTupleLiteralForTarget(
-              stmt.value as AST.TupleLiteralExpr,
+              value as AST.TupleLiteralExpr,
               destTypeNode,
             )
           : this.emitCast(
-              this.generateExpression(stmt.value),
-              this.resolveType(stmt.value.resolvedType!),
+              this.generateExpression(value),
+              this.resolveType(value.resolvedType!),
               destType,
-              stmt.value.resolvedType!,
+              value.resolvedType!,
               destTypeNode,
-            );
+            ),
+      );
     }
 
     // Only trigger function-level return hooks (like destructors) if not yielding from a match
@@ -2835,7 +3138,9 @@ export abstract class StatementGenerator extends AsmGenerator {
       return;
     }
     const nullGuardProof = this.getTerminatingNullGuardProof(stmt.condition);
-    const cond = this.generateExpression(stmt.condition);
+    const cond = this.withTemporaries(() =>
+      this.generateExpression(stmt.condition),
+    );
     const thenLabel = this.newLabel("then");
     const elseLabel = this.newLabel("else");
     const mergeLabel = this.newLabel("merge");
@@ -3088,7 +3393,10 @@ export abstract class StatementGenerator extends AsmGenerator {
     this.emit(`${condLabel}:`);
 
     if (stmt.condition) {
-      const cond = this.generateExpression(stmt.condition);
+      const { condition } = stmt;
+      const cond = this.withTemporaries(() =>
+        this.generateExpression(condition),
+      );
       this.emit(`  br i1 ${cond}, label %${bodyLabel}, label %${endLabel}`);
     } else {
       this.emit(`  br label %${bodyLabel}`);
@@ -3113,7 +3421,11 @@ export abstract class StatementGenerator extends AsmGenerator {
     // Generate step
     if (stmt.step) {
       this.emit(`${stepLabel}:`);
-      this.generateExpression(stmt.step);
+      const { step } = stmt;
+      this.withTemporaries(() => {
+        const value = this.generateExpression(step);
+        this.spillUnowned(value, step.resolvedType);
+      });
       this.emit(`  br label %${condLabel}`);
     }
 
@@ -3154,7 +3466,9 @@ export abstract class StatementGenerator extends AsmGenerator {
   }
 
   protected generateSwitch(stmt: AST.SwitchStmt) {
-    let cond = this.generateExpression(stmt.expression);
+    let cond = this.withTemporaries(() =>
+      this.generateExpression(stmt.expression),
+    );
     let condType = this.resolveType(stmt.expression.resolvedType!);
 
     // Check if we are switching on an Enum
@@ -3446,6 +3760,8 @@ export abstract class StatementGenerator extends AsmGenerator {
       this.currentFunctionHasExceptionHandler;
     const prevRegisterCount = this.registerCount;
     const prevLabelCount = this.labelCount;
+    const prevUnownedValues = this.unownedValues;
+    const prevStoresViews = this.storesViews;
     const prevStackAllocCount = this.stackAllocCount;
     const prevCurrentFunctionReturnType = this.currentFunctionReturnType;
     const prevCurrentFunctionName = this.currentFunctionName;
@@ -3479,6 +3795,8 @@ export abstract class StatementGenerator extends AsmGenerator {
       this.currentFunctionDebugLocation = decl.location;
       this.registerCount = 0;
       this.labelCount = 0;
+      this.unownedValues = new Set();
+      this.storesViews = false;
       this.stackAllocCount = 0;
       this.currentFunctionReturnType = decl.returnType;
       this.currentFunctionName = decl.name;
@@ -3557,33 +3875,15 @@ export abstract class StatementGenerator extends AsmGenerator {
         );
       }
 
-      // Setup destructor chaining
-      let parentStructType: AST.TypeNode | undefined;
-      if (
-        parentStruct &&
-        parentStruct.kind === "StructDecl" &&
-        parentStruct.inheritanceList
-      ) {
-        for (const t of parentStruct.inheritanceList) {
-          if (t.kind === "BasicType" && this.structMap.has(t.name)) {
-            parentStructType = t;
-            break;
-          }
-        }
-      }
-
-      if (
-        parentStruct &&
-        parentStruct.kind === "StructDecl" &&
-        decl.name === `${parentStruct.name}_destroy` &&
-        parentStructType
-      ) {
-        this.onReturn = () => {
-          this.emitParentDestroy(parentStruct as AST.StructDecl, decl);
-        };
-      } else {
-        this.onReturn = undefined;
-      }
+      // A destructor also runs the nearest one its struct inherits.
+      const inherited =
+        parentStruct?.kind === "StructDecl" &&
+        decl.name === `${parentStruct.name}_destroy`
+          ? this.findInheritedDestructor(parentStruct)
+          : undefined;
+      this.onReturn = inherited
+        ? () => this.emitParentDestroy(inherited, decl)
+        : undefined;
 
       // Prevent duplicate generation
       if (this.emittedFunctions.has(name)) {
@@ -3995,6 +4295,8 @@ export abstract class StatementGenerator extends AsmGenerator {
       this.currentFunctionHasExceptionHandler =
         prevCurrentFunctionHasExceptionHandler;
       this.registerCount = prevRegisterCount;
+      this.unownedValues = prevUnownedValues;
+      this.storesViews = prevStoresViews;
       this.labelCount = prevLabelCount;
       this.stackAllocCount = prevStackAllocCount;
       this.currentFunctionReturnType = prevCurrentFunctionReturnType;

@@ -753,20 +753,18 @@ describe("CodeGenerator", () => {
     expect(statementGeneratorSource).toContain(
       "private structDefaultInitializationRequiredCache",
     );
-    expect(statementGeneratorSource).toContain(
-      "private autoDestroyMethodCache",
-    );
+    expect(statementGeneratorSource).toContain("private destroyMethodCache");
     expect(statementGeneratorSource).toContain(
       "protected clearDefaultValueCaches",
     );
     expect(statementGeneratorSource).toContain(
-      "this.autoDestroyMethodCache.clear()",
+      "this.destroyMethodCache.clear()",
     );
     expect(statementGeneratorSource).toContain(
-      "this.autoDestroyMethodCache.get(structDecl)",
+      "this.destroyMethodCache.get(structDecl)",
     );
     expect(statementGeneratorSource).toContain(
-      "this.autoDestroyMethodCache.set(structDecl, method ?? null)",
+      "this.destroyMethodCache.set(structDecl, method ?? null)",
     );
     expect(codeGeneratorSource).toContain("this.clearDefaultValueCaches()");
     expect(helperSource).toContain('layout.has("__vtable__")');
@@ -1181,8 +1179,8 @@ describe("CodeGenerator", () => {
     expect(ir).not.toContain("%struct.DivisionByZeroError = type");
     expect(ir).not.toContain("%struct.NullAccessError = type");
     expect(ir).not.toContain("%struct.IndexOutOfBoundsError = type");
-    expect(ir).not.toContain("%struct.DeferNode = type");
-    expect(ir).not.toContain("%struct.ExceptionFrame = type");
+    expect(ir).not.toContain("%struct.__bpl_DeferNode = type");
+    expect(ir).not.toContain("%struct.__bpl_ExceptionFrame = type");
     expect(ir).not.toContain("@defer_top = external thread_local global");
     expect(ir).not.toContain("@exception_top = external thread_local global");
     expect(ir).not.toContain("@exception_value = external thread_local global");
@@ -1245,22 +1243,10 @@ describe("CodeGenerator", () => {
   it("keeps Type vtable metadata when generated IR references it", () => {
     const ir = compile(
       `
-        struct Type {
-          frame getTypeName(this: *Type) ret string {
-            return "Type";
-          }
-
-          frame toString(this: *Type) ret string {
-            return this.getTypeName();
-          }
-
-          frame destroy(this: *Type) {
-          }
-        }
-
         frame main() ret int {
           local value: Type = Type {};
-          return 0;
+          local pointer: *Type = &value;
+          return cast<int>(pointer.getTypeName()[0]);
         }
       `,
       { optimizationLevel: 3 },
@@ -1303,8 +1289,8 @@ describe("CodeGenerator", () => {
       { optimizationLevel: 3 },
     );
 
-    expect(tryIr).toContain("%struct.ExceptionFrame = type");
-    expect(tryIr).toContain("%struct.DeferNode = type");
+    expect(tryIr).toContain("%struct.__bpl_ExceptionFrame = type");
+    expect(tryIr).toContain("%struct.__bpl_DeferNode = type");
     expect(tryIr).toContain("@exception_top = external thread_local global");
     expect(tryIr).toContain("@exception_value = external thread_local global");
     expect(tryIr).toContain("@exception_type = external thread_local global");
@@ -1324,7 +1310,7 @@ describe("CodeGenerator", () => {
       { optimizationLevel: 3 },
     );
 
-    expect(deferIr).toContain("%struct.DeferNode = type");
+    expect(deferIr).toContain("%struct.__bpl_DeferNode = type");
     expect(deferIr).toContain("@defer_top = external thread_local global");
   });
 

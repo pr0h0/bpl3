@@ -80,8 +80,8 @@ const PRUNABLE_INTERNAL_RUNTIME_GLOBALS = new Set([
 ]);
 
 const PRUNABLE_INTERNAL_RUNTIME_STRUCTS = new Set([
-  "DeferNode",
-  "ExceptionFrame",
+  "__bpl_DeferNode",
+  "__bpl_ExceptionFrame",
   "DivisionByZeroError",
   "NullAccessError",
   "IndexOutOfBoundsError",
@@ -354,19 +354,19 @@ export class CodeGenerator extends StatementGenerator {
     // Exception Handling Primitives
     // Defer Node
     this.emitDeclaration(
-      `%struct.DeferNode = type { i8*, i8*, %struct.DeferNode*, i64 }`,
+      `%struct.__bpl_DeferNode = type { i8*, i8*, %struct.__bpl_DeferNode*, i64 }`,
     );
     this.emitDeclaration(
-      `@defer_top = external ${runtimeStorage} %struct.DeferNode*`,
+      `@defer_top = external ${runtimeStorage} %struct.__bpl_DeferNode*`,
     );
 
     // jmp_buf is platform dependent. [32 x i64] is 256 bytes, sufficient for x64.
     // Added saved_defer_top to restore defer stack on catch
     this.emitDeclaration(
-      `%struct.ExceptionFrame = type { [32 x i64], %struct.ExceptionFrame*, %struct.DeferNode* }`,
+      `%struct.__bpl_ExceptionFrame = type { [32 x i64], %struct.__bpl_ExceptionFrame*, %struct.__bpl_DeferNode* }`,
     );
     this.emitDeclaration(
-      `@exception_top = external ${runtimeStorage} %struct.ExceptionFrame*`,
+      `@exception_top = external ${runtimeStorage} %struct.__bpl_ExceptionFrame*`,
     );
     this.emitDeclaration(`@exception_value = external ${runtimeStorage} i64`);
     this.emitDeclaration(`@exception_type = external ${runtimeStorage} i32`);

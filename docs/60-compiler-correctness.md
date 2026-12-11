@@ -482,11 +482,16 @@ Each campaign iteration picks one input lane:
   from constrained generic functions, methods and structs, with `is` and `as`
   tests on the way. Half of these are split over several modules by
   `fuzz/moduleSplitter.ts`, which mixes every import form and lets modules
-  declare different things under one name. Every other program of this third
-  comes from `fuzz/enumProgramGenerator.ts` instead: generic enums with unit,
-  tuple and struct variants that nest in each other, built with and without
-  type arguments and through aliases, matched with nested patterns, compared,
-  switched on, thrown and caught. A further
+  declare different things under one name. These take turns with programs from
+  `fuzz/enumProgramGenerator.ts` (generic enums with unit, tuple and struct
+  variants that nest in each other, built with and without type arguments and
+  through aliases, matched with nested patterns, compared, switched on, thrown
+  and caught) and from `fuzz/ownershipProgramGenerator.ts`: structs with
+  destructors, inherited, nested in structs, arrays, tuples and generic boxes,
+  made as locals and temporaries, passed, returned, thrown and caught between
+  loops, branches, `defer` blocks and early exits. Every value prints when it is
+  made and when it is destroyed, so a missing, repeated or misplaced destructor
+  changes the output. A further
   sixth comes from `fuzz/typeMutation.ts`, which damages valid programs: the
   checker must reject the result, or it must compile to valid IR, so an error
   from code generation is a bug.

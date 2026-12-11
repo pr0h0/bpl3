@@ -43,6 +43,8 @@ export interface CheckerContext {
     AST.Expression,
     AST.FunctionTypeNode | AST.LambdaTypeNode
   >;
+  /** The scope around each `try` whose body is being checked. */
+  readonly tryScopes: SymbolTable[];
   loopDepth: number;
   switchDepth: number;
   inDefer: boolean;
@@ -150,6 +152,15 @@ export interface CheckerContext {
     declaration: AST.ASTNode;
     genericArgs?: AST.TypeNode[];
   };
+  findAutoDestroyOwner(
+    type: AST.TypeNode | undefined,
+  ): AST.StructDecl | undefined;
+  isPlaceExpression(expr: AST.Expression): boolean;
+  namesTypeParameter(type: AST.TypeNode | undefined): boolean;
+  rejectOwningSlice(
+    expr: AST.Expression,
+    target: AST.TypeNode | undefined,
+  ): void;
   rejectOwningCopy(
     expr: AST.Expression | undefined,
     type: AST.TypeNode | undefined,

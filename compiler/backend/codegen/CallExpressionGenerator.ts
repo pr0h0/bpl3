@@ -129,6 +129,199 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
   }
 
   /**
+   * Lowers one argument to its parameter's type, as `type value`. Every kind
+   * of call uses it, so each borrows arrays and structs the same way.
+   * `castReceiver` handles a method's receiver when it needs a cast.
+   */
+  protected generateArgument(
+    arg: AST.Expression,
+    targetTypeNode: AST.TypeNode,
+    castReceiver?: (srcType: string, destType: string) => string | undefined,
+  ): string {
+    const destType = this.resolveType(targetTypeNode);
+
+    // Treat function identifiers as FunctionType even if TypeChecker resolved them to BasicType (e.g. implicitly)
+    let resolvedArgType = arg.resolvedType!;
+
+    if (
+      arg.kind === "Identifier" &&
+      arg.resolvedDeclaration &&
+      arg.resolvedDeclaration.kind === "FunctionDecl"
+    ) {
+      const fnDecl = arg.resolvedDeclaration as AST.FunctionDecl;
+      resolvedArgType = {
+        kind: "FunctionType",
+        returnType: fnDecl.returnType,
+        paramTypes: fnDecl.params.map((p) => p.type),
+        declaration: fnDecl,
+        isVariadic: false,
+        location: arg.location,
+      };
+    }
+
+    const srcType = this.resolveType(resolvedArgType);
+
+    if (
+      targetTypeNode &&
+      targetTypeNode.kind === "LambdaType" &&
+      resolvedArgType.kind === "FunctionType"
+    ) {
+      const val = this.generateExpression(arg);
+      const adapted = this.emitCast(
+        val,
+        srcType,
+        destType,
+        resolvedArgType,
+        targetTypeNode,
+      );
+      return `${destType} ${adapted}`;
+    }
+
+    const conversion = lowerImplicitConversion(targetTypeNode, resolvedArgType);
+
+    if (
+      conversion.kind === "array-to-slice" &&
+      this.isSliceTypeNode(targetTypeNode) &&
+      this.isFixedArrayTypeNode(resolvedArgType)
+    ) {
+      let sliceVal: string;
+      try {
+        const sourceAddr = this.generateAddress(arg);
+        sliceVal = this.emitSliceFromArrayAddress(
+          sourceAddr,
+          resolvedArgType,
+          targetTypeNode,
+        );
+      } catch {
+        const val = this.generateExpression(arg);
+        sliceVal = this.emitSliceFromArrayValue(
+          val,
+          resolvedArgType,
+          targetTypeNode,
+        );
+      }
+      return `${destType} ${sliceVal}`;
+    }
+
+    // Check for Struct* -> Spec* cast
+    if (targetTypeNode.kind === "BasicType") {
+      let specDecl = this.specMap.get(targetTypeNode.name);
+      if (
+        !specDecl &&
+        targetTypeNode.resolvedDeclaration &&
+        targetTypeNode.resolvedDeclaration.kind === "SpecDecl"
+      ) {
+        specDecl = targetTypeNode.resolvedDeclaration as AST.SpecDecl;
+      }
+
+      if (specDecl) {
+        // It is a spec!
+        // Check if arg is a struct pointer
+        const argType =
+          this.currentTypeMap.size > 0
+            ? this.substituteType(resolvedArgType, this.currentTypeMap)
+            : resolvedArgType;
+        if (argType.kind === "BasicType" && argType.pointerDepth === 1) {
+          // Check if it's a struct
+          let structDecl = this.structMap.get(argType.name);
+          if (
+            !structDecl &&
+            argType.resolvedDeclaration &&
+            argType.resolvedDeclaration.kind === "StructDecl"
+          ) {
+            structDecl = argType.resolvedDeclaration as AST.StructDecl;
+          }
+
+          if (structDecl) {
+            // Generate fat pointer
+            const structType = { ...argType, pointerDepth: 0 };
+            const srcVal = this.generateExpression(arg);
+            const pair = this.emitSpecFatPointer(
+              srcVal,
+              srcType,
+              structType,
+              targetTypeNode,
+              specDecl,
+            );
+            return `{ i8*, i8* } ${pair}`;
+          }
+        }
+      }
+    }
+
+    const receiver = castReceiver?.(srcType, destType);
+    if (receiver !== undefined) return receiver;
+
+    // Optimize for L-values passing to pointer: take address directly (T -> *T)
+    if (destType === srcType + "*") {
+      try {
+        const addr = this.generateAddress(arg as any);
+        return `${destType} ${addr}`;
+      } catch {
+        // R-value passed where pointer expected: spill to stack
+        const val = this.generateExpression(arg);
+        const spill = this.allocateStack(
+          `arg_spill_${this.labelCount++}`,
+          srcType,
+        );
+        this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+        this.adoptTemporary(spill, val, arg.resolvedType);
+        return `${destType} ${spill}`;
+      }
+    }
+
+    if (
+      srcType.startsWith("[") &&
+      !srcType.endsWith("*") &&
+      destType.endsWith("*")
+    ) {
+      if (
+        arg.kind === "Identifier" ||
+        arg.kind === "Member" ||
+        arg.kind === "Index"
+      ) {
+        const addr = this.generateAddress(arg as any);
+
+        const decayReg = this.newRegister();
+        this.emit(
+          `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${addr}, i64 0, i64 0`,
+        );
+        return `${destType} ${decayReg}`;
+      }
+      // Handle R-value arrays (ArrayLiteral) by spilling to stack
+      const val = this.generateExpression(arg);
+      const spill = this.allocateStack(
+        `array_lit_${this.labelCount++}`,
+        srcType,
+      );
+      this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+      this.adoptTemporary(spill, val, arg.resolvedType);
+
+      const decayReg = this.newRegister();
+      this.emit(
+        `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${spill}, i64 0, i64 0`,
+      );
+      return `${destType} ${decayReg}`;
+    }
+
+    const castVal =
+      arg.kind === "TupleLiteral" && targetTypeNode.kind === "TupleType"
+        ? this.generateTupleLiteralForTarget(
+            arg as AST.TupleLiteralExpr,
+            targetTypeNode,
+          )
+        : this.emitCast(
+            this.generateExpression(arg),
+            srcType,
+            destType,
+            resolvedArgType,
+            targetTypeNode,
+          );
+    const extension = this.getCAbiParameterExtension(targetTypeNode);
+    return `${destType} ${extension}${castVal}`;
+  }
+
+  /**
    * Generate virtual method call through vtable
    */
   protected generateVirtualCall(
@@ -234,6 +427,17 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
   }
 
   protected generateCall(expr: AST.CallExpr): string {
+    // What an argument borrows ends with the statement.
+    const storesViews = this.storesViews;
+    this.storesViews = false;
+    try {
+      return this.lowerCall(expr);
+    } finally {
+      this.storesViews = storesViews;
+    }
+  }
+
+  private lowerCall(expr: AST.CallExpr): string {
     let calleeName = "";
     if (expr.callee.kind === "Identifier") {
       calleeName = (expr.callee as AST.IdentifierExpr).name;
@@ -1590,127 +1794,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           );
         }
 
-        const destType = this.resolveType(targetTypeNode);
-
-        // Treat function identifiers as FunctionType even if TypeChecker resolved them to BasicType (e.g. implicitly)
-        let resolvedArgType = arg.resolvedType!;
-
-        if (
-          arg.kind === "Identifier" &&
-          arg.resolvedDeclaration &&
-          arg.resolvedDeclaration.kind === "FunctionDecl"
-        ) {
-          const fnDecl = arg.resolvedDeclaration as AST.FunctionDecl;
-          resolvedArgType = {
-            kind: "FunctionType",
-            returnType: fnDecl.returnType,
-            paramTypes: fnDecl.params.map((p) => p.type),
-            declaration: fnDecl,
-            isVariadic: false,
-            location: arg.location,
-          };
-        }
-
-        const srcType = this.resolveType(resolvedArgType);
-
-        if (
-          targetTypeNode &&
-          targetTypeNode.kind === "LambdaType" &&
-          resolvedArgType.kind === "FunctionType"
-        ) {
-          const val = this.generateExpression(arg);
-          const adapted = this.emitCast(
-            val,
-            srcType,
-            destType,
-            resolvedArgType,
-            targetTypeNode,
-          );
-          return `${destType} ${adapted}`;
-        }
-
-        const conversion = lowerImplicitConversion(
-          targetTypeNode,
-          resolvedArgType,
-        );
-
-        if (
-          conversion.kind === "array-to-slice" &&
-          this.isSliceTypeNode(targetTypeNode) &&
-          this.isFixedArrayTypeNode(resolvedArgType)
-        ) {
-          let sliceVal: string;
-          try {
-            const sourceAddr = this.generateAddress(arg);
-            sliceVal = this.emitSliceFromArrayAddress(
-              sourceAddr,
-              resolvedArgType,
-              targetTypeNode,
-            );
-          } catch {
-            const val = this.generateExpression(arg);
-            sliceVal = this.emitSliceFromArrayValue(
-              val,
-              resolvedArgType,
-              targetTypeNode,
-            );
-          }
-          return `${destType} ${sliceVal}`;
-        }
-
-        // Check for Struct* -> Spec* cast
-        if (targetTypeNode.kind === "BasicType") {
-          let specDecl = this.specMap.get(targetTypeNode.name);
-          if (
-            !specDecl &&
-            targetTypeNode.resolvedDeclaration &&
-            targetTypeNode.resolvedDeclaration.kind === "SpecDecl"
-          ) {
-            specDecl = targetTypeNode.resolvedDeclaration as AST.SpecDecl;
-          }
-
-          if (specDecl) {
-            // It is a spec!
-            // Check if arg is a struct pointer
-            const argType =
-              this.currentTypeMap.size > 0
-                ? this.substituteType(resolvedArgType, this.currentTypeMap)
-                : resolvedArgType;
-            if (argType.kind === "BasicType" && argType.pointerDepth === 1) {
-              // Check if it's a struct
-              let structDecl = this.structMap.get(argType.name);
-              if (
-                !structDecl &&
-                argType.resolvedDeclaration &&
-                argType.resolvedDeclaration.kind === "StructDecl"
-              ) {
-                structDecl = argType.resolvedDeclaration as AST.StructDecl;
-              }
-
-              if (structDecl) {
-                // Generate fat pointer
-                const structType = { ...argType, pointerDepth: 0 };
-                const srcVal = this.generateExpression(arg);
-                const pair = this.emitSpecFatPointer(
-                  srcVal,
-                  srcType,
-                  structType,
-                  targetTypeNode,
-                  specDecl,
-                );
-                return `{ i8*, i8* } ${pair}`;
-              }
-            }
-          }
-        }
-
         // Handle 'this' pointer cast for inherited methods
-        if (
-          isInstanceCall &&
-          i === 0 &&
-          targetThisType &&
-          srcType !== targetThisType
-        ) {
+        const castReceiver = (
+          srcType: string,
+          destType: string,
+        ): string | undefined => {
+          if (!targetThisType || srcType === targetThisType) return undefined;
           // Check if we are casting a primitive to its wrapper struct
           // e.g. i32 -> %struct.Int*
           let wrapperStructName = "";
@@ -1844,6 +1933,10 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
                 srcType,
               );
               this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+              // A value receiver is handed over instead of borrowed.
+              if (destType === targetThisType) {
+                this.adoptTemporary(spill, val, arg.resolvedType);
+              }
               ptrVal = spill;
               ptrType = srcType + "*";
             }
@@ -1867,73 +1960,13 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           }
           // Fallback: return casted pointer (might be wrong if types don't match, but better than nothing)
           return `${targetThisType} ${castReg}`;
-        }
+        };
 
-        // Optimize for L-values passing to pointer: take address directly (T -> *T)
-        if (destType === srcType + "*") {
-          try {
-            const addr = this.generateAddress(arg as any);
-            return `${destType} ${addr}`;
-          } catch {
-            // R-value passed where pointer expected: spill to stack
-            const val = this.generateExpression(arg);
-            const spill = this.allocateStack(
-              `arg_spill_${this.labelCount++}`,
-              srcType,
-            );
-            this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
-            return `${destType} ${spill}`;
-          }
-        }
-
-        if (
-          srcType.startsWith("[") &&
-          !srcType.endsWith("*") &&
-          destType.endsWith("*")
-        ) {
-          if (
-            arg.kind === "Identifier" ||
-            arg.kind === "Member" ||
-            arg.kind === "Index"
-          ) {
-            const addr = this.generateAddress(arg as any);
-
-            const decayReg = this.newRegister();
-            this.emit(
-              `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${addr}, i64 0, i64 0`,
-            );
-            return `${destType} ${decayReg}`;
-          }
-          // Handle R-value arrays (ArrayLiteral) by spilling to stack
-          const val = this.generateExpression(arg);
-          const spill = this.allocateStack(
-            `array_lit_${this.labelCount++}`,
-            srcType,
-          );
-          this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
-
-          const decayReg = this.newRegister();
-          this.emit(
-            `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${spill}, i64 0, i64 0`,
-          );
-          return `${destType} ${decayReg}`;
-        }
-
-        const castVal =
-          arg.kind === "TupleLiteral" && targetTypeNode.kind === "TupleType"
-            ? this.generateTupleLiteralForTarget(
-                arg as AST.TupleLiteralExpr,
-                targetTypeNode,
-              )
-            : this.emitCast(
-                this.generateExpression(arg),
-                srcType,
-                destType,
-                resolvedArgType,
-                targetTypeNode,
-              );
-        const extension = this.getCAbiParameterExtension(targetTypeNode);
-        return `${destType} ${extension}${castVal}`;
+        return this.generateArgument(
+          arg,
+          targetTypeNode,
+          isReceiver ? castReceiver : undefined,
+        );
       }
 
       const isExternVariadic =
@@ -2036,7 +2069,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
       const fixedArgs = argsToGenerate.slice(0, fixedCount);
       const varArgs = argsToGenerate.slice(fixedCount);
 
-      const fixedArgStrs = fixedArgs.map((arg, i) => generateArg(arg, i));
+      const held: AST.TemporaryCleanupStmt[] = [];
+      const fixedArgStrs = fixedArgs.map((arg, i) => {
+        const lowered = generateArg(arg, i);
+        this.holdUnowned(held, argsToGenerate, i);
+        return lowered;
+      });
 
       // Determine if homogeneous
       let isHomogeneous = false;
@@ -2075,6 +2113,8 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
 
         const val = this.generateExpression(arg);
         const srcType = this.resolveType(arg.resolvedType!);
+        // The callee reads variadic arguments from this frame's array.
+        this.spillUnowned(val, arg.resolvedType);
 
         if (!isHomogeneous) {
           const anyVal = this.generateAnyConstruction(
@@ -2117,12 +2157,21 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         `  ${anyPtr} = getelementptr inbounds ${arrayType}, ${arrayType}* ${arrayPtr}, i32 0, i32 0`,
       );
 
+      this.releaseHeld(held);
       fixedArgStrs.push(`${elementType}* ${anyPtr}`);
       fixedArgStrs.push(`i64 ${count}`);
 
       args = fixedArgStrs.join(", ");
     } else {
-      args = argsToGenerate.map((arg, i) => generateArg(arg, i)).join(", ");
+      const held: AST.TemporaryCleanupStmt[] = [];
+      args = argsToGenerate
+        .map((arg, i) => {
+          const lowered = generateArg(arg, i);
+          this.holdUnowned(held, argsToGenerate, i);
+          return lowered;
+        })
+        .join(", ");
+      this.releaseHeld(held);
     }
 
     if (

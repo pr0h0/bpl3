@@ -29,6 +29,7 @@ import {
 } from "./moduleProgramGenerator";
 import { generateSpecProgram } from "./specProgramGenerator";
 import { generateEnumProgram } from "./enumProgramGenerator";
+import { generateOwnershipProgram } from "./ownershipProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 import {
@@ -1400,8 +1401,11 @@ export function generateFuzzInput(
     if (options.oracleOnly && iteration % 6 === 4) {
       source = generateModuleProgram(rng, { wasm: options.wasm }).source;
     } else if (options.oracleOnly && iteration % 6 === 5) {
-      const generate =
-        iteration % 24 < 12 ? generateSpecProgram : generateEnumProgram;
+      const generate = [
+        generateSpecProgram,
+        generateEnumProgram,
+        generateOwnershipProgram,
+      ][Math.floor(iteration / 12) % 3]!;
       source = generate(rng, {
         wasm: options.wasm,
         modules: iteration % 12 === 11,

@@ -545,6 +545,7 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
     // Generate the value to match on
     const matchValue = this.generateExpression(expr.value);
     const matchType = expr.value.resolvedType;
+    this.spillUnowned(matchValue, matchType);
 
     if (!matchType) {
       throw this.createError(
@@ -1664,6 +1665,7 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
     if (specCheck) return specCheck.matches;
     const matchValue = this.generateExpression(valueExpr);
     const valueType = valueExpr.resolvedType;
+    this.spillUnowned(matchValue, valueType);
 
     if (!valueType) {
       throw this.createError("TypeMatch value has no resolved type", valueExpr);
