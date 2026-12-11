@@ -53,8 +53,9 @@ const SCALAR_TYPES: Record<string, PrimitiveTypeInfo> = {
  * signs. Both are taken apart together, layer by layer.
  */
 export class DebugTypes {
-  /** Named types by LLVM name, entered before their members are described. */
+  /** Named types by LLVM name, with the ones still to be described. */
   private readonly named = new Map<string, number>();
+  private pending: { id: number; llvmName: string; type?: AST.TypeNode }[] = [];
 
   constructor(
     private readonly info: DebugInfoGenerator,
@@ -64,6 +65,21 @@ export class DebugTypes {
   /** The metadata node of a type; 0 stands for `void`. */
   describe(type: AST.TypeNode): number {
     return this.build(this.source.llvmType(type), type);
+  }
+
+  /**
+   * Describes the named types mentioned so far, once the program has defined
+   * them. A type that nothing defined is only ever pointed to; describing one
+   * could go on forever, as with `struct Node<T> { next: *Node<Box<T>>, }`.
+   * Returns whether there was anything to describe.
+   */
+  complete(): boolean {
+    if (this.pending.length === 0) return false;
+    while (this.pending.length > 0) {
+      const { id, llvmName, type } = this.pending.shift()!;
+      this.info.setNode(id, this.define(llvmName, type));
+    }
+    return true;
   }
 
   private build(llvmType: string, sourceType?: AST.TypeNode): number {
@@ -80,8 +96,7 @@ export class DebugTypes {
         llvmType,
         type && elementOf(type),
       );
-    if (llvmType.startsWith("%enum.")) return this.enum(llvmType, type);
-    if (llvmType.startsWith("%")) return this.struct(llvmType, type);
+    if (llvmType.startsWith("%")) return this.reference(llvmType, type);
     if (llvmType.startsWith("{")) return this.aggregate(llvmType, type);
     return this.scalar(scalarType(llvmType, type) ?? SCALAR_TYPES[llvmType]!);
   }
@@ -142,83 +157,87 @@ export class DebugTypes {
     );
   }
 
-  private struct(llvmName: string, type?: AST.TypeNode): number {
+  private reference(llvmName: string, type?: AST.TypeNode): number {
     const known = this.named.get(llvmName);
     if (known !== undefined) return known;
     const id = this.info.reserveNode();
     this.named.set(llvmName, id);
+    this.pending.push({ id, llvmName, type });
+    return id;
+  }
 
+  private define(llvmName: string, type?: AST.TypeNode): string {
+    const isEnum = llvmName.startsWith("%enum.");
     const name = llvmName.slice(llvmName.indexOf(".") + 1);
     const basic = type?.kind === "BasicType" ? type : undefined;
+    const lookup = isEnum ? this.source.enum : this.source.struct;
+    const resolved = basic?.resolvedDeclaration;
     const decl =
-      declarationOf(basic, "StructDecl") ??
-      (basic && this.source.struct(basic.name)) ??
-      this.source.struct(name);
-    const file = decl?.location.file ?? this.source.currentFile();
-    const body = this.body(llvmName, basic);
+      resolved?.kind === (isEnum ? "EnumDecl" : "StructDecl")
+        ? (resolved as AST.StructDecl | AST.EnumDecl)
+        : ((basic && lookup(basic.name)) ?? lookup(name));
+    const body = this.source.llvmBody(llvmName);
     if (body === undefined) {
-      this.info.setNode(
-        id,
-        `!DICompositeType(tag: DW_TAG_structure_type, name: "${name}", file: !${this.info.getFileNodeId(file)}, line: ${decl?.location.startLine ?? 0}, flags: DIFlagFwdDecl)`,
-      );
-      return id;
+      const file = decl?.location.file ?? this.source.currentFile();
+      return `!DICompositeType(tag: DW_TAG_structure_type, name: "${name}", file: !${this.info.getFileNodeId(file)}, line: ${decl?.location.startLine ?? 0}, flags: DIFlagFwdDecl)`;
     }
-
-    const typeMap = typeArguments(
-      decl?.genericParams ?? [],
-      basic?.genericArgs ?? [],
-    );
-    const fields = decl ? this.source.structFields(decl) : [];
     const llvmFields = splitLlvmAggregateFields(body);
+    const args = basic?.genericArgs ?? [];
+    return decl?.kind === "EnumDecl"
+      ? this.enum(llvmName, name, llvmFields, decl, args)
+      : this.struct(llvmName, name, llvmFields, decl, args);
+  }
+
+  private struct(
+    llvmName: string,
+    name: string,
+    llvmFields: readonly string[],
+    decl: AST.StructDecl | undefined,
+    args: readonly AST.TypeNode[],
+  ): string {
+    const typeMap = typeArguments(decl?.genericParams ?? [], args);
+    const declared = decl ? this.source.structFields(decl) : [];
     const offsets = this.source.layout(llvmName).offsets!;
-    // The method table comes first and is the compiler's own.
-    const hidden = Math.max(0, llvmFields.length - fields.length);
+    // The method table comes first and is the compiler's own. Any other
+    // difference means that the program does not declare the fields.
+    const isDeclared = llvmFields.length - declared.length <= 1;
+    const fields: readonly Partial<AST.StructField>[] = isDeclared
+      ? declared
+      : llvmFields.map(() => ({}));
+    const hidden = llvmFields.length - fields.length;
     const members = fields.map((field, index): Member => {
       const llvmType = llvmFields[index + hidden]!;
-      const fieldType = this.source.substitute(field.type, typeMap);
       return {
-        name: field.name,
+        name: field.name ?? `_${index}`,
         llvmType,
-        type: this.build(llvmType, fieldType),
+        type: this.build(
+          llvmType,
+          field.type && this.source.substitute(field.type, typeMap),
+        ),
         offset: offsets[index + hidden]!,
         line: field.location?.startLine,
       };
     });
-    this.info.setNode(
-      id,
-      this.composite(
-        "structure",
-        name,
-        this.bits(llvmName),
-        members,
-        file,
-        decl?.location.startLine,
-      ),
+    return this.composite(
+      "structure",
+      name,
+      this.bits(llvmName),
+      members,
+      decl?.location.file,
+      decl?.location.startLine,
     );
-    return id;
   }
 
   /** A tag with named values and a union with the fields of each variant. */
-  private enum(llvmName: string, type?: AST.TypeNode): number {
-    const known = this.named.get(llvmName);
-    if (known !== undefined) return known;
-    const id = this.info.reserveNode();
-    this.named.set(llvmName, id);
-
-    const name = llvmName.slice("%enum.".length);
-    const basic = type?.kind === "BasicType" ? type : undefined;
-    const decl =
-      declarationOf(basic, "EnumDecl") ??
-      (basic && this.source.enum(basic.name)) ??
-      this.source.enum(name);
-    const file = decl?.location.file ?? this.source.currentFile();
-    const line = decl?.location.startLine ?? 0;
-    const variants = decl?.variants ?? [];
-    const typeMap = typeArguments(
-      decl?.genericParams ?? [],
-      basic?.genericArgs ?? [],
-    );
-
+  private enum(
+    llvmName: string,
+    name: string,
+    llvmFields: readonly string[],
+    { variants, genericParams, location }: AST.EnumDecl,
+    args: readonly AST.TypeNode[],
+  ): string {
+    const { file, startLine: line } = location;
+    const typeMap = typeArguments(genericParams, args);
     const tags = variants.map((variant, value) =>
       this.info.uniqueNode(
         `!DIEnumerator(name: "${variant.name}", value: ${value})`,
@@ -235,9 +254,7 @@ export class DebugTypes {
         line,
       },
     ];
-    const payload = splitLlvmAggregateFields(
-      this.body(llvmName, basic) ?? "{ i32 }",
-    )[1];
+    const payload = llvmFields[1];
     if (payload) {
       const cases = variants.flatMap((variant): Member[] => {
         const fields = variantFields(variant).map((field) => ({
@@ -271,29 +288,14 @@ export class DebugTypes {
         line,
       });
     }
-    this.info.setNode(
-      id,
-      this.composite(
-        "structure",
-        name,
-        this.bits(llvmName),
-        members,
-        file,
-        line,
-      ),
+    return this.composite(
+      "structure",
+      name,
+      this.bits(llvmName),
+      members,
+      file,
+      line,
     );
-    return id;
-  }
-
-  /** The definition of a named type, which is made now if nothing needed it. */
-  private body(
-    llvmName: string,
-    type: AST.BasicTypeNode | undefined,
-  ): string | undefined {
-    const body = this.source.llvmBody(llvmName);
-    if (body !== undefined || !type?.genericArgs?.length) return body;
-    this.source.llvmType(withModifiers(type, 0, []));
-    return this.source.llvmBody(llvmName);
   }
 
   /** Tuples, slices, lambdas and pointers to specs have no LLVM name. */
@@ -327,7 +329,7 @@ export class DebugTypes {
     name: string,
     llvmType: string,
     fields: readonly { name: string; type?: AST.TypeNode }[],
-    file = this.source.currentFile(),
+    file?: string,
   ): number {
     const layout = this.source.layout(llvmType);
     const members = splitLlvmAggregateFields(llvmType).map(
@@ -348,7 +350,7 @@ export class DebugTypes {
     name: string,
     bits: number,
     members: readonly Member[],
-    file: string,
+    file = this.source.currentFile(),
     line = 0,
   ): string {
     const fileId = this.info.getFileNodeId(file);
@@ -428,15 +430,6 @@ function scalarType(
   if (type?.kind !== "BasicType") return undefined;
   const info = PRIMITIVE_TYPES[type.name];
   return info?.llvmType === llvmType ? info : undefined;
-}
-
-/** The declaration the checker resolved a type to, if it is of this kind. */
-function declarationOf<K extends "StructDecl" | "EnumDecl">(
-  type: AST.BasicTypeNode | undefined,
-  kind: K,
-): (K extends "StructDecl" ? AST.StructDecl : AST.EnumDecl) | undefined {
-  const decl = type?.resolvedDeclaration;
-  return decl?.kind === kind ? (decl as never) : undefined;
 }
 
 function typeArguments(

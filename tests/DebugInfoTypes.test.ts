@@ -173,18 +173,22 @@ describe("debug types", () => {
     expect(wasm.variable("slice")).toContain("size: 128");
   });
 
-  test.each(["aliased_literals", "variadic_syntax", "process_run"])(
-    "examples/%s",
-    (name) => {
-      const main = resolve(
-        import.meta.dir,
-        join("..", "examples", name, "main.bpl"),
-      );
-      expect(checkDebugInfo(debugIr(readFileSync(main, "utf8"), main))).toEqual(
-        [],
-      );
-    },
-  );
+  test.each([
+    "aliased_literals",
+    "bug_044_generic_recursion",
+    "process_run",
+    "struct_empty",
+    "variadic_any_match",
+    "variadic_syntax",
+  ])("examples/%s", (name) => {
+    const main = resolve(
+      import.meta.dir,
+      join("..", "examples", name, "main.bpl"),
+    );
+    expect(checkDebugInfo(debugIr(readFileSync(main, "utf8"), main))).toEqual(
+      [],
+    );
+  });
 
   test("the check notices a wrong description", () => {
     const wrong = ir.replace(

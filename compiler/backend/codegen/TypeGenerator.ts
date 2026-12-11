@@ -385,6 +385,11 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     );
   }
 
+  /** Describes the types that debug information mentions by name so far. */
+  protected completeDebugTypes(): boolean {
+    return this.generateDwarf && (this.debugTypes?.complete() ?? false);
+  }
+
   private createDebugTypes(): DebugTypes {
     return new DebugTypes(this.debugInfoGenerator, {
       alias: (name) => this.typeAliasMap.get(name),

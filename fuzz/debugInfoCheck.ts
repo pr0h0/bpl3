@@ -10,7 +10,7 @@ type LlvmType =
   | { kind: "int" | "float"; bits: number }
   | { kind: "pointer"; to: LlvmType | undefined }
   | { kind: "array"; count: number; element: LlvmType }
-  | { kind: "struct"; name?: string; fields: LlvmType[] };
+  | { kind: "struct"; name?: string; fields: LlvmType[]; opaque?: boolean };
 
 interface Layout {
   readonly size: number;
@@ -97,10 +97,11 @@ class LlvmTypes {
   private lookup(name: string): LlvmType {
     const known = this.named.get(name);
     if (known) return known;
-    const type: LlvmType = { kind: "struct", name, fields: [] };
-    this.named.set(name, type);
     const body = this.bodies.get(name);
-    if (body && body !== "opaque") {
+    const opaque = !body || body === "opaque";
+    const type: LlvmType = { kind: "struct", name, fields: [], opaque };
+    this.named.set(name, type);
+    if (!opaque) {
       const parsed = this.parse(body);
       if (parsed.kind === "struct") type.fields.push(...parsed.fields);
     }
@@ -197,6 +198,9 @@ class Checker {
     };
     if (!node) return fail("void");
 
+    // A type the program never defines can only be declared.
+    if (type.kind === "struct" && type.opaque) return;
+
     const name = this.field(node, "name") ?? this.field(node, "tag") ?? "?";
     const size = Number(this.field(node, "size")) / 8;
     const actual = this.types.layout(type).size;
@@ -264,6 +268,8 @@ class Checker {
         this.problems.push(`${path}: two members at offset ${offset}`);
       members.set(offset, member);
     }
+    // LLVM stores a struct without fields as one byte.
+    if (members.size === 0 && type.fields.map(describe).join() === "i8") return;
     const offsets = this.types.offsets(type.fields);
     for (const [index, field] of type.fields.entries()) {
       const offset = offsets[index]!;

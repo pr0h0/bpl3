@@ -486,7 +486,7 @@ export class CodeGenerator extends StatementGenerator {
           task();
         }
       }
-    } while (this.emitReferencedDeferredMethods());
+    } while (this.emitReferencedDeferredMethods() || this.completeDebugTypes());
     this.emitUnwindHelper();
     traceMemory(`emitted ${this.output.length} IR lines`);
 
