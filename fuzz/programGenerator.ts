@@ -2591,7 +2591,8 @@ class ProgramBuilder {
    * `local bl: Lambda<R>(P) = |x: P| ret R { ... };` inside a block, so a
    * loop creates it again with new captures on every iteration. It captures
    * block locals, shadowed names and earlier lambdas by value, its parameter
-   * and local may shadow an outer name, and it may return early.
+   * and local may shadow an outer name (but not each other: they share a
+   * scope), and it may return early.
    */
   private blockLambda(): Stmt {
     const name = this.fresh("bl");
@@ -2601,10 +2602,14 @@ class ProgramBuilder {
     const captured = saved.filter(
       (place) => !place.array && !place.code.startsWith("(*"),
     );
-    const bind = (type: ScalarType, prefix: string): Place => {
+    const bind = (
+      type: ScalarType,
+      prefix: string,
+      declared?: Place,
+    ): Place => {
       const key = this.fresh(prefix);
-      const shadowable = this.scope.filter((place) =>
-        /^[a-z]+\d+$/.test(place.code),
+      const shadowable = this.scope.filter(
+        (place) => place !== declared && /^[a-z]+\d+$/.test(place.code),
       );
       const code =
         shadowable.length > 0 && this.chance(0.4)
@@ -2628,7 +2633,9 @@ class ProgramBuilder {
       : undefined;
     const localType = this.scalarType();
     const init = guard(this.expr(localType, 2, false));
-    const local = this.chance(0.5) ? bind(localType, "y") : undefined;
+    const local = this.chance(0.5)
+      ? bind(localType, "y", paramPlace)
+      : undefined;
     const result = guard(this.expr(returnType, 3, false));
     this.inLambdaBody = false;
     this.scope = saved;
