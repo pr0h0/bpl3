@@ -111,6 +111,25 @@ spec Sized {
     frame size(this: *Self) ret int;
 }
 enum Shade { Light, Dark(int), Mid { v: int } }
+struct Wide {
+    a: long,
+    b: u8,
+    c: short,
+}
+struct Cell<T> {
+    v: T,
+    n: long,
+}
+type Id = long;
+type WideAlias = Wide;
+type IdCell = Cell<Id>;
+type Tone = Shade;
+frame digest(w: Wide) ret long {
+    return w.a * 3 + cast<long>(w.b) + cast<long>(w.c);
+}
+frame unwrap(c: IdCell) ret long {
+    return c.v * 2 - c.n;
+}
 struct Hidden {
     a: int,
     frame get(this: *Hidden) ret int {
@@ -142,6 +161,13 @@ export table;
 export [Point];
 export [Sized];
 export [Shade];
+export [Wide];
+export [Cell];
+export [WideAlias];
+export [IdCell];
+export [Tone];
+export digest;
+export unwrap;
 export viaHelper;
 export bump;
 export pickOne;
@@ -382,6 +408,39 @@ export rightCounter;
         },
       };
     },
+    () => {
+      // `int` values converted to each field's type, whatever names the struct.
+      const [a, b, c] = [small(), small(), small()];
+      const name = pick(["Wide", "WideAlias", "base.Wide", "base.WideAlias"]);
+      const via = (x: bigint) => `reexported(${lit(x)} - ${lit(offsets.base)})`;
+      const fields = [`a: ${via(a)}`, `b: ${via(b)}`, `c: ${via(c)}`];
+      const order = pick([
+        [0, 1, 2],
+        [2, 0, 1],
+        [1, 2, 0],
+      ]);
+      return {
+        code: `printf("wide=%lld\\n", digest(${name} { ${order.map((slot) => fields[slot]).join(", ")} }));`,
+        run: () => `wide=${a * 3n + BigInt.asUintN(8, b) + c}`,
+      };
+    },
+    () => {
+      const [v, n] = [small(), small()];
+      const name = pick(["IdCell", "base.IdCell", "Cell<long>"]);
+      return {
+        code: `printf("cell=%lld\\n", unwrap(${name} { n: counter - counter + ${lit(n)}, v: ${lit(v)} }));`,
+        run: () => `cell=${v * 2n - n}`,
+      };
+    },
+    () => {
+      const v = small();
+      const name = pick(["Tone", "base.Tone", "base.Shade", "Shade"]);
+      const value = pick([`Mid { v: ${lit(v)} }`, `Dark(${lit(v)})`]);
+      return {
+        code: `printf("tone=%d\\n", match (${name}.${value}) { Tone.Light => 0, base.Tone.Dark(n) => n + 1, ${name}.Mid { v: w } => w });`,
+        run: () => `tone=${value.startsWith("Dark") ? v + 1n : v}`,
+      };
+    },
     () => ({
       code: `printf("counters=%d %d %d\\n", counter, leftCounter(), rightCounter());`,
       run: (m) => `counters=${m.counter} ${m.leftCounter} ${m.rightCounter}`,
@@ -410,7 +469,8 @@ export rightCounter;
   const main = [
     ...(options.wasm ? [WASM_MARKER] : []),
     "extern printf(fmt: string, ...);",
-    'import counter, table, bump, pickOne, total, [Point], [Shade] from "./base.bpl";',
+    'import counter, table, bump, pickOne, total, digest, unwrap, [Point], [Shade] from "./base.bpl";',
+    'import [Wide], [WideAlias], [Cell], [IdCell], [Tone] from "./base.bpl";',
     'import * as base from "./base.bpl";',
     'import [Left], leftCall, leftHidden, leftCounter from "./left.bpl";',
     'import pickOne as leftPick from "./left.bpl";',

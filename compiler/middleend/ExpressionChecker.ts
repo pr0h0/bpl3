@@ -24,6 +24,7 @@ import {
 } from "./OverloadResolver";
 import { CaptureAnalyzer } from "./CaptureAnalyzer";
 import type { CheckerContext } from "./CheckerContext";
+import { resolveAliasedAggregate } from "./AliasedAggregate";
 import { checkAllPathsReturn } from "./StatementChecker";
 import {
   ADDRESS_OF_CONSTANT_CODE,
@@ -559,33 +560,13 @@ export function checkIdentifier(
     // An alias is interchangeable with its type (R-DECL-4): a non-generic
     // alias of a struct or enum reaches the aliased type's static members
     // and variants (BUG-857).
-    const aliasDecl = symbol.declaration as AST.TypeAliasDecl | undefined;
-    if (
-      aliasDecl?.kind === "TypeAlias" &&
-      aliasDecl.type !== undefined &&
-      (aliasDecl.genericParams?.length ?? 0) === 0
-    ) {
-      const resolved = this.resolveType(aliasDecl.type, false);
-      if (
-        resolved.kind === "BasicType" &&
-        resolved.pointerDepth === 0 &&
-        resolved.arrayDimensions.length === 0
-      ) {
-        const target =
-          resolved.resolvedDeclaration ??
-          (symbol.moduleScope ?? this.currentScope).resolve(resolved.name)
-            ?.declaration;
-        if (
-          target &&
-          (target.kind === "StructDecl" || target.kind === "EnumDecl")
-        ) {
-          return {
-            kind: "MetaType",
-            type: { ...resolved, resolvedDeclaration: target },
-            location: expr.location,
-          } as any;
-        }
-      }
+    const aggregate = resolveAliasedAggregate.call(this, symbol);
+    if (aggregate) {
+      return {
+        kind: "MetaType",
+        type: aggregate.type,
+        location: expr.location,
+      } as any;
     }
   }
   if (symbol.kind === "Enum" || symbol.kind === "TypeAlias") {
@@ -1402,7 +1383,12 @@ export function checkStructLiteral(
     }
   }
 
-  if (!symbol || symbol.kind !== "Struct") {
+  const aliased = symbol && resolveAliasedAggregate.call(this, symbol);
+  const decl =
+    symbol?.kind === "Struct"
+      ? (symbol.declaration as AST.StructDecl)
+      : aliased?.declaration;
+  if (decl?.kind !== "StructDecl") {
     throw new CompilerError(
       `Unknown struct '${expr.structName}'`,
       "Ensure the struct is defined.",
@@ -1411,12 +1397,19 @@ export function checkStructLiteral(
     );
   }
 
-  const decl = symbol.declaration as AST.StructDecl;
+  if (aliased && (expr.genericArgs?.length ?? 0) > 0) {
+    throw new CompilerError(
+      `Type alias '${expr.structName}' expects 0 type arguments, but got ${expr.genericArgs!.length}`,
+      "Remove the type arguments.",
+      expr.location,
+      GENERIC_ARITY_MISMATCH_CODE,
+    );
+  }
 
   // Handle generics
   let genericMap: Map<string, AST.TypeNode> | undefined;
   if (decl.genericParams.length > 0) {
-    const providedArgs = expr.genericArgs || [];
+    const providedArgs = aliased?.type.genericArgs ?? expr.genericArgs ?? [];
     // If args are provided, check count
     if (providedArgs.length > 0) {
       if (providedArgs.length !== decl.genericParams.length) {
@@ -1521,6 +1514,7 @@ export function checkStructLiteral(
     }
   }
 
+  if (aliased) return { ...aliased.type, location: expr.location };
   return {
     kind: "BasicType",
     name: expr.structName,

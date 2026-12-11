@@ -1629,8 +1629,9 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
     }
 
     // Get struct definition for field type info
-    const baseStructName = expr.structName;
-    const baseStructDef = this.structMap.get(baseStructName);
+    // The literal may name it through a module (`lib.Point`) or an alias.
+    const baseStructDef =
+      this.structMap.get(basicType.name) ?? this.structMap.get(expr.structName);
     let genericContextMap: Map<string, AST.TypeNode> | undefined = undefined;
     if (baseStructDef && basicType.genericArgs.length > 0) {
       genericContextMap = new Map<string, AST.TypeNode>();

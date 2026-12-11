@@ -12,6 +12,7 @@ import {
 } from "./OverloadResolver";
 import { PRIMITIVE_STRUCT_MAP } from "./BuiltinTypes";
 import type { CheckerContext } from "./CheckerContext";
+import { resolveAliasedAggregate } from "./AliasedAggregate";
 import { SymbolTable } from "./SymbolTable";
 import { validateExternVariadicArguments } from "./validators/ExternAbiValidator";
 import {
@@ -961,35 +962,14 @@ export function checkMember(
       } as any;
     }
 
-    if (symbol.kind === "TypeAlias") {
-      // Resolve the alias
-      const aliasDecl = symbol.declaration as AST.TypeAliasDecl;
-      const resolvedType = this.resolveType(aliasDecl.type);
-
-      if (resolvedType.kind === "BasicType") {
-        // If it aliases a struct, return MetaType for static access
-        // We need to find the symbol for the resolved type name
-        // It might be in the current scope or in the module scope where the alias is defined
-        let structSymbol = this.currentScope.resolve(resolvedType.name);
-
-        if (!structSymbol && symbol.moduleScope) {
-          structSymbol = symbol.moduleScope.resolve(resolvedType.name);
-        }
-
-        // If still not found, try to resolve it via TypeUtils or global scope if possible
-        // But resolvedType.name should be resolvable if the alias is valid.
-
-        if (structSymbol && structSymbol.kind === "Struct") {
-          return {
-            kind: "MetaType",
-            type: {
-              ...resolvedType,
-              resolvedDeclaration: structSymbol.declaration,
-            },
-            location: expr.location,
-          } as any;
-        }
-      }
+    // `lib.Alias.new()` and `lib.Alias.Variant`, as for an unqualified alias.
+    const aggregate = resolveAliasedAggregate.call(this, symbol);
+    if (aggregate) {
+      return {
+        kind: "MetaType",
+        type: { ...aggregate.type, location: expr.location },
+        location: expr.location,
+      } as any;
     }
 
     return symbol.type;

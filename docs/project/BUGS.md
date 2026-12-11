@@ -4,6 +4,33 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-873: `module.Alias.Variant(x)` and literals through an alias were rejected
+
+**Status**: Fixed
+
+An alias of an enum reached through a module namespace did not offer its
+variants (`lib.Tone.Dark(1)`: "Cannot access member 'Dark' on type 'Shade'"),
+and a struct or struct-variant literal could not name an alias at all (`Row {
+id: 1 }`: "Unknown struct 'Row'"), although an unqualified alias already worked
+for static calls and tuple variants. Every form now resolves the alias the same
+way, through the type recorded where the alias is declared; the namespace form
+used to look the aliased name up in the using module first, where another type
+may have it. An unknown `lib.Name { ... }` is reported as a missing struct
+instead of "Unknown enum 'lib'". Found by extending the module fuzzer;
+`examples/aliased_literals` covers it.
+
+### BUG-872: Fields of `module.Struct { ... }` were not converted
+
+**Status**: Fixed
+
+The code generator looked the struct's fields up by the name written in the
+literal. `lib.Rec` is not a known name, so it silently used each value's own
+type: `lib.Rec { w: 7 }` with a `long` field `w` produced "insertvalue operand
+and field disagree in type: 'i32' instead of 'i64'". Literals of imported
+structs were not affected. The multi-module fuzz programs had used only `int`
+fields; they now build literals of mixed-width structs through modules and
+aliases.
+
 ### BUG-871: Interpolating `*p`, an alias, a comparison or a `match` did not compile
 
 **Status**: Fixed

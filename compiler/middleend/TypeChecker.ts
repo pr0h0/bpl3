@@ -39,6 +39,7 @@ import {
   MATCH_LITERAL_PATTERN_TYPE_MISMATCH_CODE,
   POINTER_ARITHMETIC_VOID_CODE,
   RESERVED_BUILTIN_TYPE_NAMES,
+  STRUCT_LITERAL_UNKNOWN_STRUCT_CODE,
   SYMBOL_ALREADY_DEFINED_CODE,
   TUPLE_DESTRUCTURE_TARGET_INVALID_CODE,
   TYPE_NOT_FOUND_CODE,
@@ -66,6 +67,7 @@ import {
 } from "./validators/FunctionAttributeValidator";
 
 // Import checker functions
+import { resolveAliasedAggregate } from "./AliasedAggregate";
 import * as ExprChecker from "./ExpressionChecker";
 import * as StmtChecker from "./StatementChecker";
 import * as CallChecker from "./CallChecker";
@@ -3065,7 +3067,12 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     // Handle namespace.Struct { ... } pattern (e.g., Lib.Point { x: 10, y: 20 })
     if (symbol && symbol.kind === "Module" && symbol.moduleScope) {
       const structSymbol = symbol.moduleScope.resolve(expr.variantName);
-      if (structSymbol && structSymbol.kind === "Struct") {
+      if (
+        structSymbol &&
+        (structSymbol.kind === "Struct" ||
+          resolveAliasedAggregate.call(this, structSymbol)?.declaration.kind ===
+            "StructDecl")
+      ) {
         // This is a namespaced struct literal, not an enum variant
         // Transform the AST node in place from EnumStructVariant to StructLiteral
         const structLiteralExpr = expr as unknown as AST.StructLiteralExpr;
@@ -3077,15 +3084,25 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
-    if (!symbol || symbol.kind !== "Enum") {
+    const aliased = symbol && resolveAliasedAggregate.call(this, symbol);
+    const enumDecl =
+      symbol?.kind === "Enum"
+        ? (symbol.declaration as AST.EnumDecl)
+        : aliased?.declaration;
+    if (enumDecl?.kind !== "EnumDecl") {
+      if (symbol?.kind === "Module")
+        throw new CompilerError(
+          `Unknown struct '${expr.enumName}.${expr.variantName}'`,
+          "Ensure the module exports the struct.",
+          expr.location,
+          STRUCT_LITERAL_UNKNOWN_STRUCT_CODE,
+        );
       throw new CompilerError(
         `Unknown enum '${expr.enumName}'`,
         "Ensure the enum is defined.",
         expr.location,
       );
     }
-
-    const enumDecl = symbol.declaration as AST.EnumDecl;
     const variant = enumDecl.variants.find((v) => v.name === expr.variantName);
 
     if (!variant) {
@@ -3113,6 +3130,9 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     };
 
     const typeMap = new Map<string, AST.TypeNode>();
+    aliased?.type.genericArgs.forEach((argument, index) =>
+      typeMap.set(enumDecl.genericParams[index]!.name, argument),
+    );
     const context = this.matchContext[this.matchContext.length - 1];
     const contextualType = context?.expectedType;
     if (
@@ -3209,6 +3229,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
+    if (aliased)
+      return { ...aliased.type, genericArgs, location: expr.location };
     return {
       kind: "BasicType",
       name: expr.enumName,

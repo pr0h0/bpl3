@@ -314,7 +314,9 @@ global MAX: int = 100;
   Dimensions at an alias use wrap the aliased element shape: for
   `type Row = int[2];`, `Row[3]` is `int[3][2]` and `Row[]` is `int[][2]`.
   A non-generic alias of a struct or enum also names it in expressions:
-  `Alias.new()` calls a static frame and `Alias.Variant` builds a variant.
+  `Alias.new()` calls a static frame, `Alias.Variant` builds a variant, and
+  `Alias { field: value }` is a literal of the struct. The same forms work
+  through a module namespace (`lib.Alias { field: value }`).
 
 ```bpl
 type ID = int;
