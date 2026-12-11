@@ -471,18 +471,8 @@ export class GenericParser {
 
       // multiline comment /# ... #/
       if (this.source.startsWith("/#", this.position)) {
-        let end = this.position + 2;
-        let depth = 1;
-        while (end < this.source.length && depth > 0) {
-          if (this.source.startsWith("/#", end)) {
-            depth++;
-            end += 2;
-          } else if (this.source.startsWith("#/", end)) {
-            depth--;
-            end += 2;
-          } else end++;
-        }
-        if (depth !== 0) {
+        const end = this.commentEnd(this.position);
+        if (end === -1) {
           throw new Error(
             `Unterminated multiline comment at ${this.line}:${this.column}`,
           );
@@ -495,18 +485,39 @@ export class GenericParser {
 
       // single-line comment # ...
       if (this.source[this.position] === "#") {
-        let end = this.position;
-        while (
-          end < this.source.length &&
-          this.source[end] !== "\n" &&
-          this.source[end] !== "\r"
-        )
-          end++;
+        const end = this.commentEnd(this.position);
         const slice = this.source.slice(this.position, end);
         this.advance(slice);
         advanced = true;
       }
     }
+  }
+
+  /** The index after the comment starting at `start`, or -1 if unterminated. */
+  private commentEnd(start: number): number {
+    const { source } = this;
+    if (source[start] === "#") {
+      let end = start;
+      while (
+        end < source.length &&
+        source[end] !== "\n" &&
+        source[end] !== "\r"
+      )
+        end++;
+      return end;
+    }
+    let end = start + 2;
+    let depth = 1;
+    while (end < source.length && depth > 0) {
+      if (source.startsWith("/#", end)) {
+        depth++;
+        end += 2;
+      } else if (source.startsWith("#/", end)) {
+        depth--;
+        end += 2;
+      } else end++;
+    }
+    return depth === 0 ? end : -1;
   }
 
   private skipWhitespaceOnly(): boolean {
@@ -615,11 +626,17 @@ export class GenericParser {
         } else if (ch === "{") {
           depth++;
           index++;
-        } else if (ch === '"') {
-          // String literal "..."
+        } else if (
+          ch === "#" ||
+          (ch === "/" && this.source[index + 1] === "#")
+        ) {
+          index = this.commentEnd(index);
+          if (index === -1) return -1;
+        } else if (ch === '"' || ch === "'") {
+          // String or character literal
           index++;
           while (index < this.source.length) {
-            if (this.source[index] === '"') {
+            if (this.source[index] === ch) {
               index++;
               break;
             } else if (this.source[index] === "\\") {

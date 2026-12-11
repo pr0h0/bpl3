@@ -4,6 +4,33 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-865: Interpolated strings rejected `\x41`, `\'` and `\0`
+
+**Status**: Fixed
+
+The text of an interpolated string was decoded as JSON, so escapes that a
+quoted string accepts (`\xHH`, `\'`, `\0`, or an unknown one, which keeps its
+backslash) failed with "Invalid interpolated string: JSON Parse error", while
+`\b`, `\f` and `\/` worked only there. The text now takes the escapes of a
+string literal plus `` \` `` and `\$` (R-LEX-11). `\b` and `\f` are unknown
+escapes in both kinds of string; write `\x08` and `\x0c`.
+
+The formatter also rebuilt the text from its decoded value, which turned `"`
+into `\"` and would have replaced byte escapes. It now keeps the source
+spelling. `examples/interpolation_escapes` covers both bugs.
+
+### BUG-864: A quote or brace character literal in `${...}` broke the token scan
+
+**Status**: Fixed
+
+The scanner that finds the end of an interpolated string skipped quoted
+strings inside `${...}` but not character literals or comments. With
+`` `${kind('"')}` `` it treated the rest of the file as a string and reported
+"Unrecognized token", and `'}'` or a comment holding a brace or backtick ended
+the expression early. The compiler reads this scan only for some tools, so
+programs compiled while `bpl format` and the language server failed on them.
+Found by the generated-program fuzzer once it produced interpolated strings.
+
 ### BUG-863: `defer` could not use match bindings or a lambda's captures
 
 **Status**: Fixed

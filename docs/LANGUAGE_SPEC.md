@@ -87,7 +87,8 @@ multi-line comment
 - **[R-LEX-10]** `true` and `false` are `bool` literals. `null` and `nullptr`
   are two spellings of the same null pointer literal.
 - **[R-LEX-11]** An interpolated string `` `text ${expression} text` ``
-  produces a `String` value. The standard library `String` type must be in
+  produces a `String` value. Its text takes the escapes of a string literal
+  (R-LEX-8) and also `` \` `` and `\$`; write `\${` for a literal `${`. The standard library `String` type must be in
   scope, for example through `import [String] from "std";`.
 
 ## 2. Semantic Core

@@ -1348,12 +1348,12 @@ export interface GenerateFuzzInputOptions {
 export function generateOracleSource(
   seed: number,
   iteration: number,
-  options: { trace?: boolean; wasm?: boolean } = {},
+  options: { trace?: boolean; wasm?: boolean; interpolation?: boolean } = {},
 ): string {
-  return generateOracleProgram(
-    createSeededRandom(mixSeed(seed, iteration)),
-    options,
-  ).source;
+  return generateOracleProgram(createSeededRandom(mixSeed(seed, iteration)), {
+    interpolation: true,
+    ...options,
+  }).source;
 }
 
 export function generateFuzzInput(
@@ -1390,7 +1390,12 @@ export function generateFuzzInput(
       kind = "typeMutated";
       source = mutateProgramTypes(generateOracleProgram(rng).source, rng);
     } else {
-      source = generateOracleSource(seed, iteration, { wasm: options.wasm });
+      // Interpolated strings import the standard library, which only the
+      // oracle runner resolves.
+      source = generateOracleSource(seed, iteration, {
+        wasm: options.wasm,
+        interpolation: kind === "oracle",
+      });
     }
   } else if (kind === "differential") {
     source = generateDifferentialRuntimeSource(seed, Math.floor(iteration / 4));

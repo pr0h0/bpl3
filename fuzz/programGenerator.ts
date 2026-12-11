@@ -563,6 +563,8 @@ class ProgramBuilder {
     private readonly trace = false,
     /** Also run as hosted WebAssembly: adds the target marker. */
     private readonly wasm = false,
+    /** Use interpolated strings, which import `String`. */
+    private readonly interpolation = false,
   ) {}
 
   private int(min: number, max: number): number {
@@ -2150,18 +2152,10 @@ class ProgramBuilder {
         },
       };
     }
-    const saved = this.scope;
-    this.scope = saved.filter(
-      (place) =>
-        !place.array &&
-        !place.key.startsWith("g") &&
-        !place.code.startsWith("(*"),
-    );
     this.plainOnly = true;
     const type = this.intType();
     const value = this.expr(type, 2, false);
     this.plainOnly = false;
-    this.scope = saved;
     const label = this.fresh("df");
     return {
       code: (indent) =>
@@ -2199,10 +2193,11 @@ class ProgramBuilder {
   private tryStatement(depth: number): Stmt {
     const outermost = this.tryDepth === 0;
     this.tryDepth++;
-    const body = this.block(depth, this.int(1, 3));
-    if (this.chance(0.5)) {
-      body.splice(this.int(0, body.length), 0, this.throwStatement());
-    }
+    const body = this.block(
+      depth,
+      this.int(1, 3),
+      this.chance(0.5) ? () => this.throwStatement() : undefined,
+    );
     this.tryDepth--;
     const thrownTypes: ThrowType[] = [INT, LONG, ...this.throwableStructs()];
     // Struct clauses may name a struct that is never thrown.
@@ -2366,8 +2361,131 @@ class ProgramBuilder {
     };
   }
 
-  private block(depth: number, count: number): Stmt[] {
-    return Array.from({ length: count }, () => this.statement(depth - 1));
+  /**
+   * The statements of a nested block. It may declare locals of its own, which
+   * go out of scope at its end; `extra` is placed at a random position.
+   */
+  private block(depth: number, count: number, extra?: () => Stmt): Stmt[] {
+    const saved = this.scope;
+    const extraAt = extra ? this.int(0, count) : -1;
+    const statements: Stmt[] = [];
+    const locals: Place[] = [];
+    for (let index = 0; index <= count; index++) {
+      if (index === extraAt) statements.push(extra!());
+      if (index === count) break;
+      if (this.chance(0.15)) {
+        const { place, statement } = this.blockLocal(locals);
+        locals.push(place);
+        statements.push(statement);
+      }
+      statements.push(this.statement(depth - 1));
+    }
+    // Every local must be used: print what it holds at the end.
+    statements.push(...locals.map((place) => this.printBlockLocal(place)));
+    this.scope = saved;
+    return statements;
+  }
+
+  /**
+   * `local b: T = e;` inside a block. Half of them take the name of an
+   * enclosing local, parameter or global, which `e` may still read
+   * (R-DECL-10); code before the declaration keeps using the outer one.
+   */
+  private blockLocal(declared: readonly Place[]): {
+    place: Place;
+    statement: Stmt;
+  } {
+    const type = this.scalarType();
+    const init = guard(this.expr(type, 3, false));
+    const key = this.fresh("b");
+    const shadowable = this.scope.filter(
+      (place) =>
+        !place.array &&
+        /^[a-z]+\d+$/.test(place.code) &&
+        !declared.some((other) => other.code === place.code),
+    );
+    const code =
+      shadowable.length > 0 && this.chance(0.5)
+        ? this.pick(shadowable).code
+        : key;
+    const place: Place = { type, code, key };
+    this.scope = [...this.scope.filter((other) => other.code !== code), place];
+    return {
+      place,
+      statement: {
+        code: (indent) =>
+          `${indent}local ${code}: ${type.name} = ${init.code};`,
+        exec: (env) => {
+          env.set(key, convert(init.eval(env), type));
+          return undefined;
+        },
+      },
+    };
+  }
+
+  private printBlockLocal({ type, code, key }: Place): Stmt {
+    if (this.interpolation && this.chance(0.6)) {
+      return this.interpolatedPrint(key, code);
+    }
+    return {
+      code: (indent) => {
+        const line = this.printValue(key, code, type, zeroOf(type), []);
+        return indent + line.trimStart();
+      },
+      exec: (env) => {
+        this.printValue(key, code, type, env.get(key)!, this.out);
+        return undefined;
+      },
+    };
+  }
+
+  /**
+   * Prints `` `label=${name} ${e1} ${e2}` `` through a `String`. `i8` and `u8`
+   * are the character types, which print as text, so they are widened.
+   */
+  private interpolatedPrint(label: string, name: string): Stmt {
+    const named = this.scope.find((place) => place.code === name)!;
+    const read: Expr = {
+      type: named.type,
+      code: name,
+      constant: false,
+      reads: new Set([name]),
+      eval: (env) => env.get(named.key)!,
+    };
+    const exprs = [
+      read,
+      ...Array.from({ length: this.int(0, 2) }, () =>
+        this.expr(this.chance(0.2) ? BOOL : this.intType(), 2, false),
+      ),
+    ];
+    const text = this.fresh("text");
+    const parts = exprs.map(({ type, code }) =>
+      type.kind === "float"
+        ? `\${(${code}) == (${code})}`
+        : type.kind === "int" && type.bits === 8
+          ? `\${cast<int>(${code})}`
+          : `\${${code}}`,
+    );
+    const deferred = this.chance(0.5);
+    return {
+      code: (indent) =>
+        [
+          `local ${text}: String = \`${label}=${parts.join(" ")}\`;`,
+          ...(deferred ? [`defer ${text}.destroy();`] : []),
+          `printf("%s\\n", ${text}.data);`,
+          ...(deferred ? [] : [`${text}.destroy();`]),
+        ]
+          .map((line) => indent + line)
+          .join("\n"),
+      exec: (env) => {
+        const values = exprs.map((expr) => {
+          const value = expr.eval(env);
+          return expr.type.kind === "float" ? value === value : value;
+        });
+        this.out.push(`${label}=${values.join(" ")}`);
+        return undefined;
+      },
+    };
   }
 
   private ifStatement(depth: number): Stmt {
@@ -4236,6 +4354,7 @@ class ProgramBuilder {
   build(): GeneratedProgram {
     const lines: string[] = [
       ...(this.wasm ? [WASM_MARKER] : []),
+      ...(this.interpolation ? ['import [String] from "std/string.bpl";'] : []),
       "extern printf(fmt: string, ...);",
     ];
     const env: Env = new Map();
@@ -5699,6 +5818,10 @@ function callThrower(thrower: Thrower, x: bigint, limit: bigint): bigint {
   return wrap(x ^ thrower.offset, INT);
 }
 
+function zeroOf(type: ScalarType): Value {
+  return type.kind === "int" ? 0n : type.kind === "bool" ? false : 0;
+}
+
 function union(a: Set<string>, b: Set<string>): Set<string> {
   return new Set([...a, ...b]);
 }
@@ -5739,9 +5862,19 @@ function binary(type: IntType, op: string, left: Expr, right: Expr): Expr {
 /** Generate one program and the stdout it must print. */
 export function generateOracleProgram(
   rng: () => number,
-  options: { trace?: boolean; wasm?: boolean } = {},
+  options: {
+    trace?: boolean;
+    wasm?: boolean;
+    /** Allow interpolated strings, which import the standard library. */
+    interpolation?: boolean;
+  } = {},
 ): GeneratedProgram {
-  return new ProgramBuilder(rng, options.trace, options.wasm).build();
+  return new ProgramBuilder(
+    rng,
+    options.trace,
+    options.wasm,
+    options.interpolation,
+  ).build();
 }
 
 /** The expected stdout recorded in a generated program, if any. */

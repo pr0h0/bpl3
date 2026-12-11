@@ -434,7 +434,10 @@ Each campaign iteration picks one input lane:
   implement, capturing lambdas, recursion, while, C-style and infinite loops
   with `break`/`continue` and `defer`, `switch` on integers, enum values
   and strings with `fallthrough`, `match` on integers (negative literals and
-  guards), `bool`, `double` and tuples, `defer` blocks writing through pointers
+  guards), `bool`, `double` and tuples, locals declared inside blocks (half of
+  them shadowing an outer local or global that their initializer may read),
+  interpolated strings (oracle programs only, as they import `String`),
+  `defer` blocks writing through pointers
   and to globals, lambdas writing through captured pointers, global arrays, nested `try`/`catch` with exceptions thrown directly
   or from a called function, through intermediate functions that run a
   `defer` or rethrow as another type (including typed clauses that do not

@@ -25,6 +25,48 @@ describe("String Escaping", () => {
     expect(init.parts[0].value).toBe("Escaped: ${not_interpolated}");
   });
 
+  it("decodes interpolated text like a string literal", () => {
+    const text = (literal: string) =>
+      (parse(`global x: String = ${literal};`).statements[0] as any)
+        .initializer;
+    for (const escape of [
+      "\\x41",
+      "\\xF0",
+      "\\u00e9",
+      "\\0",
+      "\\'",
+      '\\"',
+      "\\\\",
+      "\\n",
+      "\\q",
+      "\\b",
+      "\\x4",
+    ]) {
+      expect(text(`\`${escape}\``).parts[0].value).toBe(
+        text(`"${escape}"`).value,
+      );
+    }
+  });
+
+  it("finds the end of an interpolation past characters and comments", () => {
+    for (const expression of [
+      "kind('\"')",
+      "kind('}')",
+      "kind('{')",
+      "kind('`')",
+      "kind('\\'')",
+      "1 /# }` #/",
+      "1 # }`\n",
+    ]) {
+      const source = `global x: String = \`a\${${expression}}b\`;`;
+      const tokens = lexWithGrammar(source, "test.bpl");
+      const token = tokens.find(
+        (candidate) => candidate.type === "InterpolatedStringLiteral",
+      );
+      expect(token!.lexeme).toBe(`\`a\${${expression}}b\``);
+    }
+  });
+
   it("should handle literal ${ in normal string", () => {
     const source = `
       frame main() {

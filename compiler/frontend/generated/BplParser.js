@@ -1094,29 +1094,19 @@ function peg$parse(input, options) {
     };
   }
   function peg$f190(expr) {    return expr;  }
-  function peg$f191(chars) {
-    return literal(chars, JSON.stringify(chars), "string", location());
+  function peg$f191(text) {
+    // Same escapes as a string literal (R-LEX-8), plus \` and \$.
+    const unescaped = text.replace(/\\([\s\S])/g, (escape, c) =>
+      c === "`" || c === "$" ? c : escape,
+    );
+    // The raw text keeps its spelling; line breaks become escapes.
+    const raw = text.replace(/\\([^\r\n])|\\?(\r|\n)/g, (match, _c, newline) =>
+      newline === undefined
+        ? match
+        : (match.length > 1 ? "\\\\" : "") + (newline === "\n" ? "\\n" : "\\r"),
+    );
+    return literal(decodeString('"' + unescaped + '"'), raw, "string", location());
   }
-  function peg$f192(chars) {
-    const raw = '"' + chars.join("") + '"';
-    try {
-      return JSON.parse(raw);
-    } catch (e) {
-      error("Invalid interpolated string: " + e.message);
-    }
-  }
-  function peg$f193(c) {
-         if (c === '$') return '$';
-         if (c === '`') return '`';
-         return text();
-  }
-  function peg$f194(c) {
-         if (c === '"') return '\\"';
-         if (c === '\n') return '\\n';
-         if (c === '\r') return '\\r';
-         return c;
-  }
-  function peg$f195() {    return "$";  }
   let peg$currPos = options.peg$currPos | 0;
   let peg$savedPos = peg$currPos;
   const peg$posDetailsCache = [{ line: 1, column: 1 }];
@@ -13178,10 +13168,10 @@ function peg$parse(input, options) {
       s1 = peg$FAILED;
     }
     if (s1 !== peg$FAILED) {
-      peg$savedPos = s0;
-      s1 = peg$f192(s1);
+      s0 = input.substring(s0, peg$currPos);
+    } else {
+      s0 = s1;
     }
-    s0 = s1;
 
     return s0;
   }
@@ -13206,8 +13196,8 @@ function peg$parse(input, options) {
         if (peg$collectExpected && peg$silentFails === 0) { peg$fail(peg$e0); }
       }
       if (s2 !== peg$FAILED) {
-        peg$savedPos = s0;
-        s0 = peg$f193(s2);
+        s1 = [s1, s2];
+        s0 = s1;
       } else {
         peg$currPos = s0;
         s0 = peg$FAILED;
@@ -13217,19 +13207,13 @@ function peg$parse(input, options) {
       s0 = peg$FAILED;
     }
     if (s0 === peg$FAILED) {
-      s0 = peg$currPos;
-      s1 = input.charAt(peg$currPos);
-      if (peg$r17.test(s1)) {
+      s0 = input.charAt(peg$currPos);
+      if (peg$r17.test(s0)) {
         peg$currPos++;
       } else {
-        s1 = peg$FAILED;
+        s0 = peg$FAILED;
         if (peg$collectExpected && peg$silentFails === 0) { peg$fail(peg$e117); }
       }
-      if (s1 !== peg$FAILED) {
-        peg$savedPos = s0;
-        s1 = peg$f194(s1);
-      }
-      s0 = s1;
       if (s0 === peg$FAILED) {
         s0 = peg$currPos;
         if (input.charCodeAt(peg$currPos) === 36) {
@@ -13257,8 +13241,8 @@ function peg$parse(input, options) {
             s2 = peg$FAILED;
           }
           if (s2 !== peg$FAILED) {
-            peg$savedPos = s0;
-            s0 = peg$f195();
+            s1 = [s1, s2];
+            s0 = s1;
           } else {
             peg$currPos = s0;
             s0 = peg$FAILED;

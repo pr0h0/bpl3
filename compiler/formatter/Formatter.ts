@@ -1008,10 +1008,7 @@ export class Formatter {
         part.kind === "Literal" &&
         (part as AST.LiteralExpr).type === "string"
       ) {
-        // It's a string part
-        const val = (part as AST.LiteralExpr).value as string;
-        // Escape special characters for interpolated string
-        output += this.escapeInterpolatedStringPart(val);
+        output += (part as AST.LiteralExpr).raw;
       } else {
         // It's an expression
         output += `\${${this.formatExpression(part)}}`;
@@ -1019,15 +1016,6 @@ export class Formatter {
     }
     output += "`";
     return output;
-  }
-
-  private escapeInterpolatedStringPart(s: string): string {
-    // Interpolated strings decode JSON escapes, including \b and \f.
-    // Raw U+2028/U+2029 are valid text in these literals as well.
-    return JSON.stringify(s)
-      .slice(1, -1)
-      .replace(/`/g, "\\`")
-      .replace(/\$\{/g, "\\${");
   }
 
   private formatBinary(expr: AST.BinaryExpr): string {

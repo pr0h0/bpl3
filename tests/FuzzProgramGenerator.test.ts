@@ -103,6 +103,22 @@ describe("generated multi-file programs", () => {
 });
 
 describe("generated fuzz programs", () => {
+  test("declare and shadow locals in blocks and interpolate them", () => {
+    const sources = Array.from({ length: 60 }, (_, iteration) =>
+      generateOracleSource(7, iteration),
+    );
+    const some = (check: (source: string) => boolean) =>
+      expect(sources.some(check)).toBe(true);
+    some((source) => /: String = `b\d+=\$\{/.test(source));
+    some((source) => /defer text\d+\.destroy\(\);/.test(source));
+    some((source) => {
+      const names = [...source.matchAll(/^ +local ([a-z]+\d+):/gm)].map(
+        (match) => match[1],
+      );
+      return new Set(names).size < names.length;
+    });
+  });
+
   test("are deterministic and carry their expected output", () => {
     const first = generateOracleProgram(createSeededRandom(42));
     const second = generateOracleProgram(createSeededRandom(42));
@@ -334,7 +350,9 @@ describe("generated fuzz programs", () => {
   test("bound array-index nesting below the parser's depth limit", () => {
     // Found by the fuzzer: each index restarted the depth budget, so
     // `a[a[a[...]]]` grew until BPL_SOURCE_COMPLEXITY_LIMIT (seed 0xa568ed5c).
-    const source = generateOracleSource(0xa568ed5c, 519);
+    const source = generateOracleSource(0xa568ed5c, 519, {
+      interpolation: false,
+    });
     expect(runGeneratedPipeline(source, "nested-index.bpl").ok).toBe(true);
     for (let seed = 0; seed < 1500; seed++) {
       const longest = Math.max(
@@ -349,7 +367,9 @@ describe("generated fuzz programs", () => {
   test("take dedicated campaign lanes, reproducible from seed and pass", () => {
     const plain = generateFuzzInput(0xabc, 3);
     expect(plain.kind).toBe("generated");
-    expect(plain.source).toBe(generateOracleSource(0xabc, 3));
+    expect(plain.source).toBe(
+      generateOracleSource(0xabc, 3, { interpolation: false }),
+    );
     const differential = [3, 7].map(
       (iteration) =>
         generateFuzzInput(0xabc, iteration, { enableDifferential: true }).kind,

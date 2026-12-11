@@ -1929,32 +1929,26 @@ InterpolatedStringLiteral
 
 InterpolatedStringPart
   = "${" _ expr:Expression _ "}" { return expr; }
-  / chars:InterpolatedStringChars {
-      return literal(chars, JSON.stringify(chars), "string", location());
+  / text:InterpolatedStringChars {
+      // Same escapes as a string literal (R-LEX-8), plus \` and \$.
+      const unescaped = text.replace(/\\([\s\S])/g, (escape, c) =>
+        c === "`" || c === "$" ? c : escape,
+      );
+      // The raw text keeps its spelling; line breaks become escapes.
+      const raw = text.replace(/\\([^\r\n])|\\?(\r|\n)/g, (match, _c, newline) =>
+        newline === undefined
+          ? match
+          : (match.length > 1 ? "\\\\" : "") + (newline === "\n" ? "\\n" : "\\r"),
+      );
+      return literal(decodeString('"' + unescaped + '"'), raw, "string", location());
     }
 
 InterpolatedStringChars
-  = chars:InterpolatedStringChar+ {
-      const raw = '"' + chars.join("") + '"';
-      try {
-        return JSON.parse(raw);
-      } catch (e) {
-        error("Invalid interpolated string: " + e.message);
-      }
-    }
+  = $InterpolatedStringChar+
 
 InterpolatedStringChar
-  = "\\" c:. { 
-      if (c === '$') return '$'; 
-      if (c === '`') return '`';
-      return text(); 
-    }
-  / c:[^`\\$] { 
-      if (c === '"') return '\\"';
-      if (c === '\n') return '\\n';
-      if (c === '\r') return '\\r';
-      return c;
-    }
-  / "$" ! "{" { return "$"; }
+  = "\\" .
+  / [^`\\$]
+  / "$" ! "{"
 
 EOF = !.

@@ -307,9 +307,14 @@ Interpolated strings are enclosed in backticks (`` ` ``) and allow embedding exp
 
 ```bpl
 local name: string = "BPL";
-local msg: string = `Hello, ${name}!`;
-local calc: string = `1 + 2 = ${1 + 2}`;
+local msg: String = `Hello, ${name}!`;
+local calc: String = `1 + 2 = ${1 + 2}`;
+local price: String = `cost: \${5} \x41 \`quoted\``; # cost: ${5} A `quoted`
 ```
+
+The result is a `String` from the standard library, so import it and call
+`destroy()` when done. The text accepts the same escapes as a quoted string,
+plus `` \` `` for a backtick and `\$` for a dollar sign.
 
 ## Character Literals
 
