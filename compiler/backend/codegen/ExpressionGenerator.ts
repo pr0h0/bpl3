@@ -92,8 +92,11 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   }
 
   /** The no-copy rule for owning values, applied to one generic instance. */
-  private rejectGenericOwningCopy(expr: AST.Expression): void {
-    const { type, position, replaces } = expr.genericCopy!;
+  private rejectGenericOwningCopy(
+    expr: AST.Expression,
+    copy: AST.GenericCopy = expr.genericCopy!,
+  ): void {
+    const { type, position, replaces } = copy;
     if (
       this.currentTypeMap.size === 0 ||
       !this.hasDestructors() ||
@@ -357,23 +360,26 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
           fieldTypes.push(
             `${this.resolveType((decl as AST.VariableDecl).typeAnnotation!)}*`,
           );
-        } else if ("typeAnnotation" in decl && decl.typeAnnotation) {
-          fieldTypes.push(this.resolveType(decl.typeAnnotation));
-        } else if ("type" in decl && decl.type) {
-          // Handle captured parameters which have 'type' instead of 'typeAnnotation'
-          fieldTypes.push(this.resolveType(decl.type));
-        } else if ("resolvedType" in decl && (decl as any).resolvedType) {
-          fieldTypes.push(this.resolveType((decl as any).resolvedType));
-        } else {
-          codeGenLog.debug(`Failed to resolve type for ${decl.name}`, {
-            keys: Object.keys(decl),
-          });
+          return;
+        }
+        // A captured parameter has a `type` instead of a `typeAnnotation`.
+        const captureType =
+          ("typeAnnotation" in decl ? decl.typeAnnotation : undefined) ??
+          ("type" in decl ? decl.type : undefined) ??
+          decl.resolvedType;
+        if (!captureType) {
           throw new CompilerError(
             `Cannot resolve type for captured variable ${decl.name}`,
             "",
             decl.location,
           );
         }
+        this.rejectGenericOwningCopy(expr, {
+          type: captureType,
+          position: "into a lambda capture",
+          replaces: false,
+        });
+        fieldTypes.push(this.resolveType(captureType));
       });
 
       this.structLayouts.set(captureStructName, layout);

@@ -488,13 +488,13 @@ Each campaign iteration picks one input lane:
   through aliases, matched with nested patterns, compared, switched on, thrown
   and caught) and from `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
-  made as locals and temporaries, passed, returned, thrown and caught between
-  loops, branches, `defer` blocks and early exits. Every value prints when it is
-  made and when it is destroyed, so a missing, repeated or misplaced destructor
-  changes the output. A further
-  sixth comes from `fuzz/typeMutation.ts`, which damages valid programs: the
-  checker must reject the result, or it must compile to valid IR, so an error
-  from code generation is a bug.
+  made as locals and temporaries, passed, returned, thrown and caught, also by
+  lambdas, between loops, branches, `defer` blocks and early exits. Every value
+  prints when it is made and when it is destroyed, so a missing, repeated or
+  misplaced destructor changes the output. A further sixth comes from
+  `fuzz/typeMutation.ts`, which damages valid programs: the checker must reject
+  the result, or it must compile to valid IR, so an error from code generation is
+  a bug, except for an owning value copied by generic code.
   `--oracle-only` (or `FUZZ_ORACLE_ONLY=1`) makes every iteration an oracle
   program, for a local campaign aimed at miscompiles:
   `bun run fuzz -- --oracle-only --iterations 2000 --seeds 0x1,0x2`.

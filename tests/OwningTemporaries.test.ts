@@ -447,10 +447,12 @@ frame two<T>(v: T) { local _w: T = v; }
 frame self<T>(g: *G<T>) ret int { return g.val(); }
 frame set<T>(g: *G<T>, v: T) { g.v = v; }
 frame same<T>(v: T) ret T { return v; }
+frame lazy<T>(v: T) ret Lambda<int>() { return || ret int { return cast<int>(sizeof(v)); }; }
 `;
     const uses = [
       ["two<T>(mk);", "into a new variable"],
       ["wrap<T>(mk).val();", "into a struct field"],
+      ["lazy<T>(mk)();", "into a lambda capture"],
       ["local g: G<T> = G<T> { v: mk }; self<T>(&g);", "receiver of 'val'"],
       [
         "local g: G<T> = G<T> { v: mk }; set<T>(&g, mk);",

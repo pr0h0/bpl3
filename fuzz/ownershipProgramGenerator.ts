@@ -3,8 +3,8 @@
  *
  * Structs print when they are made and destroyed. They nest, inherit, sit in
  * arrays, tuples and generic structs, and are created everywhere a value can
- * be: locals, arguments, receivers, conditions, literals, exceptions and
- * expressions nobody keeps. Scopes end normally or through `return`, `break`,
+ * be: locals, arguments, receivers, conditions, literals, exceptions, lambdas
+ * and expressions nobody keeps. Scopes end normally or through `return`, `break`,
  * `continue` and `throw`. Each construct is generated together with a model
  * of what it does, so the order of every creation and destruction is known.
  */
@@ -316,6 +316,7 @@ function generateProgram(
   declarations.push(
     "struct Box<T> {\n    v: T,\n    n: int,\n    frame ref(this: *Box<T>) ret *T {\n        return &this.v;\n    }\n    frame num(this: *Box<T>) ret int {\n        return this.n;\n    }\n}",
     "frame pass<T>(value: T) ret T {\n    return value;\n}",
+    "frame apply<T>(make: Lambda<T>(int), value: int) ret T {\n    return make(value);\n}",
   );
   const leafType = (): Type => ({ struct: pick(leaves) });
   const ownedType = (depth = 2): Type => {
@@ -560,6 +561,7 @@ function generateProgram(
         : undefined;
       return found ? asNumber(found.expr) : literal(int(0, 9));
     }
+    if (chance(0.06)) return asNumber(lambda(context, "int"));
     switch (int(0, 9)) {
       case 0: {
         const found = place(context, (type) => type === "int");
@@ -718,6 +720,51 @@ function generateProgram(
     };
   };
 
+  /**
+   * A lambda that is called where it is written, or by `apply`. It captures the
+   * integers and pointers around it; capturing an owning value would copy it.
+   */
+  const lambda = (context: Context, returns: Type): Expr => {
+    const applied = chance(0.3);
+    const params = Array.from({ length: applied ? 1 : int(0, 2) }, () => ({
+      name: unique("_q"),
+      type: applied || chance(0.4) ? ("int" as const) : ownedType(1),
+      kind: "value" as const,
+      scope: scopeDepth + 1,
+    }));
+    const captured = context.vars
+      .filter(({ type, kind }) => type === "int" || kind === "pointer")
+      .map((variable) => ({ ...variable, scope: -1 }));
+    const inside: Context = {
+      vars: [...captured, ...params],
+      depth: Math.min(1, context.depth - 1),
+      inLoop: false,
+      returns,
+      canThrow: context.canThrow,
+    };
+    const body = statements(inside, int(0, 2));
+    if (body.length === 0 || !JUMPS.has(body.at(-1)!))
+      body.push(returnStatement(inside, returns));
+    const args = params.map(({ type }) => valueOf(deeper(context), type));
+    const text = `|${params
+      .map(({ name, type }) => `${name}: ${typeText(type)}`)
+      .join(", ")}| ret ${typeText(returns)} ${blockText(body)}`;
+    const list = args.map((arg) => arg.text).join(", ");
+    return {
+      text: applied
+        ? `apply<${typeText(returns)}>(${text}, ${list})`
+        : `(${text})(${list})`,
+      run: (frame) => {
+        const values = operands(frame, args);
+        return runFunction((own) => {
+          for (const { name } of captured)
+            own.vars.set(name, frame.vars.get(name)!);
+          params.forEach(({ name }, index) => bind(own, name, values[index]!));
+        }, body);
+      },
+    };
+  };
+
   /** A new value of an owning type. */
   const owned = (context: Context, type: Type): Expr<Aggregate> => {
     const inner = deeper(context);
@@ -732,6 +779,10 @@ function generateProgram(
       if (chance(0.1)) {
         const source = owned(inner, type);
         return fresh(`pass<${typeText(type)}>(${source.text})`, source.run);
+      }
+      if (chance(0.08)) {
+        const made = lambda(context, type);
+        return fresh(made.text, made.run as never);
       }
     }
     if (type === "int") throw new Error("an integer owns nothing");

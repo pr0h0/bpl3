@@ -80,6 +80,8 @@ describe("generated ownership programs", () => {
       /\bthrow _v\d+;/,
       /\bthrow make\d\(/,
       /\bcatch \(_e\d+: R\d\)/,
+      /\bapply<.*>\(\|_q\d+: int\| ret/,
+      /\(\|_q\d+: [RHB]/,
       /^defer /m,
       /^# fuzz-expect: lost$/m,
       /^# fuzz-expect: -\w\d+$/m,

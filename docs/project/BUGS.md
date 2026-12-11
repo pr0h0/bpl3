@@ -4,6 +4,16 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-916: A lambda in generic code could capture an owning value
+
+**Status**: Fixed
+
+A lambda that captures a local with a destructor is rejected, because the capture
+is a copy that may outlive the local. In `frame lazy<T>(v: T) ret Lambda<int>()`
+the capture of `v` was not checked for the actual `T`, so a lambda could use a
+destroyed `Resource`. It is now reported for each set of type arguments, like the
+other copies of BUG-909.
+
 ### BUG-915: A struct named `Type` became the parent of every struct
 
 **Status**: Fixed

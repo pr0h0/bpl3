@@ -639,7 +639,8 @@ export function runGeneratedPipeline(
 
 /**
  * A damaged program must be rejected before code generation, or compile to
- * valid IR. The backend assumes the checker has validated what it receives.
+ * valid IR. The backend assumes the checker has validated what it receives,
+ * except that only it sees whether a generic instance copies an owning value.
  */
 function runTypeMutatedPipeline(
   source: string,
@@ -649,7 +650,14 @@ function runTypeMutatedPipeline(
     skipImportResolution: true,
     verifyIr: true,
   });
-  if (outcome.ok || outcome.stage !== "codegen" || !outcome.expectedError) {
+  if (
+    outcome.ok ||
+    outcome.stage !== "codegen" ||
+    !outcome.expectedError ||
+    /\bwhich has an '@\[auto_destroy\]'|replacement cleanup is not supported/.test(
+      outcome.message ?? "",
+    )
+  ) {
     return outcome;
   }
   const message = `the checker accepted a program code generation rejects: ${outcome.message ?? ""}`;
