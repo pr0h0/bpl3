@@ -981,7 +981,21 @@ export function checkTry(this: CheckerContext, stmt: AST.TryStmt): void {
         this.ensureKnownType(clause.type);
         const caughtType = this.resolveType(clause.type);
         rejectUnsupportedExceptionType(this, caughtType, clause.type.location);
-        this.defineSymbol(clause.variable, "Variable", caughtType, clause);
+        clause.bindingDeclaration = {
+          kind: "VariableDecl",
+          isGlobal: false,
+          isConst: false,
+          name: clause.variable,
+          typeAnnotation: clause.type,
+          resolvedType: caughtType,
+          location: clause.location,
+        };
+        this.defineSymbol(
+          clause.variable,
+          "Variable",
+          caughtType,
+          clause.bindingDeclaration,
+        );
       }
       checkBlock.call(this, clause.body);
     } finally {

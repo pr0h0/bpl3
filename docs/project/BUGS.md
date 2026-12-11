@@ -4,6 +4,25 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-929: Calling a lambda held in a tuple failed to compile
+
+**Status**: Fixed
+
+`pair.0(x)`, where `pair.0` is a `Lambda` or `Func`, passed type checking but
+code generation treated it as a call to a method named `0` and failed with
+"Member access on non-struct type". A tuple element is now called like any
+other callable value. Found by the closure program generator.
+
+### BUG-928: Nested lambdas could not use the outer lambda's `catch` variable
+
+**Status**: Fixed
+
+In `|| ret int { try { ... } catch (e: int) { local f: Lambda<int>() = || ret int { return e; }; ... } }`
+the outer lambda did not recognise `e` as its own and captured it from outside.
+Code generation then failed with an undefined value, or used a variable of the
+same name around the lambda. The clause now has one declaration that every use
+refers to.
+
 ### BUG-927: Debuggers did not know pattern, `catch` and captured variables
 
 **Status**: Fixed

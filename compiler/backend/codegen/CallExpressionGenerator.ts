@@ -636,6 +636,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
       genericArgs = genExpr.genericArgs;
     }
 
+    // A tuple element is a value, never a method: `pair.0(x)` calls the
+    // callable the element holds (BUG-929).
+    const isMethodCallee =
+      callee.kind === "Member" &&
+      callee.object.resolvedType?.kind !== "TupleType";
+
     if (callee.kind === "Identifier") {
       const ident = callee as AST.IdentifierExpr;
       funcName = ident.name;
@@ -951,7 +957,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           funcName = decl.name;
         }
       }
-    } else if (callee.kind === "Member") {
+    } else if (isMethodCallee) {
       const memberExpr = callee as AST.MemberExpr;
       const objType = memberExpr.object.resolvedType;
 
@@ -1539,7 +1545,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
       } else {
         callTarget = `@${funcName}`;
       }
-    } else if (callee.kind === "Member") {
+    } else if (isMethodCallee) {
       const memberExpr = callee as AST.MemberExpr;
       const objType = memberExpr.object.resolvedType as AST.BasicTypeNode;
       if (objType && objType.kind === "BasicType") {

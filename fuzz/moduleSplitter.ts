@@ -20,7 +20,7 @@ interface Declaration {
   name: string;
 }
 
-const DECLARED_NAME = /^(?:spec|struct|frame|enum|type) (\w+)/;
+const DECLARED_NAME = /^(?:spec|struct|frame|enum|type|global) (\w+)/;
 
 export function splitIntoModules(
   /** `main` included; every name is unique and used for nothing else. */

@@ -680,6 +680,8 @@ export interface CatchClause extends ASTNode {
   kind: "CatchClause";
   variable: string | null; // null for catch-all
   type: TypeNode | null; // null for catch-all
+  /** Set by the type checker for a clause that names the caught value. */
+  bindingDeclaration?: VariableDecl;
   body: BlockStmt;
 }
 

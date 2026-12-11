@@ -482,13 +482,18 @@ Each campaign iteration picks one input lane:
   from constrained generic functions, methods and structs, with `is` and `as`
   tests on the way. Half of these are split over several modules by
   `fuzz/moduleSplitter.ts`, which mixes every import form and lets modules
-  declare different things under one name. These take turns with programs from
+  declare different things under one name; globals move between modules too
+  and are written through their imports. These take turns with programs from
   `fuzz/enumProgramGenerator.ts` (generic enums with unit, tuple and struct
   variants that nest in each other, built with and without type arguments and
   through aliases, matched with nested patterns, compared, switched on, thrown
   and caught), from `fuzz/matchProgramGenerator.ts` (matches on nested tuples,
   enums and scalars whose guards print when they are tried, with arms that use
-  their bindings in lambdas, `defer` blocks and further matches) and from
+  their bindings in lambdas, `defer` blocks and further matches), from
+  `fuzz/closureProgramGenerator.ts` (lambdas, bound methods and functions kept in
+  locals, struct fields, arrays, tuples and enums, nested in each other,
+  called after the captured variables changed, from `defer` blocks and from
+  `catch` clauses, and hiding variables of the same name) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by
