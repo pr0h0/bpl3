@@ -16,7 +16,7 @@ import {
   WASM_MARKER,
 } from "./programGenerator";
 
-const MODULE_MARKER = "# fuzz-module: ";
+export const MODULE_MARKER = "# fuzz-module: ";
 const MODULE_LINE = "#| ";
 
 /** The companion files embedded in a generated program, by file name. */
@@ -38,6 +38,24 @@ export function readFuzzModules(source: string): Map<string, string> {
   return new Map(
     [...modules].map(([name, lines]) => [name, `${lines.join("\n")}\n`]),
   );
+}
+
+/** One replayable source: the main file, its companions, what it prints. */
+export function composeFuzzModules(
+  [main, ...companions]: readonly (readonly [name: string, text: string])[],
+  expectations: string,
+): string {
+  return `${[
+    main![1].trimEnd(),
+    ...companions.flatMap(([name, text]) => [
+      `${MODULE_MARKER}${name}`,
+      ...text
+        .trimEnd()
+        .split("\n")
+        .map((line) => `${MODULE_LINE}${line}`),
+    ]),
+    expectations,
+  ].join("\n")}\n`;
 }
 
 const wrapInt = (value: bigint): bigint => BigInt.asIntN(32, value);
@@ -404,21 +422,17 @@ export rightCounter;
     ...statements.map((statement) => `    ${statement}`),
     "    return 0;",
     "}",
-    ...[
-      ["base.bpl", base],
-      ["left.bpl", left],
-      ["right.bpl", right],
-    ].flatMap(([name, text]) => [
-      `${MODULE_MARKER}${name}`,
-      ...text!
-        .trimEnd()
-        .split("\n")
-        .map((line) => `${MODULE_LINE}${line}`),
-    ]),
-    ...output.map((line) => `${EXPECT_MARKER}${line}`),
   ];
   return {
-    source: `${main.join("\n")}\n`,
+    source: composeFuzzModules(
+      [
+        ["main.bpl", main.join("\n")],
+        ["base.bpl", base!],
+        ["left.bpl", left!],
+        ["right.bpl", right!],
+      ],
+      output.map((line) => `${EXPECT_MARKER}${line}`).join("\n"),
+    ),
     expectedStdout: output.map((line) => `${line}\n`).join(""),
   };
 }

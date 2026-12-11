@@ -44,7 +44,13 @@ import { SymbolIndex } from "../vscode-ext/src/services/SymbolIndex";
 import { TypeHierarchyProvider } from "../vscode-ext/src/services/TypeHierarchyProvider";
 import { unusedVariableEdit } from "../vscode-ext/src/services/UnusedVariableCodeAction";
 import { createSeededRandom, runBplOraclePipeline } from "./compilerFuzz";
-import { generateOracleProgram } from "./programGenerator";
+import {
+  MODULE_MARKER,
+  composeFuzzModules,
+  generateModuleProgram,
+  readFuzzModules,
+} from "./moduleProgramGenerator";
+import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
 const POSITIONS_PER_DOCUMENT = 25;
@@ -412,6 +418,76 @@ async function checkDocument(
   }
 }
 
+/**
+ * Renames symbols of a program split over several modules, starting from any
+ * file. Private names repeat across the modules, and only the chosen module's
+ * may change. The server declines imported and exported names, which would
+ * need edits across files; this checks such renames as soon as it offers them.
+ */
+function checkModuleRenames(rng: () => number): void {
+  const int = (max: number) => Math.floor(rng() * (max + 1));
+  const { source } = generateModuleProgram(rng);
+  current.source = source;
+  const directory = mkdtempSync(join(workDir, "modules-"));
+  const main = source.slice(0, source.indexOf(MODULE_MARKER));
+  const expectations = source
+    .split("\n")
+    .filter((line) => line.startsWith(EXPECT_MARKER))
+    .join("\n");
+  const documents = [
+    ["main.bpl", main] as const,
+    ...readFuzzModules(source),
+  ].map(([name, text]) => {
+    const path = join(directory, name);
+    writeFileSync(path, text);
+    return {
+      name,
+      path,
+      document: TextDocument.create(pathToFileURL(path).href, "bpl", 1, text),
+    };
+  });
+  const index = new SymbolIndex();
+  for (const { path } of documents)
+    attempt("index", () => index.indexFile(path, true));
+  const rename = new ASTRenameHandler(new ASTResolver(index), index);
+
+  for (let done = 0, round = 0; round < 100 && done < renames; round++) {
+    const { document, name: file } = documents[int(documents.length - 1)]!;
+    const words = [...document.getText().matchAll(/(?<![\w"./])[A-Za-z_]\w*/g)];
+    const word = words[int(words.length - 1)]!;
+    if (NOT_RENAMED.test(word[0])) continue;
+    const position = document.positionAt(word.index);
+    const params = { textDocument: { uri: document.uri }, position };
+    if (!attempt("prepareRename", () => rename.prepareRename(params, document)))
+      continue;
+    const edit = attempt("rename", () =>
+      rename.rename({ ...params, newName: NEW_NAME }, document),
+    );
+    const changes = edit?.changes ?? {};
+    if (Object.keys(changes).length === 0) continue;
+    done++;
+    const texts = documents.map(
+      (entry) =>
+        [
+          entry.name,
+          TextDocument.applyEdits(
+            entry.document,
+            changes[entry.document.uri] ?? [],
+          ),
+        ] as const,
+    );
+    const renamed = composeFuzzModules(texts, expectations);
+    const outcome = runBplOraclePipeline(renamed, "main.bpl");
+    if (!outcome.ok) {
+      const message = String(outcome.message ?? "");
+      report(
+        `module rename of ${word[0]} broke the program: ${message.split("\n")[0]}`,
+        `${file}:${position.line + 1}:${position.character + 1} ${word[0]}\n${message.slice(0, 900)}\n\n${renamed}`,
+      );
+    }
+  }
+}
+
 for (let seed = from; seed < to; seed++) {
   current = { seed, source: "" };
   const rng = createSeededRandom(seed);
@@ -421,6 +497,8 @@ for (let seed = from; seed < to; seed++) {
   await checkDocument("original", source, rng);
   checkQuickFixes(join(workDir, `${seed}-fix.bpl`), source, rng);
   const mutated = mutateProgramTypes(source, rng);
+  checkModuleRenames(rng);
+  current.source = source;
   const toolPath = join(workDir, `${seed}-tools.bpl`);
   checkSourceTools(toolPath, source, rng);
   checkSourceTools(toolPath, mutated, rng);

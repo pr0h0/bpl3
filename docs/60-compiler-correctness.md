@@ -492,7 +492,8 @@ Each campaign iteration picks one input lane:
   sends hover, definition, completion, signature help and the other requests
   to generated programs and damaged copies of them. No request may throw, and
   renaming a symbol must leave the program compiling and printing the same
-  output. The lane also lints and documents the programs, and checks that
+  output, also in multi-module programs whose modules repeat private names
+  (renames of imported and exported names are declined). The lane also lints and documents the programs, and checks that
   `bpl lint --fix` removes exactly the unused imports it adds.
 
 To find which statement of a failing generated program diverges, regenerate it
