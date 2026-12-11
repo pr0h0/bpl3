@@ -14,6 +14,11 @@ import { PRIMITIVE_STRUCT_MAP } from "./BuiltinTypes";
 import type { CheckerContext } from "./CheckerContext";
 import { resolveAliasedAggregate } from "./AliasedAggregate";
 import { SymbolTable } from "./SymbolTable";
+import {
+  constraintViolation,
+  namedFunction,
+  selectFunctionReference,
+} from "./FunctionReferences";
 import { validateExternVariadicArguments } from "./validators/ExternAbiValidator";
 import {
   ADDRESS_OF_CONSTANT_CODE,
@@ -144,21 +149,15 @@ export function checkCall(
   this: CheckerContext,
   expr: AST.CallExpr,
 ): AST.TypeNode | undefined {
-  let name: string | undefined;
   let genericArgs: AST.TypeNode[] = expr.genericArgs || [];
 
   // Handle direct function calls or generic instantiation calls
-  if (expr.callee.kind === "Identifier") {
-    name = (expr.callee as AST.IdentifierExpr).name;
-  } else if (expr.callee.kind === "GenericInstantiation") {
-    const genExpr = expr.callee as AST.GenericInstantiationExpr;
-    if (genExpr.base.kind === "Identifier") {
-      name = (genExpr.base as AST.IdentifierExpr).name;
-      if (genericArgs.length === 0) {
-        genericArgs = genExpr.genericArgs;
-      }
-    }
+  let callee = expr.callee;
+  if (callee.kind === "GenericInstantiation") {
+    if (genericArgs.length === 0) genericArgs = callee.genericArgs;
+    callee = callee.base;
   }
+  const name = callee.kind === "Identifier" ? callee.name : undefined;
 
   if (name) {
     // Handle intrinsics
@@ -223,95 +222,93 @@ export function checkCall(
         location: expr.location,
       };
     }
+  }
 
-    const symbol = this.currentScope.resolve(name);
-
-    if (symbol && symbol.kind === "Function") {
-      const candidates = [symbol, ...(symbol.overloads || [])];
-      // With one candidate, an array-literal argument may convert its
-      // elements to the parameter's spec-pointer element type.
-      const only = candidates.length === 1 ? symbol.type : undefined;
-      if (
-        only?.kind === "FunctionType" &&
-        !(symbol.declaration as AST.FunctionDecl | undefined)?.genericParams
-          ?.length
-      )
-        expr.args.forEach((arg, index) => {
-          const parameter = only.paramTypes[index];
-          if (parameter) this.noteValueTarget(arg, parameter);
-        });
-      const argTypes = expr.args.map((arg) => this.checkExpression(arg));
-
-      const match = this.resolveOverload(
-        name,
-        candidates,
-        argTypes,
-        genericArgs,
-        expr.location,
-        expr.args,
-      );
-
-      expr.resolvedDeclaration = match.declaration as
-        AST.FunctionDecl | AST.ExternDecl;
-      expr.callee.resolvedType = match.type;
-
-      // Passing a value by value copies it into the callee's own storage.
-      const variadicIndex =
-        match.declaration.kind === "FunctionDecl"
-          ? (match.declaration as AST.FunctionDecl).params.findIndex(
-              (parameter) => parameter.isVariadic,
-            )
-          : -1;
-      const fixedParamCount =
-        variadicIndex >= 0 ? variadicIndex : match.type.paramTypes.length;
-      expr.args.forEach((argument, index) => {
-        const parameterType = match.type.paramTypes[index];
-        if (parameterType && index < fixedParamCount) {
-          argTypes[index] =
-            this.contextualizeArrayLiteral(argument, parameterType) ??
-            argTypes[index];
-          this.checkIntegerConstantRange(argument, parameterType);
-        }
-        this.rejectOwningCopy(
-          argument,
-          match.type.paramTypes[index] ?? argTypes[index],
-          "into an argument",
-          argument.location,
-        );
+  const symbol = namedFunction(this, callee);
+  if (symbol) {
+    const candidates = [symbol, ...(symbol.overloads || [])];
+    // With one candidate, an array-literal argument may convert its
+    // elements to the parameter's spec-pointer element type.
+    const only = candidates.length === 1 ? symbol.type : undefined;
+    if (
+      only?.kind === "FunctionType" &&
+      !(symbol.declaration as AST.FunctionDecl | undefined)?.genericParams
+        ?.length
+    )
+      expr.args.forEach((arg, index) => {
+        const parameter = only.paramTypes[index];
+        if (parameter) this.noteValueTarget(arg, parameter);
       });
+    const argTypes = expr.args.map((arg) => this.checkExpression(arg));
 
-      if (match.declaration.kind === "Extern") {
-        validateExternVariadicArguments(
-          argTypes,
-          expr.args,
-          match.type.paramTypes.length,
-        );
+    const match = this.resolveOverload(
+      name ?? symbol.name,
+      candidates,
+      argTypes,
+      genericArgs,
+      expr.location,
+      expr.args,
+    );
+
+    expr.resolvedDeclaration = match.declaration as
+      AST.FunctionDecl | AST.ExternDecl;
+    expr.callee.resolvedType = match.type;
+
+    // Passing a value by value copies it into the callee's own storage.
+    const variadicIndex =
+      match.declaration.kind === "FunctionDecl"
+        ? (match.declaration as AST.FunctionDecl).params.findIndex(
+            (parameter) => parameter.isVariadic,
+          )
+        : -1;
+    const fixedParamCount =
+      variadicIndex >= 0 ? variadicIndex : match.type.paramTypes.length;
+    expr.args.forEach((argument, index) => {
+      const parameterType = match.type.paramTypes[index];
+      if (parameterType && index < fixedParamCount) {
+        argTypes[index] =
+          this.contextualizeArrayLiteral(argument, parameterType) ??
+          argTypes[index];
+        this.checkIntegerConstantRange(argument, parameterType);
       }
+      this.rejectOwningCopy(
+        argument,
+        match.type.paramTypes[index] ?? argTypes[index],
+        "into an argument",
+        argument.location,
+      );
+    });
 
-      // Handle Variadic Argument Packing
-      if (match.type.isVariadic && match.declaration.kind === "FunctionDecl") {
-        packVariadicArguments.call(
-          this,
-          expr,
-          match.declaration as AST.FunctionDecl,
-          match.type,
-        );
-      }
-
-      // Ensure base identifier in GenericInstantiation has resolvedType for CodeGenerator
-      if (expr.callee.kind === "GenericInstantiation") {
-        const genExpr = expr.callee as AST.GenericInstantiationExpr;
-        if (genExpr.base.kind === "Identifier") {
-          genExpr.base.resolvedType = match.type;
-        }
-      }
-
-      if (match.genericArgs) {
-        expr.genericArgs = match.genericArgs;
-      }
-
-      return (match.type as AST.FunctionTypeNode).returnType;
+    if (match.declaration.kind === "Extern") {
+      validateExternVariadicArguments(
+        argTypes,
+        expr.args,
+        match.type.paramTypes.length,
+      );
     }
+
+    // Handle Variadic Argument Packing
+    if (match.type.isVariadic && match.declaration.kind === "FunctionDecl") {
+      packVariadicArguments.call(
+        this,
+        expr,
+        match.declaration as AST.FunctionDecl,
+        match.type,
+      );
+    }
+
+    // The code generator reads the function from the named expression, also
+    // inside a generic instantiation.
+    callee.resolvedType = match.type;
+    if (callee.kind === "Member")
+      callee.resolvedDeclaration = match.declaration as
+        AST.FunctionDecl | AST.ExternDecl;
+
+    if (match.genericArgs) {
+      expr.genericArgs = match.genericArgs;
+    }
+
+    return (match.type as AST.FunctionTypeNode).returnType;
   }
 
   if (expr.callee.kind === "Member") CALLEE_MEMBERS.add(expr.callee);
@@ -570,6 +567,20 @@ export function checkCall(
           );
         }
       }
+    }
+
+    if (
+      decl?.genericParams?.length &&
+      expr.genericArgs?.length &&
+      expr.callee.kind !== "GenericInstantiation"
+    ) {
+      const violation = constraintViolation(
+        this,
+        decl.genericParams,
+        expr.genericArgs,
+        expr.location,
+      );
+      if (violation) throw violation;
     }
 
     if (effectiveFuncType.declaration) {
@@ -893,7 +904,7 @@ export function checkMember(
   // Handle module member access
   if ((effectiveObjectType as any).kind === "ModuleType") {
     const moduleScope = (effectiveObjectType as any).moduleScope;
-    const symbol = moduleScope?.resolve(expr.property);
+    let symbol = moduleScope?.resolve(expr.property);
     if (!symbol) {
       throw new CompilerError(
         `Module has no exported member '${expr.property}'`,
@@ -910,6 +921,7 @@ export function checkMember(
     ) {
       // A namespaced function used as a value needs its declaration to
       // produce the mangled symbol (BUG-838).
+      symbol = selectFunctionReference(this, symbol, expr, expr.property);
       expr.resolvedDeclaration = symbol.declaration;
     }
 

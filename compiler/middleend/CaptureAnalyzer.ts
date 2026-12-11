@@ -362,7 +362,9 @@ export class CaptureAnalyzer {
           ) {
             return;
           }
-          if (decl.kind === "Extern") return;
+          // `lib.counter = 1` writes a global of the module `lib`.
+          if (decl.kind === "Extern" || (decl.kind as string) === "Import")
+            return;
           this.capturedAssignments.push({
             node: identifier,
             name: identifier.name,
@@ -386,8 +388,9 @@ export class CaptureAnalyzer {
       return;
     }
 
-    // Functions, types and specs are not values: an identifier naming one
-    // (`sizeof(uint)` resolves `uint` to its alias) captures nothing.
+    // Functions, types, specs and imported modules are not values: an
+    // identifier naming one (`sizeof(uint)` resolves `uint` to its alias, and
+    // `lib.LIMIT` names the module `lib`) captures nothing.
     if (
       decl.kind === "FunctionDecl" ||
       decl.kind === "StructDecl" ||
@@ -395,7 +398,8 @@ export class CaptureAnalyzer {
       decl.kind === "Extern" ||
       decl.kind === "TypeAlias" ||
       decl.kind === "SpecDecl" ||
-      decl.kind === "SpecMethod"
+      decl.kind === "SpecMethod" ||
+      decl.kind === "Import"
     ) {
       return;
     }

@@ -68,6 +68,11 @@ import {
 
 // Import checker functions
 import { resolveAliasedAggregate } from "./AliasedAggregate";
+import {
+  constraintViolation,
+  matchesFunctionTarget,
+  namedFunction,
+} from "./FunctionReferences";
 import * as ExprChecker from "./ExpressionChecker";
 import * as StmtChecker from "./StatementChecker";
 import * as CallChecker from "./CallChecker";
@@ -470,6 +475,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
     }
 
+    this.bindQualifiedDeclarationNames(program);
+
     // Pass 1: Hoist declarations
     let invalidTopLevelStatements: Set<AST.Statement> | undefined;
     for (const stmt of program.statements) {
@@ -550,6 +557,49 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     // BUG-128: Check for main function in entry point
     if (options?.isEntryPoint) {
       this.checkEntryPoint(program);
+    }
+  }
+
+  /**
+   * Parents and constraints written as `module.Type` are bound to their
+   * declarations before anything uses them. A signature or body that comes
+   * before the declaration, or in a module without that import, then sees the
+   * same type as one that comes after it.
+   */
+  private bindQualifiedDeclarationNames(program: AST.Program): void {
+    const bind = (type: AST.TypeNode | undefined): void => {
+      if (type?.kind !== "BasicType" || !type.name.includes(".")) return;
+      const symbol = resolveQualifiedTypeSymbol(this.currentScope, type.name);
+      if (symbol?.kind !== "Struct" && symbol?.kind !== "Spec") return;
+      const declaration = symbol.declaration as AST.StructDecl | AST.SpecDecl;
+      type.name = declaration.name;
+      type.resolvedDeclaration = declaration;
+    };
+    const bindConstraints = (params: readonly AST.GenericParam[]): void =>
+      params.forEach((param) => bind(param.constraint));
+
+    for (const stmt of program.statements) {
+      switch (stmt.kind) {
+        case "StructDecl":
+          stmt.inheritanceList.forEach(bind);
+          for (const member of stmt.members)
+            if (member.kind === "FunctionDecl")
+              bindConstraints(member.genericParams);
+          break;
+        case "SpecDecl":
+          stmt.extends.forEach(bind);
+          break;
+        case "EnumDecl":
+          for (const method of stmt.methods)
+            bindConstraints(method.genericParams);
+          break;
+        case "FunctionDecl":
+        case "TypeAlias":
+          break;
+        default:
+          continue;
+      }
+      bindConstraints(stmt.genericParams);
     }
   }
 
@@ -1476,8 +1526,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           ? (this.substituteType(parent, genericMap) as AST.BasicTypeNode)
           : parent;
       const parentDecl =
-        parent.resolvedDeclaration ??
-        this.currentScope.resolve(parent.name)?.declaration;
+        parent.resolvedDeclaration ?? this.typeSymbol(parent)?.declaration;
       if (parentDecl?.kind === "SpecDecl")
         this.checkSpecImplementation(
           structDecl,
@@ -1586,7 +1635,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     for (const parent of decl.inheritanceList) {
       if (parent.kind === "BasicType") {
         // Try to resolve the parent struct WITHOUT calling resolveType (which could cause recursion)
-        const symbol = this.currentScope.resolve(parent.name);
+        const symbol = this.typeSymbol(parent);
         if (symbol && symbol.kind === "Struct") {
           const parentDecl = symbol.declaration as AST.StructDecl;
           this.detectInheritanceCycle(parentDecl, new Set(visited), [...path]);
@@ -1687,7 +1736,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         visitType(substituted, new Map());
         return;
       }
-      const symbol = this.currentScope.resolve(type.name);
+      const symbol = this.typeSymbol(type);
       if (!symbol) return;
       const declaration = symbol.declaration;
       const argumentsFor = (params: AST.GenericParam[] | undefined) => {
@@ -1915,7 +1964,12 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     for (const param of params) {
       const constraint = param.constraint;
       if (constraint?.kind !== "BasicType") continue;
-      if (!this.currentScope.resolve(constraint.name)) {
+      if (this.typeSymbol(constraint)) {
+        // Recorded in place: the bodies and callers that use the constraint
+        // may not see the names it uses.
+        const resolved = this.resolveType(constraint, false);
+        if (resolved.kind === "BasicType") Object.assign(constraint, resolved);
+      } else {
         this.addError(
           new CompilerError(
             `Unknown constraint '${constraint.name}' on generic parameter '${param.name}'`,
@@ -1968,8 +2022,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     for (const parent of decl.inheritanceList) {
       if (parent.kind !== "BasicType") continue;
       const declaration =
-        parent.resolvedDeclaration ??
-        this.currentScope.resolve(parent.name)?.declaration;
+        parent.resolvedDeclaration ?? this.typeSymbol(parent)?.declaration;
       if (declaration?.kind === "StructDecl")
         return declaration as AST.StructDecl;
     }
@@ -2078,6 +2131,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         } as AST.ASTNode,
       );
     }
+
+    this.checkGenericConstraints(decl.genericParams, decl.location);
 
     // Check inheritance
     // Inject implicit inheritance from Type
@@ -2347,6 +2402,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         } as AST.ASTNode,
       );
     }
+    this.checkGenericConstraints(decl.genericParams, decl.location);
 
     // Validate variants
     for (const variant of decl.variants) {
@@ -2398,8 +2454,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       const parent = pending.pop()!;
       if (parent.kind !== "BasicType") continue;
       const parentDecl =
-        parent.resolvedDeclaration ??
-        this.currentScope.resolve(parent.name)?.declaration;
+        parent.resolvedDeclaration ?? this.typeSymbol(parent)?.declaration;
       if (
         parentDecl?.kind !== "SpecDecl" ||
         seen.has(parentDecl as AST.SpecDecl)
@@ -2416,6 +2471,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       seen.add(parentDecl as AST.SpecDecl);
       pending.push(...(parentDecl as AST.SpecDecl).extends);
     }
+
+    this.checkGenericConstraints(decl.genericParams, decl.location);
 
     // Spec dispatch (vtable slots, thunks, conformance) is keyed by method
     // name, so overloads would silently share or collide (BUG-470).
@@ -2466,7 +2523,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         }
 
         if (parentType.kind === "BasicType") {
-          const symbol = this.currentScope.resolve(parentType.name);
+          const symbol = this.typeSymbol(parentType);
           if (!symbol) {
             throw new CompilerError(
               `Undefined spec '${parentType.name}' in inheritance list`,
@@ -2483,7 +2540,10 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           }
         }
         // Don't check constraints - generic params like T aren't in scope yet
-        this.resolveType(parentType, false);
+        const resolved = this.resolveType(parentType, false);
+        // Recorded in place: a module that uses the spec may not see its
+        // parents, or the types they are applied to.
+        if (resolved.kind === "BasicType") Object.assign(parentType, resolved);
       }
     }
 
@@ -2671,6 +2731,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
             } as AST.ASTNode,
           );
         }
+        this.checkGenericConstraints(decl.genericParams, decl.location);
       }
       this.ensureKnownType(decl.type);
     } finally {
@@ -3274,14 +3335,17 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         decl.genericParams &&
         decl.genericParams.length === expr.genericArgs.length
       ) {
-        // Match! Substitute.
-        const typeMap = new Map<string, AST.TypeNode>();
-        for (let i = 0; i < decl.genericParams.length; i++) {
-          typeMap.set(
-            decl.genericParams[i]!.name,
-            this.resolveType(expr.genericArgs[i]!),
-          );
-        }
+        const args = expr.genericArgs.map((arg) => this.resolveType(arg));
+        const violation = constraintViolation(
+          this,
+          decl.genericParams,
+          args,
+          expr.location,
+        );
+        if (violation) throw violation;
+        const typeMap = new Map(
+          decl.genericParams.map((param, i) => [param.name, args[i]!]),
+        );
 
         return {
           ...lambdaType,
@@ -3296,10 +3360,14 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     // Handle generic function instantiation
     if (baseType.kind === "FunctionType") {
       const funcType = baseType as AST.FunctionTypeNode;
-      const overloads = funcType.overloads;
-
-      const candidates = [funcType, ...(overloads || [])];
+      const named = namedFunction(this, expr.base);
+      const candidates = named
+        ? [named, ...(named.overloads ?? [])].flatMap((symbol) =>
+            symbol.type?.kind === "FunctionType" ? [symbol.type] : [],
+          )
+        : [funcType, ...(funcType.overloads || [])];
       const validCandidates: AST.FunctionTypeNode[] = [];
+      let violation: CompilerError | undefined;
 
       for (const candidate of candidates) {
         const decl = candidate.declaration as AST.FunctionDecl;
@@ -3308,14 +3376,20 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           decl.genericParams &&
           decl.genericParams.length === expr.genericArgs.length
         ) {
-          // Match! Substitute.
-          const typeMap = new Map<string, AST.TypeNode>();
-          for (let i = 0; i < decl.genericParams.length; i++) {
-            typeMap.set(
-              decl.genericParams[i]!.name,
-              this.resolveType(expr.genericArgs[i]!),
-            );
+          const args = expr.genericArgs.map((arg) => this.resolveType(arg));
+          const broken = constraintViolation(
+            this,
+            decl.genericParams,
+            args,
+            expr.location,
+          );
+          if (broken) {
+            violation ??= broken;
+            continue;
           }
+          const typeMap = new Map(
+            decl.genericParams.map((param, i) => [param.name, args[i]!]),
+          );
 
           validCandidates.push({
             ...candidate,
@@ -3330,6 +3404,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
 
       if (validCandidates.length === 0) {
+        if (violation) throw violation;
         // No matching generic overload found
         const anyGeneric = candidates.some((c) => {
           const d = c.declaration as AST.FunctionDecl;
@@ -3353,8 +3428,20 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         }
       }
 
-      if (validCandidates.length === 1) {
-        return validCandidates[0];
+      const wanted = this.functionValueTargets.get(expr);
+      const selected =
+        validCandidates.length === 1
+          ? validCandidates[0]
+          : wanted &&
+            validCandidates.find((candidate) =>
+              matchesFunctionTarget(this, candidate, wanted),
+            );
+      if (selected) {
+        // The generator instantiates the declaration recorded on the name.
+        if (named && expr.base.kind !== "GenericInstantiation")
+          (expr.base as AST.IdentifierExpr).resolvedDeclaration =
+            selected.declaration as AST.FunctionDecl;
+        return selected;
       }
 
       // Multiple matches

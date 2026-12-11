@@ -1,0 +1,13 @@
+{
+  "expectedOutput": [
+    "a 4 5 2 2",
+    "b 6 7 14",
+    "9 dog dog",
+    "9 dog empty",
+    "c dog",
+    "d 4 3 6",
+    "e int long generic",
+    "f int generic",
+    "g 111 114 2"
+  ]
+}

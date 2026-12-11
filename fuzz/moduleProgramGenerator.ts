@@ -110,6 +110,19 @@ struct Point {
 spec Sized {
     frame size(this: *Self) ret int;
 }
+spec Valued<T> {
+    frame value(this: *Self, x: T) ret T;
+}
+spec Rated: Sized, Valued<long> {
+    frame rate(this: *Self) ret int;
+}
+frame valued<T, V: Valued<T>>(p: *V, x: T) ret T {
+    return p.value(x) + cast<T>(1);
+}
+frame rateOf<T: Rated>(p: *T) ret int {
+    local rated: *Rated = p;
+    return rated.rate() + p.size();
+}
 enum Shade { Light, Dark(int), Mid { v: int } }
 struct Wide {
     a: long,
@@ -156,10 +169,24 @@ frame pickOne<T>(a: T, b: T, first: bool) ret T {
 frame total<T: Sized>(p: *T, extra: int) ret int {
     return p.size() + extra;
 }
+frame kind(x: int) ret int {
+    return x + 1;
+}
+frame kind(x: long) ret int {
+    return cast<int>(x) + 2;
+}
+frame kind<T>(x: T) ret int {
+    return cast<int>(x) + 3;
+}
+export kind;
 export counter;
 export table;
 export [Point];
 export [Sized];
+export [Valued];
+export [Rated];
+export valued;
+export rateOf;
 export [Shade];
 export [Wide];
 export [Cell];
@@ -441,6 +468,74 @@ export rightCounter;
         run: () => `tone=${value.startsWith("Dark") ? v + 1n : v}`,
       };
     },
+    () => {
+      // A struct declared below `main` whose parent is named by its module.
+      const [x, y, z] = [small(), small(), small()];
+      return {
+        code: `local d: Deep = Deep { z: ${lit(z)}, x: ${lit(x)}, y: ${lit(y)} };\n    local p: *base.Point = &d;\n    printf("deep=%d %d %d\\n", d.sum(), p.sum(), p.x + d.y);`,
+        run: () => {
+          const sum = x + y * 2n + z * 3n;
+          return `deep=${sum} ${sum} ${x + y}`;
+        },
+      };
+    },
+    () => {
+      const [v, n, extra] = [small(), small(), small()];
+      return {
+        code: `local c: Labeled<long> = Labeled<long> { v: ${lit(v)}, n: ${lit(n)}, label: ${lit(extra)} };\n    printf("labeled=%lld\\n", c.v + c.n * 2 + c.all());`,
+        run: () => `labeled=${v * 2n + n * 2n + extra}`,
+      };
+    },
+    () => {
+      const [n, extra] = [small(), small()];
+      const call = pick([
+        `base.total<Left>(&l, ${lit(extra)})`,
+        `twice<Left>(&l, ${lit(extra)})`,
+        `total<Left>(&l, ${lit(extra)})`,
+      ]);
+      const value = n + sizeLeft + extra;
+      return {
+        code: `local l: Left = Left { n: ${lit(n)} };\n    printf("sized=%d\\n", ${call});`,
+        run: () => `sized=${call.startsWith("twice") ? value * 2n : value}`,
+      };
+    },
+    () => {
+      // Overloads of one name, called and as values, with and without `<T>`.
+      const x = small();
+      const prefix = pick(["", "base."]);
+      const [type, argument, name, added] = pick([
+        ["int", lit(x), "kind", 1n],
+        ["long", `cast<long>(${lit(x)})`, "kind", 2n],
+        ["int", lit(x), "kind<int>", 3n],
+        ["long", lit(x), "kind<long>", 3n],
+      ] as const);
+      const callable = pick(["Func", "Lambda"]);
+      return {
+        code: `local f: ${callable}<int>(${type}) = ${prefix}${name};\n    printf("kind=%d %d\\n", f(${lit(x)}), ${prefix}${name}(${argument}));`,
+        run: () => `kind=${x + added} ${x + added}`,
+      };
+    },
+    () => {
+      // A module is not a captured variable, unlike the local beside it.
+      const [x, k] = [small(), small()];
+      return {
+        code: `local k: int = ${lit(k)};\n    local f: Lambda<int>(int) = |x: int| ret int {\n        base.counter = base.counter + x;\n        return base.bump(1) + base.pickOne<int>(x, k, false);\n    };\n    printf("lambda=%d\\n", f(${lit(x)}));`,
+        run: (m) => {
+          m.counter = wrapInt(m.counter + x + 1n);
+          return `lambda=${wrapInt(m.counter + k)}`;
+        },
+      };
+    },
+    () => {
+      // A generic spec reached through another one, called both ways.
+      const [n, x] = [small(), small()];
+      const rateOf = pick(["rateOf<Rating>(&t)", "rateOf<base.Rated>(p)"]);
+      return {
+        code: `local t: Rating = Rating { n: ${lit(n)} };\n    local p: *base.Rated = &t;\n    printf("rated=%lld %lld %d %d %d\\n", p.value(${lit(x)}), base.valued<long, Rating>(&t, ${lit(x)}), p.rate(), base.total<Rating>(&t, p.size()), base.${rateOf});`,
+        run: () =>
+          `rated=${n * x} ${n * x + 1n} ${n + 3n} ${(n + 2n) * 2n} ${n * 2n + 5n}`,
+      };
+    },
     () => ({
       code: `printf("counters=%d %d %d\\n", counter, leftCounter(), rightCounter());`,
       run: (m) => `counters=${m.counter} ${m.leftCounter} ${m.rightCounter}`,
@@ -469,7 +564,7 @@ export rightCounter;
   const main = [
     ...(options.wasm ? [WASM_MARKER] : []),
     "extern printf(fmt: string, ...);",
-    'import counter, table, bump, pickOne, total, digest, unwrap, [Point], [Shade] from "./base.bpl";',
+    'import counter, table, bump, pickOne, total, kind, digest, unwrap, [Point], [Shade] from "./base.bpl";',
     'import [Wide], [WideAlias], [Cell], [IdCell], [Tone] from "./base.bpl";',
     'import * as base from "./base.bpl";',
     'import [Left], leftCall, leftHidden, leftCounter from "./left.bpl";',
@@ -482,6 +577,10 @@ export rightCounter;
     ...statements.map((statement) => `    ${statement}`),
     "    return 0;",
     "}",
+    "frame twice<T: base.Sized>(p: *T, extra: int) ret int {\n    return (p.size() + extra) * 2;\n}",
+    "struct Deep: base.Point {\n    z: int,\n    frame sum(this: *Deep) ret int {\n        return this.x + this.y * 2 + this.z * 3;\n    }\n}",
+    "struct Rating: base.Rated {\n    n: int,\n    frame size(this: *Rating) ret int {\n        return this.n + 2;\n    }\n    frame value(this: *Rating, x: long) ret long {\n        return cast<long>(this.n) * x;\n    }\n    frame rate(this: *Rating) ret int {\n        return this.n + 3;\n    }\n}",
+    "struct Labeled<T>: base.Cell<T> {\n    label: T,\n    frame all(this: *Labeled<T>) ret T {\n        return this.v + this.label;\n    }\n}",
   ];
   return {
     source: composeFuzzModules(

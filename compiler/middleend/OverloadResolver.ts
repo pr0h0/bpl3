@@ -5,6 +5,7 @@
 
 import * as AST from "../common/AST";
 import { CompilerError, type SourceLocation } from "../common/CompilerError";
+import { constraintViolation } from "./FunctionReferences";
 import { implicitlyAddressesConstant } from "./TypeUtils";
 import type { Symbol, SymbolTable } from "./SymbolTable";
 import {
@@ -236,28 +237,14 @@ export class OverloadResolver {
 
       if (args && decl.kind === "FunctionDecl") {
         const map = new Map<string, AST.TypeNode>();
-        for (let i = 0; i < decl.genericParams.length; i++) {
-          const param = decl.genericParams[i]!;
-          const arg = args[i]!;
-          map.set(param.name, arg);
-
-          // Check constraint
-          if (param.constraint) {
-            const substitutedConstraint = this.ctx.substituteType(
-              param.constraint,
-              map,
-            );
-            if (
-              !this.ctx.areTypesCompatible(substitutedConstraint, arg, false)
-            ) {
-              throw new CompilerError(
-                `Type argument '${this.ctx.formatDiagnosticType(arg)}' does not satisfy constraint '${this.ctx.formatDiagnosticType(substitutedConstraint)}'`,
-                "Ensure the type argument satisfies the constraint.",
-                location,
-              );
-            }
-          }
-        }
+        decl.genericParams.forEach((param, i) => map.set(param.name, args[i]!));
+        const violation = constraintViolation(
+          this.ctx,
+          decl.genericParams,
+          args,
+          location,
+        );
+        if (violation) throw violation;
         const sub = this.ctx.substituteType(
           c.type!,
           map,

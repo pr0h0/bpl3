@@ -128,10 +128,7 @@ export function findInstantiationCycle(
   for (const [from, list] of edges) {
     for (const edge of list) {
       if (edge.grows && reaches(edge.to, from)) {
-        const name =
-          edge.call.callee.kind === "GenericInstantiation"
-            ? (edge.call.callee.base as AST.IdentifierExpr).name
-            : (edge.call.callee as AST.IdentifierExpr).name;
+        const name = (edge.call.resolvedDeclaration as AST.FunctionDecl).name;
         return new CompilerError(
           `Generic function '${name}' instantiates itself with ever larger type arguments`,
           "Each call in this cycle wraps a type parameter in a bigger type, so it would need infinitely many copies. Use a fixed type or a pointer to an erased type.",

@@ -155,12 +155,14 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
     callExpr: AST.CallExpr,
     memberExpr: AST.MemberExpr,
     specDecl: AST.SpecDecl,
+    receiverType: AST.BasicTypeNode,
   ): string {
     return emitSpecMethodCall(
       this as unknown as SpecMethodCallHost,
       callExpr,
       memberExpr,
       specDecl,
+      receiverType,
     );
   }
 
@@ -798,17 +800,19 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           expr.resolvedDeclaration.kind === "FunctionDecl"
         ) {
           const funcDecl = expr.resolvedDeclaration as AST.FunctionDecl;
-          const funcDeclType = funcDecl.resolvedType as AST.FunctionTypeNode;
-          funcName = this.getMangledName(funcDecl.name, funcDeclType);
-        } else if (
-          expr.resolvedType &&
-          expr.resolvedType.kind === "FunctionType"
-        ) {
-          // Fallback: use function name with type-based mangling
-          funcName = this.getMangledName(
-            memberExpr.property,
-            expr.resolvedType as AST.FunctionTypeNode,
-          );
+          if (funcDecl.genericParams.length > 0) {
+            funcName = this.resolveMonomorphizedFunction(funcDecl, genericArgs);
+            funcDecl.genericParams.forEach((param, index) =>
+              callSubstitutionMap.set(param.name, genericArgs[index]!),
+            );
+          } else {
+            funcName = this.getMangledName(
+              funcDecl.name,
+              funcDecl.resolvedType as AST.FunctionTypeNode,
+            );
+          }
+        } else if (expr.resolvedDeclaration?.kind === "Extern") {
+          funcName = expr.resolvedDeclaration.name;
         } else {
           funcName = memberExpr.property;
         }
@@ -819,18 +823,19 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         let prefix: string | undefined;
 
         if (objType.kind === "BasicType") {
-          // Check if it is a Spec
-          let specDecl = this.specMap.get(objType.name);
-          if (
-            !specDecl &&
-            objType.resolvedDeclaration &&
-            objType.resolvedDeclaration.kind === "SpecDecl"
-          ) {
-            specDecl = objType.resolvedDeclaration as AST.SpecDecl;
-          }
-
+          // A type parameter may itself stand for a spec.
+          const receiverType = this.substituteType(
+            objType,
+            this.currentTypeMap,
+          ) as AST.BasicTypeNode;
+          const specDecl = this.getSpecDeclarationForType(receiverType);
           if (specDecl) {
-            return this.generateSpecMethodCall(expr, memberExpr, specDecl);
+            return this.generateSpecMethodCall(
+              expr,
+              memberExpr,
+              specDecl,
+              receiverType,
+            );
           }
 
           // Use resolved type name to handle monomorphization
@@ -1674,7 +1679,10 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           if (specDecl) {
             // It is a spec!
             // Check if arg is a struct pointer
-            const argType = resolvedArgType;
+            const argType =
+              this.currentTypeMap.size > 0
+                ? this.substituteType(resolvedArgType, this.currentTypeMap)
+                : resolvedArgType;
             if (argType.kind === "BasicType" && argType.pointerDepth === 1) {
               // Check if it's a struct
               let structDecl = this.structMap.get(argType.name);

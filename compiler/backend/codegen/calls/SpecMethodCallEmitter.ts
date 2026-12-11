@@ -26,9 +26,9 @@ export function emitSpecMethodCall(
   callExpr: AST.CallExpr,
   memberExpr: AST.MemberExpr,
   specDecl: AST.SpecDecl,
+  objType: AST.BasicTypeNode,
 ): string {
   let objVal = host.generateExpression(memberExpr.object);
-  const objType = memberExpr.object.resolvedType as AST.BasicTypeNode;
 
   // `*Spec` is the pair itself; only `**Spec` needs a load.
   if (objType.pointerDepth > 1) {
@@ -72,7 +72,7 @@ export function emitSpecMethodCall(
     resolveSpecMethodSignature(
       host,
       specDecl,
-      memberExpr,
+      objType,
       allMethods[methodIndex]!,
       methodVoidPtr,
     );
@@ -123,7 +123,7 @@ export function emitSpecMethodCall(
 function resolveSpecMethodSignature(
   host: SpecMethodCallHost,
   specDecl: AST.SpecDecl,
-  memberExpr: AST.MemberExpr,
+  objType: AST.BasicTypeNode,
   methodDecl: AST.SpecMethod,
   methodVoidPtr: string,
 ): {
@@ -134,7 +134,6 @@ function resolveSpecMethodSignature(
 } {
   const typeMap = new Map<string, AST.TypeNode>();
   if (specDecl.genericParams) {
-    const objType = memberExpr.object.resolvedType as AST.BasicTypeNode;
     for (let i = 0; i < specDecl.genericParams.length; i++) {
       if (i < objType.genericArgs.length) {
         typeMap.set(specDecl.genericParams[i]!.name, objType.genericArgs[i]!);

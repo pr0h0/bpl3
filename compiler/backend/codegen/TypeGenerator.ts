@@ -93,11 +93,45 @@ export function isRuntimeHelperName(name: string): boolean {
 export abstract class TypeGenerator extends StructEnumGenerator {
   /** Whether a type is a `*Spec`, held by value as `{ data, vtable }`. */
   protected isSpecPointerType(type: AST.TypeNode | undefined): boolean {
-    if (type?.kind !== "BasicType" || type.pointerDepth !== 1) return false;
-    if (type.arrayDimensions.length > 0) return false;
+    if (type && this.currentTypeMap.size > 0)
+      type = this.substituteType(type, this.currentTypeMap);
     return (
-      this.getSpecDeclarationForType({ ...type, pointerDepth: 0 }) !== undefined
+      type?.kind === "BasicType" &&
+      type.pointerDepth === 1 &&
+      this.namesBareSpec({ ...type, pointerDepth: 0 })
     );
+  }
+
+  /** Whether a type names a spec itself, also as an alias or parameter. */
+  private namesBareSpec(type: AST.TypeNode): boolean {
+    if (
+      type.kind !== "BasicType" ||
+      type.pointerDepth > 0 ||
+      type.arrayDimensions.length > 0
+    )
+      return false;
+    const mapped = this.currentTypeMap.get(type.name);
+    if (mapped)
+      return (
+        !(mapped.kind === "BasicType" && mapped.name === type.name) &&
+        this.namesBareSpec(mapped)
+      );
+    if (this.getSpecDeclarationForType(type)) return true;
+    const alias = this.typeAliasMap.get(type.name);
+    return alias !== undefined && this.namesBareSpec(alias.type);
+  }
+
+  /**
+   * The LLVM type of `levels` pointers to `type`. A `*Spec` is the pair that
+   * stands for the spec itself, so its first level adds nothing (R-SPEC-4).
+   */
+  private addPointerLevels(
+    llvmType: string,
+    type: AST.TypeNode,
+    levels: number,
+  ): string {
+    const added = levels > 0 && this.namesBareSpec(type) ? levels - 1 : levels;
+    return llvmType + "*".repeat(added);
   }
 
   /** The spec declaration a type node denotes, if it denotes one. */
@@ -1596,9 +1630,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
           // Apply diff to baseTypeStr
           let llvmType = baseTypeStr;
           if (ptrDiff > 0) {
-            for (let i = 0; i < ptrDiff; i++) {
-              llvmType += "*";
-            }
+            llvmType = this.addPointerLevels(llvmType, aliasTarget, ptrDiff);
           } else if (ptrDiff < 0) {
             for (let i = 0; i < -ptrDiff; i++) {
               if (llvmType.endsWith("*")) {
@@ -1628,14 +1660,12 @@ export abstract class TypeGenerator extends StructEnumGenerator {
             );
           }
 
-          let mappedLlvmType = this.resolveType(mapped);
-
-          for (let i = 0; i < basicType.pointerDepth; i++) {
-            mappedLlvmType += "*";
-          }
-
           return this.applyArrayDimensions(
-            mappedLlvmType,
+            this.addPointerLevels(
+              this.resolveType(mapped),
+              mapped,
+              basicType.pointerDepth,
+            ),
             basicType.arrayDimensions,
           );
         }
@@ -1656,25 +1686,24 @@ export abstract class TypeGenerator extends StructEnumGenerator {
                 );
               }
               const substituted = this.substituteType(aliasDecl.type, typeMap);
-              let substitutedLlvmType = this.resolveType(substituted);
-
-              for (let i = 0; i < basicType.pointerDepth; i++) {
-                substitutedLlvmType += "*";
-              }
               return this.applyArrayDimensions(
-                substitutedLlvmType,
+                this.addPointerLevels(
+                  this.resolveType(substituted),
+                  substituted,
+                  basicType.pointerDepth,
+                ),
                 basicType.arrayDimensions,
               );
             }
           }
 
           // Non-generic alias or generic alias used without args (if allowed/resolved)
-          let aliasLlvmType = this.resolveType(aliasDecl.type);
-          for (let i = 0; i < basicType.pointerDepth; i++) {
-            aliasLlvmType += "*";
-          }
           return this.applyArrayDimensions(
-            aliasLlvmType,
+            this.addPointerLevels(
+              this.resolveType(aliasDecl.type),
+              aliasDecl.type,
+              basicType.pointerDepth,
+            ),
             basicType.arrayDimensions,
           );
         }
@@ -2094,6 +2123,12 @@ export abstract class TypeGenerator extends StructEnumGenerator {
         return false;
       });
     }
+
+    this.rejectSpecArgumentWithOtherTable(
+      baseStruct.genericParams,
+      genericArgs,
+      baseStruct.location,
+    );
 
     // 1. Mangle Name
     const argNames = genericArgs
@@ -2517,6 +2552,40 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     return `${baseName}_${argNames}`;
   }
 
+  /**
+   * A `*Spec` converts only to its first parents, whose methods lead its
+   * table (R-SPEC-4). Code generic over `T: Parent` may convert `*T` to
+   * `*Parent`, so `T` cannot be a spec that has `Parent` in another position.
+   * The checker rejects that argument directly; this catches one forwarded
+   * from a function constrained by the child spec.
+   */
+  private rejectSpecArgumentWithOtherTable(
+    params: readonly AST.GenericParam[],
+    args: readonly AST.TypeNode[],
+    location: AST.ASTNode["location"],
+  ): void {
+    params.forEach((param, index) => {
+      const arg = args[index];
+      if (!param.constraint || arg?.kind !== "BasicType") return;
+      const wanted = this.getSpecDeclarationForType(param.constraint);
+      const given = this.getSpecDeclarationForType(arg);
+      if (!wanted || !given || arg.pointerDepth > 0) return;
+      const seen = new Set<AST.SpecDecl>();
+      let spec: AST.SpecDecl | undefined = given;
+      while (spec && spec !== wanted && !seen.has(spec)) {
+        seen.add(spec);
+        const first: AST.TypeNode | undefined = spec.extends[0];
+        spec = first && this.getSpecDeclarationForType(first);
+      }
+      if (spec === wanted) return;
+      throw new CompilerError(
+        `Spec '${given.name}' cannot be the type argument '${param.name}', constrained by '${wanted.name}'`,
+        `'*${given.name}' does not convert to '*${wanted.name}', which is not its first parent. Pass the implementing struct instead.`,
+        location,
+      );
+    });
+  }
+
   protected resolveMonomorphizedFunction(
     decl: AST.FunctionDecl,
     genericArgs: AST.TypeNode[],
@@ -2526,6 +2595,12 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     // 1. Substitute generic args in case they are also generic
     const concreteArgs = genericArgs.map((arg) =>
       this.substituteType(arg, this.currentTypeMap),
+    );
+
+    this.rejectSpecArgumentWithOtherTable(
+      decl.genericParams,
+      concreteArgs,
+      decl.location,
     );
 
     // 2. Create Instance Map

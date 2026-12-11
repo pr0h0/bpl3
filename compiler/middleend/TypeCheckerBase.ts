@@ -669,9 +669,9 @@ export abstract class TypeCheckerBase {
 
   /** Generic function names that a call or `<...>` instantiates. */
   public instantiatedGenericReferences = new WeakSet<AST.Expression>();
-  /** Declared function types for identifiers naming overloaded functions. */
+  /** Declared function types for expressions naming overloaded functions. */
   public functionValueTargets = new WeakMap<
-    AST.IdentifierExpr,
+    AST.Expression,
     AST.FunctionTypeNode | AST.LambdaTypeNode
   >();
 
@@ -680,11 +680,15 @@ export abstract class TypeCheckerBase {
    * target tells the value: an array literal converts each element to a
    * `*Spec` element type, so its elements may point at different structs
    * (R-SPEC-4), and an overloaded function name picks the overload whose
-   * signature the target names (R-FN-6).
+   * signature the target names (R-FN-7).
    */
   public noteValueTarget(value: AST.Expression, target: AST.TypeNode): void {
     while (value.kind === "Group") value = value.expression;
-    if (value.kind === "Identifier") {
+    if (
+      value.kind === "Identifier" ||
+      value.kind === "Member" ||
+      value.kind === "GenericInstantiation"
+    ) {
       const resolvedTarget = this.resolveType(target);
       if (
         resolvedTarget.kind === "FunctionType" ||
@@ -832,8 +836,7 @@ export abstract class TypeCheckerBase {
       return;
     }
 
-    const symbol =
-      recordedDeclarationSymbol(type) ?? this.resolveTypeSymbol(typeName);
+    const symbol = this.typeSymbol(type);
     if (
       symbol?.kind === "Struct" ||
       symbol?.kind === "Enum" ||
@@ -1067,7 +1070,10 @@ export abstract class TypeCheckerBase {
                 );
               }
 
-              if (param.constraint) {
+              // The type parameter of a signature seen from outside its
+              // function, or a type declared later, is not visible here. The
+              // declaration's own check covers both.
+              if (param.constraint && !this.namesUnseenType(arg)) {
                 const substitutedConstraint = this.substituteType(
                   param.constraint,
                   mapping,
@@ -2115,24 +2121,22 @@ export abstract class TypeCheckerBase {
 
         // If subtype, check against the instantiated super type
         if (!isAlias) {
-          const superType = this.getSuperType(
-            rt2 as AST.BasicTypeNode,
-            rt1.name,
-          );
-          if (superType) {
-            // Propagate pointer depth and array dimensions from the child type
-            const adjustedSuperType = {
-              ...superType,
-              pointerDepth: superType.pointerDepth + rt2.pointerDepth,
-              arrayDimensions: [
-                ...superType.arrayDimensions,
-                ...rt2.arrayDimensions,
-              ],
-            };
-            return this.areTypesCompatible(
-              rt1,
-              adjustedSuperType,
-              checkConstraints,
+          const superTypes = this.superTypes(rt2, rt1);
+          if (superTypes.length > 0) {
+            return superTypes.some((superType) =>
+              this.areTypesCompatible(
+                rt1,
+                // Keep the pointer depth and dimensions of the child type.
+                {
+                  ...superType,
+                  pointerDepth: superType.pointerDepth + rt2.pointerDepth,
+                  arrayDimensions: [
+                    ...superType.arrayDimensions,
+                    ...rt2.arrayDimensions,
+                  ],
+                },
+                checkConstraints,
+              ),
             );
           }
         }
@@ -2310,46 +2314,73 @@ export abstract class TypeCheckerBase {
 
   // ========== Struct/Type Helpers ==========
 
+  /**
+   * The declaration `type` names: the one recorded on it, or else a lookup of
+   * its possibly qualified name. A resolved type keeps only the last part of
+   * `module.Type`, which need not be visible in the current scope.
+   */
+  public typeSymbol(type: AST.BasicTypeNode): Symbol | undefined {
+    return recordedDeclarationSymbol(type) ?? this.resolveTypeSymbol(type.name);
+  }
+
+  private namesUnseenType(type: AST.TypeNode): boolean {
+    return (
+      type.kind === "BasicType" &&
+      !RESERVED_BUILTIN_TYPE_NAMES.has(type.name) &&
+      this.typeSymbol(type) === undefined
+    );
+  }
+
   public isStructType(typeName: string): boolean {
     const symbol = this.currentScope.resolve(typeName);
     return symbol !== undefined && symbol.kind === "Struct";
   }
 
-  public getSuperType(
+  /**
+   * Every way `child` is a `parent`, with the type arguments that reach it:
+   * through parent structs, all listed specs and the specs those extend, and
+   * the constraint of a type parameter. A struct may implement one generic
+   * spec for several types.
+   */
+  private superTypes(
     child: AST.BasicTypeNode,
-    parentName: string,
-  ): AST.BasicTypeNode | undefined {
-    if (child.name === parentName) return child;
+    parent: AST.BasicTypeNode,
+    visited: ReadonlySet<AST.ASTNode> = new Set(),
+  ): AST.BasicTypeNode[] {
+    if (child.name === parent.name)
+      return haveDistinctNominalDeclarations(child, parent) ? [] : [child];
 
-    const childSymbol = this.currentScope.resolve(child.name);
-    if (!childSymbol || childSymbol.kind !== "Struct") return undefined;
+    const declaration = this.typeSymbol(child)?.declaration;
+    if (!declaration || visited.has(declaration)) return [];
 
-    const childDecl = childSymbol.declaration as AST.StructDecl;
-    if (!childDecl.inheritanceList || childDecl.inheritanceList.length === 0)
-      return undefined;
-
-    const parentType = childDecl.inheritanceList[0] as AST.BasicTypeNode;
-
-    // Instantiate parent type if child is generic
-    let instantiatedParent = parentType;
-    if (
-      childDecl.genericParams.length > 0 &&
-      child.genericArgs.length > 0 &&
-      childDecl.genericParams.length <= child.genericArgs.length
-    ) {
-      const map = new Map<string, AST.TypeNode>();
-      for (let i = 0; i < childDecl.genericParams.length; i++) {
-        map.set(childDecl.genericParams[i]!.name, child.genericArgs[i]!);
-      }
-      instantiatedParent = this.substituteType(
-        parentType,
-        map,
-      ) as AST.BasicTypeNode;
+    let entries: readonly (AST.TypeNode | undefined)[] = [];
+    let params: readonly AST.GenericParam[] = [];
+    if (declaration.kind === "StructDecl") {
+      const struct = declaration as AST.StructDecl;
+      [entries, params] = [struct.inheritanceList, struct.genericParams];
+    } else if (declaration.kind === "SpecDecl") {
+      const spec = declaration as AST.SpecDecl;
+      [entries, params] = [spec.extends, spec.genericParams];
+    } else if ((declaration.kind as string) === "GenericParam") {
+      entries = [(declaration as unknown as AST.GenericParam).constraint];
     }
-
-    if (instantiatedParent.name === parentName) return instantiatedParent;
-
-    return this.getSuperType(instantiatedParent, parentName);
+    const typeMap = new Map(
+      params.flatMap((param, index) => {
+        const argument = child.genericArgs[index];
+        return argument ? [[param.name, argument] as const] : [];
+      }),
+    );
+    const seen = new Set(visited).add(declaration);
+    return entries.flatMap((entry) => {
+      if (entry?.kind !== "BasicType") return [];
+      const resolved = this.resolveType(
+        typeMap.size > 0 ? this.substituteType(entry, typeMap) : entry,
+        false,
+      );
+      return resolved.kind === "BasicType"
+        ? this.superTypes(resolved, parent, seen)
+        : [];
+    });
   }
 
   public isSubtype(
@@ -2359,8 +2390,7 @@ export abstract class TypeCheckerBase {
     if (child.name === parent.name)
       return !haveDistinctNominalDeclarations(child, parent);
 
-    const childSymbol =
-      recordedDeclarationSymbol(child) ?? this.currentScope.resolve(child.name);
+    const childSymbol = this.typeSymbol(child);
     if (!childSymbol) return false;
 
     if (childSymbol.kind === "TypeAlias") {
@@ -2371,6 +2401,11 @@ export abstract class TypeCheckerBase {
       ) {
         const gp = aliasDecl as unknown as AST.GenericParam;
         if (gp.constraint && gp.constraint.kind === "BasicType") {
+          // As a type argument, `T` meets every constraint its own constraint
+          // implies. A `*T` converts only as far as a `*Spec` does, because
+          // `T` may be that spec.
+          if (child.pointerDepth === 0)
+            return this.superTypes(gp.constraint, parent).length > 0;
           return this.isSubtype(gp.constraint as AST.BasicTypeNode, parent);
         }
       }
@@ -2393,9 +2428,7 @@ export abstract class TypeCheckerBase {
           !haveDistinctNominalDeclarations(resolved, parent)
         )
           return true;
-        const next =
-          recordedDeclarationSymbol(resolved) ??
-          this.currentScope.resolve(resolved.name);
+        const next = this.typeSymbol(resolved);
         if (next?.kind !== "Spec") return false;
         spec = next.declaration as AST.SpecDecl;
       }
@@ -2440,9 +2473,7 @@ export abstract class TypeCheckerBase {
         !haveDistinctNominalDeclarations(resolvedEntry, parent)
       )
         return true;
-      const entrySymbol =
-        recordedDeclarationSymbol(resolvedEntry) ??
-        this.currentScope.resolve(resolvedEntry.name);
+      const entrySymbol = this.typeSymbol(resolvedEntry);
       if (
         entrySymbol &&
         (entrySymbol.kind === "Struct" || entrySymbol.kind === "Spec") &&
@@ -2485,7 +2516,7 @@ export abstract class TypeCheckerBase {
         return undefined;
       }
 
-      const parentSymbol = this.currentScope.resolve(parentType.name);
+      const parentSymbol = this.typeSymbol(parentType);
       if (!parentSymbol || parentSymbol.kind !== "Struct") {
         return undefined;
       }

@@ -1,0 +1,10 @@
+{
+  "expectedOutput": [
+    "struct 4 4 4 16 8 8 1",
+    "generic 7 7 7 28 14 14 1",
+    "spec 4 4 4 16 8 8 1",
+    "alias 7 7 7 28 14 14 1",
+    "swap 7 4",
+    "compare 2 0"
+  ]
+}

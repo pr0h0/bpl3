@@ -17,7 +17,7 @@ export interface CheckerContext {
   noteValueTarget(value: AST.Expression, target: AST.TypeNode): void;
   instantiatedGenericReferences: WeakSet<AST.Expression>;
   functionValueTargets: WeakMap<
-    AST.IdentifierExpr,
+    AST.Expression,
     AST.FunctionTypeNode | AST.LambdaTypeNode
   >;
   loopDepth: number;

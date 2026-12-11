@@ -159,6 +159,11 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     return pair;
   }
 
+  /**
+   * The methods of a spec in table order, parents first. Their types are
+   * written in the type parameters of `specDecl`, also for the methods of a
+   * generic parent (`spec Both : Getter<long>`).
+   */
   protected getAllSpecMethods(specDecl: AST.SpecDecl): AST.SpecMethod[] {
     let methods: AST.SpecMethod[] = [];
 
@@ -174,7 +179,27 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
             parentSpec = parentType.resolvedDeclaration as AST.SpecDecl;
           }
           if (parentSpec) {
-            methods = methods.concat(this.getAllSpecMethods(parentSpec));
+            const typeMap = new Map(
+              parentSpec.genericParams.flatMap((param, index) => {
+                const argument = parentType.genericArgs[index];
+                return argument ? [[param.name, argument] as const] : [];
+              }),
+            );
+            for (const method of this.getAllSpecMethods(parentSpec))
+              methods.push(
+                typeMap.size === 0
+                  ? method
+                  : {
+                      ...method,
+                      params: method.params.map((param) => ({
+                        ...param,
+                        type: this.substituteType(param.type, typeMap),
+                      })),
+                      returnType:
+                        method.returnType &&
+                        this.substituteType(method.returnType, typeMap),
+                    },
+              );
           }
         }
       }
@@ -480,6 +505,14 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     destTypeNode: AST.TypeNode,
   ): string {
     if (srcType === destType) return val;
+
+    // Inside a generic instantiation the nodes may still name a type
+    // parameter. The conversion depends on what it stands for: `*T` becomes a
+    // `*Spec` only with the method table of the concrete struct.
+    if (this.currentTypeMap.size > 0) {
+      srcTypeNode = this.substituteType(srcTypeNode, this.currentTypeMap);
+      destTypeNode = this.substituteType(destTypeNode, this.currentTypeMap);
+    }
 
     let effectiveSource = srcTypeNode;
     let effectiveDest = destTypeNode;

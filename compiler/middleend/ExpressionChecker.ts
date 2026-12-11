@@ -25,6 +25,7 @@ import {
 import { CaptureAnalyzer } from "./CaptureAnalyzer";
 import type { CheckerContext } from "./CheckerContext";
 import { resolveAliasedAggregate } from "./AliasedAggregate";
+import { selectFunctionReference } from "./FunctionReferences";
 import { checkAllPathsReturn } from "./StatementChecker";
 import {
   ADDRESS_OF_CONSTANT_CODE,
@@ -476,43 +477,8 @@ export function checkIdentifier(
   expr: AST.IdentifierExpr,
 ): AST.TypeNode | undefined {
   let symbol = this.currentScope.resolve(expr.name);
-  // An overloaded name used as a value means the overload whose signature
-  // the destination declares (R-FN-6).
-  const wanted = this.functionValueTargets.get(expr);
-  if (symbol?.kind === "Function" && symbol.overloads?.length && wanted) {
-    const chosen = [symbol, ...symbol.overloads].find((candidate) => {
-      if (candidate.type?.kind !== "FunctionType") return false;
-      const type = this.resolveType(candidate.type, false) as
-        AST.FunctionTypeNode | undefined;
-      return (
-        type?.kind === "FunctionType" &&
-        type.paramTypes.length === wanted.paramTypes.length &&
-        type.paramTypes.every((param, index) =>
-          this.areTypesExactMatch(param, wanted.paramTypes[index]!),
-        ) &&
-        this.areTypesExactMatch(type.returnType, wanted.returnType)
-      );
-    });
-    if (chosen) symbol = chosen;
-  }
-  const genericDeclaration =
-    symbol?.kind === "Function" && symbol.declaration?.kind === "FunctionDecl"
-      ? (symbol.declaration as AST.FunctionDecl)
-      : undefined;
-  if (
-    genericDeclaration?.genericParams?.length &&
-    !this.instantiatedGenericReferences.has(expr)
-  ) {
-    // Nothing would instantiate it, so there is no function to point at.
-    throw new CompilerError(
-      `Generic function '${expr.name}' needs type arguments to be used as a value`,
-      `Instantiate it explicitly, for example '${expr.name}<${genericDeclaration.genericParams
-        .map(() => "int")
-        .join(", ")}>'.`,
-      expr.location,
-      GENERIC_ARITY_MISMATCH_CODE,
-    );
-  }
+  if (symbol?.kind === "Function")
+    symbol = selectFunctionReference(this, symbol, expr, expr.name);
   if (!symbol) {
     if (this.shouldSuppressUndefinedIdentifier(expr.name, expr.location)) {
       return undefined;

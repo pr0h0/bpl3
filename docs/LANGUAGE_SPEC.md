@@ -415,6 +415,8 @@ printf("%d", x); # Prints 10
   overload whose signature the destination declares: a typed local, an
   assignment, a struct field, a return value, or an argument of a function
   that is not itself overloaded (`local f: Func<string>(long) = describe;`).
+  With type arguments, as in `describe<long>`, only the generic overloads with
+  that many type parameters are considered.
 - **[R-FN-11]** A function marked `@[unchecked]` is compiled without the
   runtime checks of R-ARR-5, R-ARR-6 and R-ARR-10 or the stack-depth guard:
   out-of-range indexes and null dereferences in its body are undefined
@@ -480,12 +482,15 @@ frame main() ret int {
   methods are not covered by this check; the build stops them instead.
 - **[R-FN-9]** A constrained type parameter `<T: Spec>` accepts only types that
   implement `Spec`, whether the spec is listed directly, after a parent struct,
-  or on a parent struct. Inside the function, the spec's methods are called on
+  on a parent struct, or extended by another listed spec. A generic spec must
+  be reached with the same type arguments. Inside the function, the spec's methods are called on
   `T` with `Self` bound to `T`, including for generic specs (`T: Getter<long>`).
   A constraint may also name a type: `<T: Parent>` accepts `Parent` and the
   structs that inherit from it, and `<T: Box<int>>` or `<T: int>` accepts
-  types compatible with it. A constraint naming nothing declared is rejected
-  with `BPL_TYPE_NOT_FOUND`.
+  types compatible with it. Constraints hold for every instantiation: calls,
+  function values (`f<T>` without a call), methods, and generic types.
+  A constraint naming nothing declared is rejected with `BPL_TYPE_NOT_FOUND`
+  on any generic declaration.
 - **[R-FN-10]** A native variadic parameter `xs: ...T` must be followed by one
   `int` count parameter and is allowed on free functions only; a method with
   one is rejected with `BPL_VARIADIC_METHOD_UNSUPPORTED`. A variadic function
@@ -604,7 +609,10 @@ arguments; tuple, callable, pointer and array types cannot be spec parents.
   `value is T` and `value as *T` test the object's exact struct type. A `*Spec`
   converts to its first parent spec, and that spec's first parent, because
   their methods lead its method table; other parents are not reachable that
-  way. A `*Spec` is not a C pointer and cannot cross an `extern` boundary
+  way. A spec may be a type argument: for `frame f<T: Shape>(x: *T)`,
+  `f<Shape>(shape)` dispatches dynamically. In generic code a `*T` converts to
+  the specs that a `*Spec` of its constraint converts to, and a spec is rejected
+  as the argument of a parameter constrained by a parent other than those. A `*Spec` is not a C pointer and cannot cross an `extern` boundary
   (`BPL_EXTERN_ABI_UNSUPPORTED`). A spec method that names `Self`
   outside its receiver (`eq(this: *Self, o: *Self)`, `ret Self`) cannot be
   called through a `*Spec`, which does not know the implementing type
@@ -967,7 +975,9 @@ export { variable };
   with `BPL_IMPORT_EXPORT_NOT_FOUND`, and a module path that does not resolve is
   rejected with `BPL_MODULE_NOT_FOUND`.
 - **[R-MOD-5]** `import * as ns from "path";` binds a namespace. `ns.name`
-  accesses only exported symbols. An exported enum is used through the
+  accesses only exported symbols. An exported type is named `ns.Type` wherever
+  a type is written, including as a parent (`struct Dog : ns.Animal`) and as a
+  constraint (`<T: ns.Named>`). An exported enum is used through the
   namespace in values, patterns and `switch` case labels:
   `ns.Shape.Circle { radius: 1 }`, `ns.Shade.Dark(n) => ...`,
   `case ns.Shade.Light:`. An exported function named without a call,

@@ -4,6 +4,119 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-883: A spec could not be a type argument or be named by an alias
+
+**Status**: Fixed
+
+`read<Getter>(p)` for `frame read<T: Getter>(x: *T)`, and `local p: *Alias` for
+`type Alias = Getter;`, failed in clang. A `*Spec` is a pair held by value, but
+a pointer to a type parameter or alias standing for a spec was laid out as a
+pointer to that pair, and method calls and `nullptr` comparisons did not
+recognize it. A spec forwarded to a parameter constrained by a parent that is
+not its first one is rejected, because the method tables differ.
+
+### BUG-882: Converting `*T` to a `*Spec` in generic code crashed
+
+**Status**: Fixed
+
+In `frame show<T: Named>(x: *T)`, `local n: *Named = x;` compiled, and calling
+a method through `n` crashed at run time. So did passing `x` to a `*Named`
+parameter, returning it, assigning it, casting it and storing it in an array.
+The conversion looked at the name `T` instead of the struct it stands for,
+found no struct, and left the method table empty. Only struct literal fields
+worked. Type parameters are now substituted before a conversion is chosen.
+
+### BUG-881: Calling a generic parent spec's method through a `*Spec` failed
+
+**Status**: Fixed
+
+With `spec Both : Getter<long>`, `both.val()` on a `*Both` compiled to a call
+returning the unresolved type `T`, which clang rejected: the method table of a
+spec listed its parents' methods without their type arguments. The arguments
+are now substituted at each level. In another module the method was not found at
+all, because the parent spec's name was looked up where the spec was used.
+
+### BUG-880: Generic specs were only recognized as the first parent
+
+**Status**: Fixed
+
+`<T: Getter<long>>` rejected a struct that implements `Getter<long>` after a
+parent struct or through `spec Both : Getter<long>`: "Type argument 'B' does
+not satisfy constraint 'Getter<i64>'". The type arguments of a parent were
+looked up only along the first entry of each struct's parent list. Every entry
+is followed now, including the parents of specs and the constraint of a type
+parameter.
+
+### BUG-879: A constrained type was rejected in generic and early signatures
+
+**Status**: Fixed
+
+Given `enum Wrap<T: Named>`, the signature `frame show<T: Named>(w: Wrap<T>)`
+failed with "Type 'T' does not satisfy constraint 'Named'", and so did `frame
+early(w: Wrap<Dog>)` when `Dog` was declared further down. Signatures are read
+before the function's type parameters and later declarations are visible, and an
+argument that could not be found yet counted as a violation. The check now waits
+for the pass over the function's body, where both are known.
+
+### BUG-878: Constraints were skipped for function values and generic methods
+
+**Status**: Fixed
+
+Only direct calls of generic functions checked `<T: Spec>`. `local f:
+Func<int>(*Plain) = len<Plain>;`, `holder.len<Plain>(&p)` and
+`Holder.len<Plain>(&p)` passed the type checker and then failed in clang,
+because the body calls a method `Plain` does not have. Every instantiation now
+checks its constraints. A constraint that names nothing (`struct Box<T: Nope>`)
+was reported only on functions and is now also reported on structs, enums, specs
+and aliases, as R-FN-9 says.
+
+### BUG-877: `name<T>` was not a value when the first overload was not generic
+
+**Status**: Fixed
+
+With `frame pick(x: int)` declared before `frame pick<T>(x: T)`, calling
+`pick<long>(1)` worked, but `local f: Func<string>(long) = pick<long>;` failed
+with "Type 'pick' is not generic": a value looked only at the first overload.
+All generic overloads are considered now, and the declared signature picks among
+several.
+
+### BUG-876: A lambda could not use a module through its namespace
+
+**Status**: Fixed
+
+`import * as lib` followed by `|x: int| ret int { return x + lib.LIMIT; }`
+stopped the compiler with "Cannot resolve type for captured variable undefined":
+the name `lib` was collected as a captured variable. Assigning to `lib.counter`
+in a lambda counted as writing to a captured copy for the same reason. A module
+is not a value and is no longer captured.
+
+### BUG-875: Generic and overloaded functions were mishandled through a namespace
+
+**Status**: Fixed
+
+`lib.same<long>(6)` compiled to a call of a function that was never generated
+("undefined reference to `id_T`"), `lib.kind` ignored the declared signature
+when choosing an overload, and the type argument constraints were not checked.
+Qualified calls and values now use the same resolution as unqualified ones. As
+for unqualified calls, type arguments must be written (R-FN-8): `lib.same(6)`
+used to be accepted by the checker and then failed to link.
+
+### BUG-874: `struct D : lib.Base` lost its parent's fields
+
+**Status**: Fixed
+
+The parent was recorded by its last name part and looked up again in the
+inheriting module, where `Base` is not visible: `D { id: 1 }` failed with
+"Unknown field 'id' in struct 'D'". `<T: lib.Named>` was rejected with "Unknown
+constraint 'lib.Named'". Only specs listed as `lib.Spec` worked. Qualified
+parents and constraints are now bound to their declarations as soon as the
+module's imports are known, so they also work before the struct is declared, and
+another type named `Base` in the inheriting module does not interfere.
+
+BUG-874 to 883 were found by probing module-qualified names after the module
+fuzzer reported BUG-872. `examples/module_members`, `examples/generic_spec_parents` and
+`examples/generic_spec_pointers` cover them, and the module fuzzer now generates all of these forms.
+
 ### BUG-873: `module.Alias.Variant(x)` and literals through an alias were rejected
 
 **Status**: Fixed
