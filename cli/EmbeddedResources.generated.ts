@@ -72,33 +72,34 @@ import lib69 from "../lib/result.bpl" with { type: "text" };
 import lib70 from "../lib/ring_buffer.bpl" with { type: "text" };
 import lib71 from "../lib/runtime_support.c" with { type: "text" };
 import lib72 from "../lib/runtime_wasm.ll" with { type: "text" };
-import lib73 from "../lib/runtime_wasm_host.ll" with { type: "text" };
-import lib74 from "../lib/scope_stack.bpl" with { type: "text" };
-import lib75 from "../lib/semver.bpl" with { type: "text" };
-import lib76 from "../lib/set.bpl" with { type: "text" };
-import lib77 from "../lib/sha1.bpl" with { type: "text" };
-import lib78 from "../lib/sha256.bpl" with { type: "text" };
-import lib79 from "../lib/sha384.bpl" with { type: "text" };
-import lib80 from "../lib/sha512.bpl" with { type: "text" };
-import lib81 from "../lib/stack.bpl" with { type: "text" };
-import lib82 from "../lib/stats.bpl" with { type: "text" };
-import lib83 from "../lib/std.bpl" with { type: "text" };
-import lib84 from "../lib/string.bpl" with { type: "text" };
-import lib85 from "../lib/string_builder.bpl" with { type: "text" };
-import lib86 from "../lib/string_utils.bpl" with { type: "text" };
-import lib87 from "../lib/sync.bpl" with { type: "text" };
-import lib88 from "../lib/table.bpl" with { type: "text" };
-import lib89 from "../lib/thread.bpl" with { type: "text" };
-import lib90 from "../lib/time.bpl" with { type: "text" };
-import lib91 from "../lib/tree_map.bpl" with { type: "text" };
-import lib92 from "../lib/trie.bpl" with { type: "text" };
-import lib93 from "../lib/type.bpl" with { type: "text" };
-import lib94 from "../lib/union_find.bpl" with { type: "text" };
-import lib95 from "../lib/url.bpl" with { type: "text" };
-import lib96 from "../lib/utf8.bpl" with { type: "text" };
-import lib97 from "../lib/uuid.bpl" with { type: "text" };
-import lib98 from "../lib/vec2.bpl" with { type: "text" };
-import lib99 from "../lib/vec3.bpl" with { type: "text" };
+import lib73 from "../lib/runtime_wasm_format.c" with { type: "text" };
+import lib74 from "../lib/runtime_wasm_host.ll" with { type: "text" };
+import lib75 from "../lib/scope_stack.bpl" with { type: "text" };
+import lib76 from "../lib/semver.bpl" with { type: "text" };
+import lib77 from "../lib/set.bpl" with { type: "text" };
+import lib78 from "../lib/sha1.bpl" with { type: "text" };
+import lib79 from "../lib/sha256.bpl" with { type: "text" };
+import lib80 from "../lib/sha384.bpl" with { type: "text" };
+import lib81 from "../lib/sha512.bpl" with { type: "text" };
+import lib82 from "../lib/stack.bpl" with { type: "text" };
+import lib83 from "../lib/stats.bpl" with { type: "text" };
+import lib84 from "../lib/std.bpl" with { type: "text" };
+import lib85 from "../lib/string.bpl" with { type: "text" };
+import lib86 from "../lib/string_builder.bpl" with { type: "text" };
+import lib87 from "../lib/string_utils.bpl" with { type: "text" };
+import lib88 from "../lib/sync.bpl" with { type: "text" };
+import lib89 from "../lib/table.bpl" with { type: "text" };
+import lib90 from "../lib/thread.bpl" with { type: "text" };
+import lib91 from "../lib/time.bpl" with { type: "text" };
+import lib92 from "../lib/tree_map.bpl" with { type: "text" };
+import lib93 from "../lib/trie.bpl" with { type: "text" };
+import lib94 from "../lib/type.bpl" with { type: "text" };
+import lib95 from "../lib/union_find.bpl" with { type: "text" };
+import lib96 from "../lib/url.bpl" with { type: "text" };
+import lib97 from "../lib/utf8.bpl" with { type: "text" };
+import lib98 from "../lib/uuid.bpl" with { type: "text" };
+import lib99 from "../lib/vec2.bpl" with { type: "text" };
+import lib100 from "../lib/vec3.bpl" with { type: "text" };
 
 /** Standard library files by path relative to `lib/`. */
 export const EMBEDDED_LIB_FILES: ReadonlyArray<
@@ -177,31 +178,32 @@ export const EMBEDDED_LIB_FILES: ReadonlyArray<
   ["ring_buffer.bpl", lib70],
   ["runtime_support.c", lib71],
   ["runtime_wasm.ll", lib72],
-  ["runtime_wasm_host.ll", lib73],
-  ["scope_stack.bpl", lib74],
-  ["semver.bpl", lib75],
-  ["set.bpl", lib76],
-  ["sha1.bpl", lib77],
-  ["sha256.bpl", lib78],
-  ["sha384.bpl", lib79],
-  ["sha512.bpl", lib80],
-  ["stack.bpl", lib81],
-  ["stats.bpl", lib82],
-  ["std.bpl", lib83],
-  ["string.bpl", lib84],
-  ["string_builder.bpl", lib85],
-  ["string_utils.bpl", lib86],
-  ["sync.bpl", lib87],
-  ["table.bpl", lib88],
-  ["thread.bpl", lib89],
-  ["time.bpl", lib90],
-  ["tree_map.bpl", lib91],
-  ["trie.bpl", lib92],
-  ["type.bpl", lib93],
-  ["union_find.bpl", lib94],
-  ["url.bpl", lib95],
-  ["utf8.bpl", lib96],
-  ["uuid.bpl", lib97],
-  ["vec2.bpl", lib98],
-  ["vec3.bpl", lib99],
+  ["runtime_wasm_format.c", lib73],
+  ["runtime_wasm_host.ll", lib74],
+  ["scope_stack.bpl", lib75],
+  ["semver.bpl", lib76],
+  ["set.bpl", lib77],
+  ["sha1.bpl", lib78],
+  ["sha256.bpl", lib79],
+  ["sha384.bpl", lib80],
+  ["sha512.bpl", lib81],
+  ["stack.bpl", lib82],
+  ["stats.bpl", lib83],
+  ["std.bpl", lib84],
+  ["string.bpl", lib85],
+  ["string_builder.bpl", lib86],
+  ["string_utils.bpl", lib87],
+  ["sync.bpl", lib88],
+  ["table.bpl", lib89],
+  ["thread.bpl", lib90],
+  ["time.bpl", lib91],
+  ["tree_map.bpl", lib92],
+  ["trie.bpl", lib93],
+  ["type.bpl", lib94],
+  ["union_find.bpl", lib95],
+  ["url.bpl", lib96],
+  ["utf8.bpl", lib97],
+  ["uuid.bpl", lib98],
+  ["vec2.bpl", lib99],
+  ["vec3.bpl", lib100],
 ];

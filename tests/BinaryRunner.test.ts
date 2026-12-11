@@ -796,11 +796,13 @@ describe("BinaryRunner", () => {
     const irPath = path.join(tempDir, "program.ll");
     const argsLogPath = path.join(tempDir, "wasm-cc-args.log");
     const runtimeWasmPath = path.join(libDir, "runtime_wasm.ll");
+    const runtimeWasmFormatPath = path.join(libDir, "runtime_wasm_format.c");
     const runtimeWasmHostPath = path.join(libDir, "runtime_wasm_host.ll");
 
     try {
       fs.mkdirSync(libDir, { recursive: true });
       fs.writeFileSync(runtimeWasmPath, "wasm runtime ir\n");
+      fs.writeFileSync(runtimeWasmFormatPath, "int x;\n");
       fs.writeFileSync(runtimeWasmHostPath, "hosted wasm runtime ir\n");
       fs.writeFileSync(irPath, "define i32 @main() { ret i32 0 }\n");
 
@@ -828,6 +830,7 @@ describe("BinaryRunner", () => {
       expect(defaultResult.success).toBe(true);
       let args = fs.readFileSync(argsLogPath, "utf-8").split("\n");
       expect(args).toContain(runtimeWasmPath);
+      expect(args).toContain(runtimeWasmFormatPath);
       expect(args).toContain(runtimeWasmHostPath);
 
       const freestandingResult = compileToBinary(irPath, {
@@ -839,6 +842,7 @@ describe("BinaryRunner", () => {
       expect(freestandingResult.success).toBe(true);
       args = fs.readFileSync(argsLogPath, "utf-8").split("\n");
       expect(args).toContain(runtimeWasmPath);
+      expect(args).toContain(runtimeWasmFormatPath);
       expect(args).not.toContain(runtimeWasmHostPath);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });

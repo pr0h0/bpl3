@@ -480,8 +480,8 @@ Each campaign iteration picks one input lane:
   program, for a local campaign aimed at miscompiles:
   `bun run fuzz -- --oracle-only --iterations 2000 --seeds 0x1,0x2`.
   `--wasm` (or `FUZZ_WASM=1`) marks the programs with `# fuzz-target: wasm`
-  and also builds them for `wasm32-unknown-unknown` with the hosted runtime
-  and runs them with the playground's host adapter; that output must match
+  and also builds them for `wasm32-unknown-unknown` with the hosted runtime,
+  at `-O0` and `-O3`, and runs them with the playground's host adapter; that output must match
   too. It needs `wasm-ld`, and stops with an error without it.
 - **differential**: templates whose O0 and O3 behavior must match.
 - **language server**: `bun run fuzz:language-server [from] [to] [renames]`

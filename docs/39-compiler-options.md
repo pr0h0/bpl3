@@ -296,8 +296,8 @@ stable `id: "sanitizer-runtime-support"` and reports
 
 `bpl doctor` also validates path safety for `BPL_HOME` and bundled runtime
 resources. The BPL home path and runtime files such as
-`lib/runtime_support.o`, `lib/runtime_wasm.ll`, and
-`lib/runtime_wasm_host.ll` must not be reached through symlinked parent path
+`lib/runtime_support.o`, `lib/runtime_wasm.ll`, `lib/runtime_wasm_format.c`,
+and `lib/runtime_wasm_host.ll` must not be reached through symlinked parent path
 components. Final broken symlinks, directories, and missing files keep their
 specific diagnostics, while parent symlink failures point to the offending path
 component.
@@ -1801,19 +1801,20 @@ basic `printf`/`dprintf`/`write`/`puts`/`putchar`, argv access, `exit`, and
 checked BPL runtime errors through those imports. That import list is a tested
 contract across `lib/runtime_wasm_host.ll`, the browser playground adapter, and
 the wasm runtime test harness, so adding or removing hosted wasm imports should
-update all three surfaces together. Hosted `printf`, `fprintf`, and `dprintf`
-implement a small browser-safe formatting subset: `%s` for null-terminated
-strings, `%d`/`%i` for signed 32-bit integers, `%u` for unsigned 32-bit
-integers, `%x`/`%X` for unsigned 32-bit hex, `%ld`/`%lld`, `%lu`/`%llu` and
-`%lx`/`%llx`/`%lX`/`%llX` for 64-bit integers (BPL `long`/`ulong`; `l` and
-`ll` both read 64 bits), one-digit `%Nd` and `%0Nd` integer widths, `%c` for
-one byte, `%f`/`%.Nf` for fixed-point doubles with one-digit precision, and
-`%%` for a literal percent sign. Unsupported format specifiers are emitted literally with their leading
-`%` so output remains predictable. Edge cases are also stable: null `%s`
-arguments print `(null)`; a dangling `%` prints as `%`; unsupported specifiers
-do not consume varargs. Use native targets or a richer host/runtime adapter for
-full libc formatting such as multi-digit widths, scientific notation, or
-locale-sensitive output. `wasm32-wasi`,
+update all three surfaces together.
+
+Formatting does not depend on a C library. `snprintf` and `sprintf`, and so
+the `toString()` of numbers and interpolated strings, work in freestanding and
+hosted modules; hosted `printf`, `fprintf` and `dprintf` format the same way.
+They support the conversions `d i u x X o c s p f F e E g G` and `%%` with C's
+flags, widths, precisions (including `*`) and the `h`/`hh` lengths, and round
+doubles exactly. `l`, `ll`, `z`, `j` and `t` read 64 bits, the size of BPL's
+`long` on every target. Any other specifier is printed literally, with its
+leading `%`, and reads no argument; null `%s` arguments print `(null)`, and a
+dangling `%` prints as `%`. Output never depends on a locale. In freestanding
+modules `printf` itself prints nothing, as there is no host to print to.
+
+`wasm32-wasi`,
 `wasm32-wasip1`, and
 target triples with an `emscripten` component select hosted mode by default;
 `wasm32-unknown-unknown` stays freestanding unless `--wasm-runtime host` is

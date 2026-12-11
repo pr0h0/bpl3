@@ -3,6 +3,9 @@
 ; This runtime intentionally avoids libc and WASI dependencies. It provides the
 ; small symbol surface emitted by the compiler so `wasm32-unknown-unknown`
 ; builds can produce standalone `.wasm` artifacts.
+;
+; Every function is "no-builtins": LLVM would otherwise turn the loops that
+; implement strlen or memmove into calls to themselves.
 
 target datalayout = "e-m:e-p:32:32-i64:64-n32:64-S128"
 target triple = "wasm32-unknown-unknown"
@@ -26,12 +29,12 @@ target triple = "wasm32-unknown-unknown"
 @.str.Type = private unnamed_addr constant [5 x i8] c"Type\00", align 1
 
 
-define linkonce_odr i8* @Type_getTypeName_Type_ptr(%struct.Type* %this) {
+define linkonce_odr i8* @Type_getTypeName_Type_ptr(%struct.Type* %this) "no-builtins" {
 entry:
   ret i8* getelementptr inbounds ([5 x i8], [5 x i8]* @.str.Type, i64 0, i64 0)
 }
 
-define linkonce_odr i8* @Type_toString_Type_ptr(%struct.Type* %this) {
+define linkonce_odr i8* @Type_toString_Type_ptr(%struct.Type* %this) "no-builtins" {
 entry:
   %vtable_ptr_ptr = getelementptr %struct.Type, %struct.Type* %this, i32 0, i32 0
   %vtable_ptr = load i8*, i8** %vtable_ptr_ptr
@@ -43,7 +46,7 @@ entry:
   ret i8* %name
 }
 
-define linkonce_odr void @Type_destroy_Type_ptr(%struct.Type* %this) {
+define linkonce_odr void @Type_destroy_Type_ptr(%struct.Type* %this) "no-builtins" {
 entry:
   ret void
 }
@@ -66,7 +69,7 @@ declare i32 @llvm.wasm.memory.size.i32(i32)
 declare i32 @llvm.wasm.memory.grow.i32(i32, i32)
 declare i32 @llvm.ctlz.i32(i32, i1)
 
-define internal i32 @__bpl_heap_class(i32 %capacity) {
+define internal i32 @__bpl_heap_class(i32 %capacity) "no-builtins" {
 entry:
   %minus_one = sub i32 %capacity, 1
   %leading = call i32 @llvm.ctlz.i32(i32 %minus_one, i1 false)
@@ -74,7 +77,7 @@ entry:
   ret i32 %class
 }
 
-define i8* @malloc(i64 %size) {
+define i8* @malloc(i64 %size) "no-builtins" {
 entry:
   %too_big = icmp ugt i64 %size, 2147483392
   br i1 %too_big, label %fail, label %sized
@@ -186,7 +189,7 @@ fail:
   ret i8* null
 }
 
-define void @free(i8* %ptr) {
+define void @free(i8* %ptr) "no-builtins" {
 entry:
   %addr = ptrtoint i8* %ptr to i32
   %heap_base = ptrtoint i8* @__heap_base to i32
@@ -234,55 +237,29 @@ done:
   ret void
 }
 
-define weak void @exit(i32 %code) {
+define weak void @exit(i32 %code) "no-builtins" {
 entry:
   unreachable
 }
 
-define weak i32 @fprintf(%struct._IO_FILE* %stream, i8* %fmt, ...) {
+define weak i32 @fprintf(%struct._IO_FILE* %stream, i8* %fmt, ...) "no-builtins" {
 entry:
   ret i32 0
 }
 
-define weak i32 @printf(i8* %fmt, ...) {
+define weak i32 @printf(i8* %fmt, ...) "no-builtins" {
 entry:
   ret i32 0
 }
 
-define weak i32 @dprintf(i32 %fd, i8* %fmt, ...) {
+define weak i32 @dprintf(i32 %fd, i8* %fmt, ...) "no-builtins" {
 entry:
   ret i32 0
 }
 
-define weak i32 @sprintf(i8* %dest, i8* %fmt, ...) {
-entry:
-  %has_dest = icmp ne i8* %dest, null
-  br i1 %has_dest, label %write_nul, label %end
+; snprintf and sprintf are in runtime_wasm_format.c.
 
-write_nul:
-  store i8 0, i8* %dest
-  br label %end
-
-end:
-  ret i32 0
-}
-
-define weak i32 @snprintf(i8* %dest, i64 %size, i8* %fmt, ...) {
-entry:
-  %has_dest = icmp ne i8* %dest, null
-  %has_space = icmp ugt i64 %size, 0
-  %can_write = and i1 %has_dest, %has_space
-  br i1 %can_write, label %write_nul, label %end
-
-write_nul:
-  store i8 0, i8* %dest
-  br label %end
-
-end:
-  ret i32 0
-}
-
-define weak i32 @dladdr(i8* %addr, %struct.Dl_info* %info) {
+define weak i32 @dladdr(i8* %addr, %struct.Dl_info* %info) "no-builtins" {
 entry:
   ret i32 0
 }
@@ -294,13 +271,13 @@ entry:
 ; these stubs run instead: `setjmp` records that exceptions are unavailable.
 @__bpl_wasm_no_sjlj = internal global i1 false
 
-define weak i32 @setjmp(i8* %buf) {
+define weak i32 @setjmp(i8* %buf) "no-builtins" {
 entry:
   store i1 true, i1* @__bpl_wasm_no_sjlj
   ret i32 0
 }
 
-define weak void @longjmp(i8* %buf, i32 %value) {
+define weak void @longjmp(i8* %buf, i32 %value) "no-builtins" {
 entry:
   unreachable
 }
@@ -309,7 +286,7 @@ entry:
 
 declare void @llvm.wasm.throw(i32 immarg, i8*)
 
-define void @__wasm_setjmp(i8* %env, i32 %label, i8* %func_invocation_id) {
+define void @__wasm_setjmp(i8* %env, i32 %label, i8* %func_invocation_id) "no-builtins" {
 entry:
   %jb = bitcast i8* %env to %struct.__bpl_wasm_jmp_buf*
   %id_slot = getelementptr inbounds %struct.__bpl_wasm_jmp_buf, %struct.__bpl_wasm_jmp_buf* %jb, i32 0, i32 0
@@ -319,7 +296,7 @@ entry:
   ret void
 }
 
-define i32 @__wasm_setjmp_test(i8* %env, i8* %func_invocation_id) {
+define i32 @__wasm_setjmp_test(i8* %env, i8* %func_invocation_id) "no-builtins" {
 entry:
   %jb = bitcast i8* %env to %struct.__bpl_wasm_jmp_buf*
   %id_slot = getelementptr inbounds %struct.__bpl_wasm_jmp_buf, %struct.__bpl_wasm_jmp_buf* %jb, i32 0, i32 0
@@ -336,7 +313,7 @@ not_found:
   ret i32 0
 }
 
-define void @__wasm_longjmp(i8* %env, i32 %value) {
+define void @__wasm_longjmp(i8* %env, i32 %value) "no-builtins" {
 entry:
   %jb = bitcast i8* %env to %struct.__bpl_wasm_jmp_buf*
   %env_slot = getelementptr inbounds %struct.__bpl_wasm_jmp_buf, %struct.__bpl_wasm_jmp_buf* %jb, i32 0, i32 2
@@ -350,13 +327,13 @@ entry:
   unreachable
 }
 
-define weak i32 @__bpl_argc() {
+define weak i32 @__bpl_argc() "no-builtins" {
 entry:
   %argc = load i32, i32* @__bpl_argc_value
   ret i32 %argc
 }
 
-define weak i8* @__bpl_argv_get(i32 %index) {
+define weak i8* @__bpl_argv_get(i32 %index) "no-builtins" {
 entry:
   %argv = load i8**, i8*** @__bpl_argv_value
   %has_argv = icmp ne i8** %argv, null
@@ -371,7 +348,7 @@ missing:
   ret i8* null
 }
 
-define i1 @__bpl_mem_is_zero(i8* %ptr, i64 %n) {
+define i1 @__bpl_mem_is_zero(i8* %ptr, i64 %n) "no-builtins" {
 entry:
   %end = getelementptr i8, i8* %ptr, i64 %n
   br label %loop
@@ -397,7 +374,7 @@ ret_false:
   ret i1 0
 }
 
-define i8* @memcpy(i8* %dest, i8* %src, i32 %n) {
+define i8* @memcpy(i8* %dest, i8* %src, i32 %n) "no-builtins" {
 entry:
   br label %loop
 
@@ -418,7 +395,7 @@ end:
   ret i8* %dest
 }
 
-define i8* @memmove(i8* %dest, i8* %src, i32 %n) {
+define i8* @memmove(i8* %dest, i8* %src, i32 %n) "no-builtins" {
 entry:
   %dest_addr = ptrtoint i8* %dest to i32
   %src_addr = ptrtoint i8* %src to i32
@@ -458,7 +435,7 @@ end:
   ret i8* %dest
 }
 
-define i8* @memset(i8* %dest, i32 %value, i32 %n) {
+define i8* @memset(i8* %dest, i32 %value, i32 %n) "no-builtins" {
 entry:
   %byte = trunc i32 %value to i8
   br label %loop
@@ -478,7 +455,7 @@ end:
   ret i8* %dest
 }
 
-define i32 @memcmp(i8* %left, i8* %right, i64 %n) {
+define i32 @memcmp(i8* %left, i8* %right, i64 %n) "no-builtins" {
 entry:
   br label %loop
 
@@ -509,7 +486,7 @@ equal:
   ret i32 0
 }
 
-define i32 @strcmp(i8* %left, i8* %right) {
+define i32 @strcmp(i8* %left, i8* %right) "no-builtins" {
 entry:
   br label %loop
 
@@ -540,7 +517,7 @@ equal:
   ret i32 0
 }
 
-define i32 @strncmp(i8* %left, i8* %right, i64 %n) {
+define i32 @strncmp(i8* %left, i8* %right, i64 %n) "no-builtins" {
 entry:
   %is_empty = icmp eq i64 %n, 0
   br i1 %is_empty, label %equal, label %loop
@@ -573,7 +550,7 @@ equal:
   ret i32 0
 }
 
-define i64 @__bpl_strlen(i8* %ptr) {
+define i64 @__bpl_strlen(i8* %ptr) "no-builtins" {
 entry:
   br label %loop
 
@@ -592,14 +569,14 @@ end:
   ret i64 %i
 }
 
-define i32 @strlen(i8* %ptr) {
+define i32 @strlen(i8* %ptr) "no-builtins" {
 entry:
   %len = call i64 @__bpl_strlen(i8* %ptr)
   %len32 = trunc i64 %len to i32
   ret i32 %len32
 }
 
-define i8* @strcpy(i8* %dest, i8* %src) {
+define i8* @strcpy(i8* %dest, i8* %src) "no-builtins" {
 entry:
   br label %loop
 
@@ -620,7 +597,7 @@ end:
   ret i8* %dest
 }
 
-define i8* @strcat(i8* %dest, i8* %src) {
+define i8* @strcat(i8* %dest, i8* %src) "no-builtins" {
 entry:
   br label %find_end
 
@@ -653,7 +630,7 @@ end:
   ret i8* %dest
 }
 
-define i32 @atoi(i8* %str) {
+define i32 @atoi(i8* %str) "no-builtins" {
 entry:
   br label %skip_ws
 
@@ -724,7 +701,7 @@ done:
 
 ; Returns 1 when the call would exceed the depth limit; generated code then
 ; calls the BPL throw helper from lib/errors.bpl.
-define i1 @__bpl_enter_stack_frame() {
+define i1 @__bpl_enter_stack_frame() "no-builtins" {
 entry:
   %depth = load i32, i32* @__bpl_stack_depth
   %next = add i32 %depth, 1
@@ -733,7 +710,7 @@ entry:
   ret i1 %overflow
 }
 
-define void @__bpl_exit_stack_frame() {
+define void @__bpl_exit_stack_frame() "no-builtins" {
 entry:
   %depth = load i32, i32* @__bpl_stack_depth
   %next = sub i32 %depth, 1
@@ -741,14 +718,14 @@ entry:
   ret void
 }
 
-define weak void @__bpl_report_error(i32 %code, i8* %detail, i8* %func, i32 %line, i32 %col) {
+define weak void @__bpl_report_error(i32 %code, i8* %detail, i8* %func, i32 %line, i32 %col) "no-builtins" {
 entry:
   ret void
 }
 
 ; With a handler active, runtime checks throw instead of reporting and trapping,
 ; unless the `setjmp` stub above ran because exceptions are unavailable.
-define i1 @__bpl_has_exception_handler() {
+define i1 @__bpl_has_exception_handler() "no-builtins" {
 entry:
   %top = load %struct.ExceptionFrame*, %struct.ExceptionFrame** @exception_top
   %has_top = icmp ne %struct.ExceptionFrame* %top, null
@@ -758,38 +735,38 @@ entry:
   ret i1 %has_handler
 }
 
-define void @__bpl_panic_null_access(i8* %func, i8* %expr, i32 %line, i32 %col) {
+define void @__bpl_panic_null_access(i8* %func, i8* %expr, i32 %line, i32 %col) "no-builtins" {
 entry:
   call void @__bpl_report_error(i32 2, i8* %expr, i8* %func, i32 %line, i32 %col)
   unreachable
 }
 
-define void @__bpl_panic_index_out_of_bounds(i32 %index, i32 %size, i8* %func, i32 %line, i32 %col) {
+define void @__bpl_panic_index_out_of_bounds(i32 %index, i32 %size, i8* %func, i32 %line, i32 %col) "no-builtins" {
 entry:
   call void @__bpl_report_error(i32 5, i8* null, i8* %func, i32 %line, i32 %col)
   unreachable
 }
 
-define void @__bpl_panic_division_by_zero(i8* %func, i32 %line, i32 %col) {
+define void @__bpl_panic_division_by_zero(i8* %func, i32 %line, i32 %col) "no-builtins" {
 entry:
   call void @__bpl_report_error(i32 3, i8* null, i8* %func, i32 %line, i32 %col)
   unreachable
 }
 
-define void @__bpl_panic_stack_overflow() {
+define void @__bpl_panic_stack_overflow() "no-builtins" {
 entry:
   call void @__bpl_report_error(i32 1, i8* null, i8* null, i32 0, i32 0)
   unreachable
 }
 
-define void @__bpl_throw_integer_overflow(i8* %func, i32 %line, i32 %col) {
+define void @__bpl_throw_integer_overflow(i8* %func, i32 %line, i32 %col) "no-builtins" {
 entry:
   call void @__bpl_report_error(i32 4, i8* null, i8* %func, i32 %line, i32 %col)
   unreachable
 }
 
 ; Freestanding builds have no output host. Hosted builds override this writer.
-define weak void @__bpl_write_stderr(i8* %message) {
+define weak void @__bpl_write_stderr(i8* %message) "no-builtins" {
 entry:
   ret void
 }

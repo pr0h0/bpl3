@@ -4,6 +4,53 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-868: Optimized WebAssembly called C functions it does not have
+
+**Status**: Fixed
+
+LLVM rewrites code into calls to C library functions, assuming they exist. On
+WebAssembly with `-O1` or higher, `printf("done\n")` became `puts`, which a
+freestanding module does not have, so the build failed; `fprintf` became
+`fwrite`, which no host provides, so the module did not load; and comparing
+the fields of two structs became `memcmp` with C's 32-bit size, while the
+runtime's takes 64 bits, so the module stopped with an `unreachable` trap.
+
+Generated functions for wasm targets now carry `"no-builtins"`, as the runtime
+does since BUG-867, so LLVM adds no such calls. The program fuzzer found the
+`memcmp` case; `tests/WasmRuntime.test.ts` covers all three.
+
+### BUG-867: Optimized WebAssembly builds broke `strlen`
+
+**Status**: Fixed
+
+With LLVM 20 or newer and `-O1` or higher, LLVM recognized the loop in the
+wasm runtime's `strlen` and replaced it with a call to `strlen`: itself. The
+endless recursion was then optimized away, so `strlen` returned garbage.
+Every `String` came out empty, or the module stopped with an `unreachable`
+trap. Unoptimized builds, which the tests and the fuzzer ran, worked.
+
+All functions in `lib/runtime_wasm.ll` now carry the `"no-builtins"`
+attribute, which turns that recognition off for them. The fuzzer runs
+WebAssembly at `-O0` and `-O3`, and `tests/WasmRuntime.test.ts` covers both.
+
+### BUG-866: Numbers formatted as nothing on WebAssembly
+
+**Status**: Fixed
+
+`snprintf` and `sprintf` were stubs on WebAssembly that wrote an empty string,
+so `toString()` of every number, and every number in an interpolated string,
+was silently empty. Hosted `printf` had its own formatter, which handled
+one-digit widths only and cut the integer part of `%f` to 32 bits, so
+`printf("%.1f", 1.0e10)` printed the wrong number.
+
+`lib/runtime_wasm_format.c` now formats for both: `d i u x X o c s p f F e E
+g G` with flags, widths, precisions and lengths, rounding doubles exactly. It
+was compared with glibc on three million random formats; they differ only in
+`%#g` when rounding adds a digit, where glibc departs from the C standard.
+Wasm builds link it next to `runtime_wasm.ll`. `tests/WasmRuntime.test.ts`
+compares native and wasm output. Found by the program fuzzer once it printed
+through interpolated strings.
+
 ### BUG-865: Interpolated strings rejected `\x41`, `\'` and `\0`
 
 **Status**: Fixed

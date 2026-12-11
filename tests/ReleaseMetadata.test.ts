@@ -1797,6 +1797,10 @@ function writeReleaseFixture(tempRoot: string): void {
   );
   writeFileSync(join(tempRoot, "lib", "runtime_wasm.ll"), "wasm runtime ir\n");
   writeFileSync(
+    join(tempRoot, "lib", "runtime_wasm_format.c"),
+    "wasm format runtime\n",
+  );
+  writeFileSync(
     join(tempRoot, "lib", "runtime_wasm_host.ll"),
     "wasm host runtime ir\n",
   );

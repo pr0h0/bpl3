@@ -704,13 +704,14 @@ export function runBplOraclePipeline(
       source.startsWith(WASM_MARKER) &&
       (supportsWasmExceptions() || !source.includes("try {"))
     ) {
-      const wasm = runBplHostedWasm(sourcePath, dir);
-      if (wasm === "no-linker") return { ok: true, stage: "codegen" };
-      if (wrong(wasm)) {
+      for (const level of [0, 3] as const) {
+        const wasm = runBplHostedWasm(sourcePath, dir, level);
+        if (wasm === "no-linker") break;
+        if (!wrong(wasm)) continue;
         return {
           ok: false,
           stage: "codegen",
-          message: `generated program output differs from its oracle as hosted WebAssembly (exit ${wasm.exitCode})${wasm.stderr ? `: ${wasm.stderr.slice(0, 300)}` : ""}`,
+          message: `generated program output differs from its oracle as hosted WebAssembly at O${level} (exit ${wasm.exitCode})${wasm.stderr ? `: ${wasm.stderr.slice(0, 300)}` : ""}`,
           mismatch: { o0, o3: wasm, expectedStdout },
         };
       }
@@ -2046,6 +2047,7 @@ let wasmLinkerAvailable: boolean | undefined;
 function runBplHostedWasm(
   sourcePath: string,
   cwd: string,
+  optimizationLevel: 0 | 3,
 ): DifferentialCommandResult | "no-linker" {
   wasmLinkerAvailable ??= Boolean(findWasmLinker());
   if (!wasmLinkerAvailable) return "no-linker";
@@ -2060,6 +2062,8 @@ function runBplHostedWasm(
       "wasm32-unknown-unknown",
       "--wasm-runtime",
       "host",
+      "-O",
+      String(optimizationLevel),
       "-o",
       wasmPath,
     ],

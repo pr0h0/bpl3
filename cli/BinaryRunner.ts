@@ -571,6 +571,8 @@ function buildClangArgs(
     // its exception-handling instructions (see lib/runtime_wasm.ll). The
     // runtime uses those instructions, so the feature is always enabled.
     args.push("-fwasm-exceptions", "-mexception-handling");
+    // For runtime_wasm_format.c; the LLVM IR carries the attribute itself.
+    args.push("-fno-builtin");
     if (supportsWasmExceptions(getCompilerDriver(target))) {
       args.push("-mllvm", "-wasm-enable-sjlj");
     }
@@ -636,13 +638,22 @@ function buildClangArgs(
   if (!options.skipRuntime && wasmTarget) {
     const runtimeWasmPath = path.join(getBplHome(), "lib", "runtime_wasm.ll");
     assertReadableRuntimeInput(runtimeWasmPath, "WebAssembly runtime IR");
+    const runtimeWasmFormatPath = path.join(
+      getBplHome(),
+      "lib",
+      "runtime_wasm_format.c",
+    );
+    assertReadableRuntimeInput(
+      runtimeWasmFormatPath,
+      "WebAssembly formatting runtime",
+    );
     const alreadyLinked =
       (options.object &&
         normalizeArrayOption(options.object).includes(runtimeWasmPath)) ||
       args.includes(runtimeWasmPath);
 
     if (linkWasm && !alreadyLinked) {
-      args.push(runtimeWasmPath);
+      args.push(runtimeWasmPath, runtimeWasmFormatPath);
       if (supportsWasmExceptions(getCompilerDriver(target))) {
         args.push("-x", "assembler", WASM_EH_TAG_STDIN_ARG, "-x", "none");
       }

@@ -2,6 +2,14 @@ import * as AST from "../../../common/AST";
 
 const FRAME_POINTER_ATTRIBUTE = `"frame-pointer"="all"`;
 
+/**
+ * LLVM may rewrite code into calls to other C functions: `printf("x\\n")` to
+ * `puts`, or a chain of comparisons to `memcmp`. The wasm runtime has only some
+ * of them, and takes 64-bit sizes where C on wasm32 takes 32 bits, so such a
+ * call does not link or traps.
+ */
+const NO_BUILTINS_ATTRIBUTE = `"no-builtins"`;
+
 const LLVM_FUNCTION_ATTRIBUTE_MAP = new Map([
   ["inline", "inlinehint"],
   ["always_inline", "alwaysinline"],
@@ -93,7 +101,10 @@ export class FunctionAttributeGroups {
     return [
       ...(this.preserveFramePointer ? [FRAME_POINTER_ATTRIBUTE] : []),
       ...(this.wasmTargetFeatures.length > 0
-        ? [`"target-features"="${this.wasmTargetFeatures.join(",")}"`]
+        ? [
+            `"target-features"="${this.wasmTargetFeatures.join(",")}"`,
+            NO_BUILTINS_ATTRIBUTE,
+          ]
         : []),
     ];
   }
