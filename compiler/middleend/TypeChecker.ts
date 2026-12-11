@@ -69,6 +69,7 @@ import {
 // Import checker functions
 import { resolveAliasedAggregate } from "./AliasedAggregate";
 import {
+  applyTypeArguments,
   constraintViolation,
   matchesFunctionTarget,
   namedFunction,
@@ -3341,19 +3342,14 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           decl.genericParams,
           args,
           expr.location,
+          lambdaType.methodBinding?.typeArguments,
         );
         if (violation) throw violation;
         const typeMap = new Map(
           decl.genericParams.map((param, i) => [param.name, args[i]!]),
         );
 
-        return {
-          ...lambdaType,
-          returnType: this.substituteType(lambdaType.returnType, typeMap),
-          paramTypes: lambdaType.paramTypes.map((t) =>
-            this.substituteType(t, typeMap),
-          ),
-        };
+        return applyTypeArguments(this, lambdaType, typeMap);
       }
     }
 
@@ -3382,6 +3378,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
             decl.genericParams,
             args,
             expr.location,
+            candidate.methodBinding?.typeArguments,
           );
           if (broken) {
             violation ??= broken;
@@ -3392,11 +3389,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           );
 
           validCandidates.push({
-            ...candidate,
-            returnType: this.substituteType(candidate.returnType, typeMap),
-            paramTypes: candidate.paramTypes.map((t) =>
-              this.substituteType(t, typeMap),
-            ),
+            ...applyTypeArguments(this, candidate, typeMap),
             // Remove overloads from the candidate itself to avoid recursion/confusion
             overloads: undefined,
           });

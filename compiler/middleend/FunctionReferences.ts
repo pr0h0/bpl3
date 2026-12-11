@@ -41,7 +41,7 @@ export function namedFunction(
  * The first constraint (`<T: Spec>`) that `args` break, which are the type
  * arguments for `params` in order. Every way to instantiate a generic function
  * checks this, or its body would be generated for a type without the spec's
- * methods.
+ * methods. `outer` binds the type parameters of a method's receiver.
  */
 export function constraintViolation(
   context: Pick<
@@ -51,12 +51,14 @@ export function constraintViolation(
   params: readonly AST.GenericParam[],
   args: readonly AST.TypeNode[],
   location: AST.ASTNode["location"],
+  outer?: ReadonlyMap<string, AST.TypeNode>,
 ): CompilerError | undefined {
-  const map = new Map<string, AST.TypeNode>();
+  const map = new Map(outer);
+  for (const [index, param] of params.entries())
+    if (args[index]) map.set(param.name, args[index]);
   for (const [index, param] of params.entries()) {
     const arg = args[index];
     if (!arg) return undefined;
-    map.set(param.name, arg);
     if (!param.constraint) continue;
     const constraint = context.substituteType(param.constraint, map);
     if (!context.areTypesCompatible(constraint, arg, false))
@@ -67,6 +69,51 @@ export function constraintViolation(
       );
   }
   return undefined;
+}
+
+/**
+ * The types of a method reached through a receiver with `typeArguments`. A
+ * generic method also keeps what `applyTypeArguments` needs.
+ */
+export function bindMethod(
+  context: Pick<CheckerContext, "substituteType">,
+  method: AST.FunctionDecl | AST.SpecMethod,
+  declared: { returnType: AST.TypeNode; paramTypes: AST.TypeNode[] },
+  typeArguments: Map<string, AST.TypeNode> | undefined,
+): Pick<AST.FunctionTypeNode, "returnType" | "paramTypes" | "methodBinding"> {
+  if (!typeArguments?.size) return declared;
+  return {
+    returnType: context.substituteType(declared.returnType, typeArguments),
+    paramTypes: declared.paramTypes.map((type) =>
+      context.substituteType(type, typeArguments),
+    ),
+    ...(method.genericParams?.length
+      ? { methodBinding: { ...declared, typeArguments } }
+      : {}),
+  };
+}
+
+/** The function type with its generic parameters replaced by `typeArguments`. */
+export function applyTypeArguments<
+  T extends AST.FunctionTypeNode | AST.LambdaTypeNode,
+>(
+  context: Pick<CheckerContext, "substituteType">,
+  type: T,
+  typeArguments: ReadonlyMap<string, AST.TypeNode>,
+): T {
+  const { returnType, paramTypes } = type.methodBinding ?? type;
+  const bindings = new Map([
+    ...(type.methodBinding?.typeArguments ?? []),
+    ...typeArguments,
+  ]);
+  return {
+    ...type,
+    returnType: context.substituteType(returnType, bindings),
+    paramTypes: paramTypes.map((param) =>
+      context.substituteType(param, bindings),
+    ),
+    methodBinding: undefined,
+  };
 }
 
 /** Whether `type` is the signature a destination declares for a function value. */

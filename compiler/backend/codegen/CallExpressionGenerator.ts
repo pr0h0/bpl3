@@ -1496,47 +1496,31 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         expr.location,
       );
     }
-    // The checker's callee type is already instantiated (`id<Wrap<T>>` has
-    // parameter `Wrap<T>`). Applying the call's map {T: Wrap<T>} to it again
-    // would give `Wrap<Wrap<T>>` when the callee's parameter is also named T
-    // (BUG-603), so the map is applied to the declared signature instead.
-    const calleeDeclaration = funcType?.declaration as
-      AST.FunctionDecl | undefined;
-    // A method's declared signature also lists `this`, which the call's type
-    // omits, so only free and static calls use it.
-    // Only when a type argument mentions one of the callee's own parameter
-    // names: other calls keep the checker's type, which also carries resolved
-    // array aliases (`select<Row>(grid, 2)` with `type Row = int[2]`).
-    const calleeParameterNames = new Set(
-      (calleeDeclaration?.genericParams ?? []).map((param) => param.name),
-    );
-    const declaredSignature =
-      !isInstanceCall &&
-      calleeDeclaration?.kind === "FunctionDecl" &&
-      calleeDeclaration.genericParams.length > 0 &&
-      calleeDeclaration.genericParams.every((param) =>
-        callSubstitutionMap.has(param.name),
-      ) &&
-      [...callSubstitutionMap.values()].some((argument) =>
-        typeMentionsName(argument, calleeParameterNames),
-      ) &&
-      calleeDeclaration.resolvedType?.kind === "FunctionType"
-        ? (calleeDeclaration.resolvedType as AST.FunctionTypeNode)
+    // The checker's callee type is already instantiated, in the names of the
+    // calling function (`id<Wrap<T>>` has parameter `Wrap<T>`), so only the
+    // caller's bindings apply to it. `callSubstitutionMap` binds the callee's
+    // parameters and is for types taken from its declaration: applied here it
+    // would give `Wrap<Wrap<T>>` when both name a parameter T (BUG-603).
+    const callerBindings = new Map(this.currentTypeMap);
+    const receiver =
+      isInstanceCall && callee.kind === "Member"
+        ? callee.object.resolvedType
         : undefined;
-    const signature: AST.FunctionTypeNode = declaredSignature ?? funcType;
-
     if (
-      funcType.declaration &&
-      (funcType.declaration as any).kind === "SpecMethod"
+      receiver &&
+      (funcType.declaration as AST.ASTNode | undefined)?.kind === "SpecMethod"
     ) {
-      if (isInstanceCall) {
-        const memberExpr = callee as AST.MemberExpr;
-        const objType = memberExpr.object.resolvedType;
-        if (objType) {
-          callSubstitutionMap.set("Self", objType);
-        }
-      }
+      const self = this.substituteType(receiver, this.currentTypeMap);
+      callerBindings.set("Self", self);
+      callSubstitutionMap.set("Self", self);
     }
+    const signature =
+      callerBindings.size > 0
+        ? (this.substituteType(
+            funcType,
+            callerBindings,
+          ) as AST.FunctionTypeNode)
+        : funcType;
 
     // Try to find the actual method declaration in the owner struct (for inheritance)
     let targetMethodDecl: AST.FunctionDecl | undefined;
@@ -1568,9 +1552,11 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
 
     const generateArg = (arg: AST.Expression, i: number): string => {
       let targetTypeNode: AST.TypeNode | undefined;
+      // The receiver's type comes from the declaration.
+      const isReceiver = isInstanceCall && i === 0;
 
       if (isInstanceCall) {
-        if (i === 0) {
+        if (isReceiver) {
           if (targetMethodDecl && targetMethodDecl.params.length > 0) {
             targetTypeNode = targetMethodDecl.params[0]!.type;
           } else if (
@@ -1590,7 +1576,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
 
       if (targetTypeNode) {
         // Apply substitution
-        if (callSubstitutionMap.size > 0) {
+        if (isReceiver && callSubstitutionMap.size > 0) {
           targetTypeNode = this.substituteType(
             targetTypeNode,
             callSubstitutionMap,
@@ -2227,12 +2213,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         }
 
         paramTypes.push(
-          ...signature.paramTypes.map((t, _i) => {
-            let resolved = t;
-            if (callSubstitutionMap.size > 0) {
-              resolved = this.substituteType(t, callSubstitutionMap);
-            }
-
+          ...signature.paramTypes.map((resolved) => {
             if (
               resolved.kind === "BasicType" &&
               resolved.genericArgs.length > 0
@@ -2262,10 +2243,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           }),
         );
 
-        const substitutedRet =
-          callSubstitutionMap.size > 0
-            ? this.substituteType(signature.returnType, callSubstitutionMap)
-            : funcType.returnType;
+        const substitutedRet = signature.returnType;
 
         let retTypeStr: string;
         if (
@@ -2476,26 +2454,5 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
     this.definedFunctions.add(lowered.wrapperName);
     this.cAbiWrappers.set(decl.name, lowered.wrapperName);
     return lowered.wrapperName;
-  }
-}
-
-/** Whether `type` names any of `names`, at any depth. */
-function typeMentionsName(type: AST.TypeNode, names: Set<string>): boolean {
-  switch (type.kind) {
-    case "BasicType":
-      return (
-        names.has(type.name) ||
-        type.genericArgs.some((argument) => typeMentionsName(argument, names))
-      );
-    case "TupleType":
-      return type.types.some((element) => typeMentionsName(element, names));
-    case "FunctionType":
-    case "LambdaType":
-      return (
-        typeMentionsName(type.returnType, names) ||
-        type.paramTypes.some((param) => typeMentionsName(param, names))
-      );
-    default:
-      return false;
   }
 }

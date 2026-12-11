@@ -1660,6 +1660,8 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
     }
 
     const valueExpr = expr.value as AST.Expression;
+    const specCheck = this.emitSpecExactTypeCheck(valueExpr, expr.targetType);
+    if (specCheck) return specCheck.matches;
     const matchValue = this.generateExpression(valueExpr);
     const valueType = valueExpr.resolvedType;
 
@@ -1932,164 +1934,47 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
       return result;
     }
 
-    const canonicalValue = this.resolveCanonicalType(valueType);
-    const canonicalTarget = this.resolveCanonicalType(targetType);
-
-    // BUG-119/120: Runtime vtable-based type checking for struct pointers
-    // When we have a pointer to a base type, we need to check the runtime vtable
-    // to determine the actual type of the object
+    const value = this.resolveCanonicalType(valueType);
+    const target = this.resolveCanonicalType(targetType);
     if (
-      canonicalValue.kind === "BasicType" &&
-      canonicalTarget.kind === "BasicType"
+      value.kind === "BasicType" &&
+      target.kind === "BasicType" &&
+      value.arrayDimensions.length === 0 &&
+      target.arrayDimensions.length === 0
     ) {
-      const valueBasic = canonicalValue as AST.BasicTypeNode;
-      const targetBasic = canonicalTarget as AST.BasicTypeNode;
-
-      // Check if value is a pointer to a struct with a vtable
-      if (
-        valueBasic.pointerDepth === 1 &&
-        valueBasic.arrayDimensions.length === 0 &&
-        targetBasic.arrayDimensions.length === 0
-      ) {
-        const valueStructName = valueBasic.name;
-        const targetStructName = targetBasic.name;
-
-        // Check if target inherits from value's declared type OR if target IS the value's type
-        // This means the runtime type COULD be target
-        const targetCouldBeValid =
-          this.checkInheritance(targetStructName, valueStructName) ||
-          valueStructName === targetStructName;
-
-        // Check if both types have vtables (meaning they participate in inheritance)
-        const valueHasVtable = this.vtableGlobalNames.has(valueStructName);
-        const targetHasVtable = this.vtableGlobalNames.has(targetStructName);
-
-        if (targetCouldBeValid && valueHasVtable && targetHasVtable) {
-          // A null pointer has no runtime type, so it matches nothing; its
-          // vtable slot must not be read.
-          const isNull = this.newRegister();
-          const nullLabel = this.newLabel("is.null");
-          const loadLabel = this.newLabel("is.load");
-          const doneLabel = this.newLabel("is.done");
-          this.emit(
-            `  ${isNull} = icmp eq %struct.${valueStructName}* ${matchValue}, null`,
-          );
-          this.emit(
-            `  br i1 ${isNull}, label %${nullLabel}, label %${loadLabel}`,
-          );
-          this.emit(`${nullLabel}:`);
-          this.emit(`  br label %${doneLabel}`);
-          this.emit(`${loadLabel}:`);
-          // Generate runtime vtable comparison
-          // 1. Load the vtable pointer from the object (first field)
-          const vtablePtrPtr = this.newRegister();
-          this.emit(
-            `  ${vtablePtrPtr} = bitcast %struct.${valueStructName}* ${matchValue} to i8**`,
-          );
-          const actualVtable = this.newRegister();
-          this.emit(`  ${actualVtable} = load i8*, i8** ${vtablePtrPtr}`);
-
-          // 2. Get the target type's vtable
-          const targetVtable = this.vtableGlobalNames.get(targetStructName);
-          const targetVtableMethods =
-            this.vtableLayouts.get(targetStructName) || [];
-          const targetVtableType = `[${targetVtableMethods.length} x i8*]`;
-
-          // 3. Compare vtables
-          const targetVtablePtr = this.newRegister();
-          this.emit(
-            `  ${targetVtablePtr} = bitcast ${targetVtableType}* ${targetVtable} to i8*`,
-          );
-          const matches = this.newRegister();
-          this.emit(
-            `  ${matches} = icmp eq i8* ${actualVtable}, ${targetVtablePtr}`,
-          );
-          const compared = this.newLabel("is.compared");
-          this.emit(`  br label %${compared}`);
-          this.emit(`${compared}:`);
-          this.emit(`  br label %${doneLabel}`);
-          this.emit(`${doneLabel}:`);
-          const result = this.newRegister();
-          this.emit(
-            `  ${result} = phi i1 [ false, %${nullLabel} ], [ ${matches}, %${compared} ]`,
-          );
-          return result;
+      // The object behind a pointer, and a value copied from one, may be a
+      // subtype of its declared struct: its own vtable tells.
+      const isObject =
+        value.pointerDepth === 0
+          ? target.pointerDepth === 0
+          : value.pointerDepth === 1 && target.pointerDepth <= 1;
+      if (isObject && this.isSubtypeOf(target, value)) {
+        const struct = this.structWithVTable(target);
+        if (struct && this.structWithVTable(value)) {
+          const structType = this.resolveType({ ...value, pointerDepth: 0 });
+          let object = matchValue;
+          if (value.pointerDepth === 0) {
+            object = this.allocateStack(
+              `is_temp_${this.labelCount++}`,
+              structType,
+            );
+            this.emit(
+              `  store ${structType} ${matchValue}, ${structType}* ${object}`,
+            );
+          }
+          const data = this.newRegister();
+          this.emit(`  ${data} = bitcast ${structType}* ${object} to i8*`);
+          return this.emitExactStructCheck(data, struct);
         }
       }
 
-      // BUG-119: Also handle struct values (not just pointers) with vtables
-      // When we have a struct value like `*animal` which has a vtable as first field,
-      // we can do runtime type checking on the value
       if (
-        valueBasic.pointerDepth === 0 &&
-        targetBasic.pointerDepth === 0 &&
-        valueBasic.arrayDimensions.length === 0 &&
-        targetBasic.arrayDimensions.length === 0
+        value.pointerDepth === target.pointerDepth &&
+        this.isSubtypeOf(value, target)
       ) {
-        const valueStructName = valueBasic.name;
-        const targetStructName = targetBasic.name;
-
-        // Check if target inherits from value's declared type OR if target IS the value's type
-        const targetCouldBeValid =
-          this.checkInheritance(targetStructName, valueStructName) ||
-          valueStructName === targetStructName;
-
-        // Check if both types have vtables (meaning they participate in inheritance)
-        const valueHasVtable = this.vtableGlobalNames.has(valueStructName);
-        const targetHasVtable = this.vtableGlobalNames.has(targetStructName);
-
-        if (targetCouldBeValid && valueHasVtable && targetHasVtable) {
-          // For struct values, we need to extract the vtable from the value
-          // First, store the struct value to stack so we can get a pointer to it
-          const structType = `%struct.${valueStructName}`;
-          const tempPtr = this.allocateStack(
-            `is_temp_${this.labelCount++}`,
-            structType,
-          );
-          this.emit(
-            `  store ${structType} ${matchValue}, ${structType}* ${tempPtr}`,
-          );
-
-          // Now get the vtable pointer (first field)
-          const vtablePtrPtr = this.newRegister();
-          this.emit(
-            `  ${vtablePtrPtr} = bitcast ${structType}* ${tempPtr} to i8**`,
-          );
-          const actualVtable = this.newRegister();
-          this.emit(`  ${actualVtable} = load i8*, i8** ${vtablePtrPtr}`);
-
-          // Get the target type's vtable
-          const targetVtable = this.vtableGlobalNames.get(targetStructName);
-          const targetVtableMethods =
-            this.vtableLayouts.get(targetStructName) || [];
-          const targetVtableType = `[${targetVtableMethods.length} x i8*]`;
-
-          // Compare vtables
-          const targetVtablePtr = this.newRegister();
-          this.emit(
-            `  ${targetVtablePtr} = bitcast ${targetVtableType}* ${targetVtable} to i8*`,
-          );
-          const result = this.newRegister();
-          this.emit(
-            `  ${result} = icmp eq i8* ${actualVtable}, ${targetVtablePtr}`,
-          );
-          return result;
-        }
-      }
-
-      // Exact identity, including dimensions and generic arguments, was checked
-      // above. Equal raw names and array element inheritance cannot replace it.
-      if (
-        valueBasic.pointerDepth === targetBasic.pointerDepth &&
-        valueBasic.name !== targetBasic.name &&
-        valueBasic.arrayDimensions.length === 0 &&
-        targetBasic.arrayDimensions.length === 0
-      ) {
-        if (this.checkInheritance(valueBasic.name, targetBasic.name)) {
-          const result = this.newRegister();
-          this.emit(`  ${result} = icmp eq i1 1, 1`);
-          return result;
-        }
+        const result = this.newRegister();
+        this.emit(`  ${result} = icmp eq i1 1, 1`);
+        return result;
       }
     }
 
@@ -2099,27 +1984,73 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
   }
 
   /**
-   * For a `*Spec` source, whether the object it points at is exactly the
-   * struct `destName`: the object's own vtable pointer is its first field.
-   * Returns the i1 result and the object's data pointer, or undefined when
-   * the source is not a `*Spec` or the struct has no vtable.
+   * Whether `child` is `parent` or reaches it through parent structs and
+   * specs, with type arguments applied. Pointer depths are ignored.
    */
-  private emitSpecExactTypeCheck(
-    source: AST.Expression,
-    destType: AST.TypeNode,
-  ): { matches: string; data: string; destName: string } | undefined {
-    if (!this.isSpecPointerType(source.resolvedType)) return undefined;
-    if (destType.kind !== "BasicType" || destType.pointerDepth > 1)
+  private isSubtypeOf(
+    child: AST.BasicTypeNode,
+    parent: AST.BasicTypeNode,
+  ): boolean {
+    if (
+      this.areTypesSemanticallyEqual(
+        { ...child, pointerDepth: 0 },
+        { ...parent, pointerDepth: 0 },
+      )
+    )
+      return true;
+    const declaration =
+      this.structMap.get(child.name) ?? this.specMap.get(child.name);
+    if (!declaration) return false;
+    const bindings = new Map(
+      declaration.genericParams.flatMap((param, index) => {
+        const argument = child.genericArgs[index];
+        return argument ? [[param.name, argument] as const] : [];
+      }),
+    );
+    const parents =
+      declaration.kind === "SpecDecl"
+        ? declaration.extends
+        : declaration.inheritanceList;
+    return parents.some((entry) => {
+      const type = this.resolveCanonicalType(
+        this.substituteType(entry, bindings),
+      );
+      return type.kind === "BasicType" && this.isSubtypeOf(type, parent);
+    });
+  }
+
+  /** The emitted struct a type or pointer names, if its objects have a vtable. */
+  private structWithVTable(
+    type: AST.TypeNode,
+  ): { llvmType: string; vtable: string; size: number } | undefined {
+    const canonical = this.resolveCanonicalType(type);
+    if (
+      canonical.kind !== "BasicType" ||
+      canonical.pointerDepth > 1 ||
+      canonical.arrayDimensions.length > 0 ||
+      !this.structMap.has(canonical.name)
+    )
       return undefined;
-    const destName = destType.name;
-    const vtableName = this.vtableGlobalNames.get(destName);
-    if (!vtableName) return undefined;
-    const pair = this.generateExpression(source);
-    const data = this.newRegister();
-    this.emit(`  ${data} = extractvalue { i8*, i8* } ${pair}, 0`);
-    const nonNullLabel = this.newLabel("spec_is.nonnull");
-    const doneLabel = this.newLabel("spec_is.done");
-    const entryLabel = this.newLabel("spec_is.entry");
+    // Resolving the type instantiates a generic struct.
+    const llvmType = this.resolveType({ ...canonical, pointerDepth: 0 });
+    const name = llvmType.replace(/^%struct\./, "");
+    const vtable = this.vtableGlobalNames.get(name);
+    if (!vtable) return undefined;
+    const size = this.vtableLayouts.get(name)?.length ?? 0;
+    return { llvmType, vtable, size };
+  }
+
+  /**
+   * Whether the object at `data`, which starts with a vtable pointer, is
+   * exactly `struct`. Null is no object.
+   */
+  private emitExactStructCheck(
+    data: string,
+    struct: { vtable: string; size: number },
+  ): string {
+    const entryLabel = this.newLabel("exact.entry");
+    const nonNullLabel = this.newLabel("exact.nonnull");
+    const doneLabel = this.newLabel("exact.done");
     this.emit(`  br label %${entryLabel}`);
     this.emit(`${entryLabel}:`);
     const isNull = this.newRegister();
@@ -2130,9 +2061,10 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
     this.emit(`  ${slot} = bitcast i8* ${data} to i8**`);
     const actual = this.newRegister();
     this.emit(`  ${actual} = load i8*, i8** ${slot}`);
-    const size = (this.vtableLayouts.get(destName) ?? []).length;
     const expected = this.newRegister();
-    this.emit(`  ${expected} = bitcast [${size} x i8*]* ${vtableName} to i8*`);
+    this.emit(
+      `  ${expected} = bitcast [${struct.size} x i8*]* ${struct.vtable} to i8*`,
+    );
     const same = this.newRegister();
     this.emit(`  ${same} = icmp eq i8* ${actual}, ${expected}`);
     this.emit(`  br label %${doneLabel}`);
@@ -2141,12 +2073,33 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
     this.emit(
       `  ${matches} = phi i1 [ false, %${entryLabel} ], [ ${same}, %${nonNullLabel} ]`,
     );
-    return { matches, data, destName };
+    return matches;
+  }
+
+  /**
+   * For a `*Spec` source, whether the object it points at is exactly the
+   * struct `destType` names. Returns the i1 result and the object's data
+   * pointer, or undefined when the source is not a `*Spec` or the struct has
+   * no vtable.
+   */
+  private emitSpecExactTypeCheck(
+    source: AST.Expression,
+    destType: AST.TypeNode,
+  ): { matches: string; data: string; llvmType: string } | undefined {
+    if (!this.isSpecPointerType(source.resolvedType)) return undefined;
+    const struct = this.structWithVTable(destType);
+    if (!struct) return undefined;
+    const pair = this.generateExpression(source);
+    const data = this.newRegister();
+    this.emit(`  ${data} = extractvalue { i8*, i8* } ${pair}, 0`);
+    return {
+      matches: this.emitExactStructCheck(data, struct),
+      data,
+      llvmType: struct.llvmType,
+    };
   }
 
   protected generateIs(expr: AST.IsExpr): string {
-    const specCheck = this.emitSpecExactTypeCheck(expr.expression, expr.type);
-    if (specCheck) return specCheck.matches;
     const typeMatchExpr: AST.TypeMatchExpr = {
       kind: "TypeMatch",
       targetType: expr.type,
@@ -2156,112 +2109,52 @@ export abstract class MatchExpressionGenerator extends CallExpressionGenerator {
     return this.generateTypeMatch(typeMatchExpr);
   }
 
+  /**
+   * `pointer as *Struct` is a checked downcast: null unless the object is
+   * exactly that struct. Conversions known to succeed, to the same type or to
+   * a parent, are casts, as is a pointer to anything but a struct.
+   */
   protected generateAs(expr: AST.AsExpr): string {
-    // Check if this is a downcast of struct pointers - need runtime type check
-    const srcType = expr.expression.resolvedType;
-    const destType = expr.type;
+    const source = this.resolveCanonicalType(expr.expression.resolvedType!);
+    const target = this.resolveCanonicalType(expr.type);
 
-    const specCheck = this.emitSpecExactTypeCheck(expr.expression, destType);
-    if (specCheck) {
-      const destLlvmType = `%struct.${specCheck.destName}*`;
+    let check = this.emitSpecExactTypeCheck(expr.expression, target);
+    if (
+      !check &&
+      source.kind === "BasicType" &&
+      source.pointerDepth === 1 &&
+      source.arrayDimensions.length === 0 &&
+      this.structMap.has(source.name) &&
+      target.kind === "BasicType" &&
+      target.pointerDepth === 1 &&
+      !this.isSubtypeOf(source, target)
+    ) {
+      const struct = this.structWithVTable(target);
+      if (struct) {
+        const value = this.generateExpression(expr.expression);
+        // An object without a vtable has nothing to check, and is not one of
+        // the target's.
+        if (!this.structWithVTable(source)) return "null";
+        const data = this.newRegister();
+        this.emit(
+          `  ${data} = bitcast ${this.resolveType(source)} ${value} to i8*`,
+        );
+        check = {
+          matches: this.emitExactStructCheck(data, struct),
+          data,
+          llvmType: struct.llvmType,
+        };
+      }
+    }
+    if (check) {
+      const pointerType = `${check.llvmType}*`;
       const typed = this.newRegister();
-      this.emit(
-        `  ${typed} = bitcast i8* ${specCheck.data} to ${destLlvmType}`,
-      );
+      this.emit(`  ${typed} = bitcast i8* ${check.data} to ${pointerType}`);
       const result = this.newRegister();
       this.emit(
-        `  ${result} = select i1 ${specCheck.matches}, ${destLlvmType} ${typed}, ${destLlvmType} null`,
+        `  ${result} = select i1 ${check.matches}, ${pointerType} ${typed}, ${pointerType} null`,
       );
       return result;
-    }
-
-    // If both are pointers to structs with potential inheritance, do runtime check
-    if (
-      srcType &&
-      srcType.kind === "BasicType" &&
-      srcType.pointerDepth === 1 &&
-      destType.kind === "BasicType" &&
-      destType.pointerDepth === 1
-    ) {
-      const srcStructName = srcType.name;
-      const destStructName = destType.name;
-
-      // Get vtable for destination type to compare at runtime
-      const destVtableName = this.vtableGlobalNames.get(destStructName);
-
-      // Only do runtime check if destination has a vtable (part of inheritance hierarchy)
-      if (destVtableName) {
-        const val = this.generateExpression(expr.expression);
-        const destLlvmType = `%struct.${destStructName}*`;
-
-        // Check if value is null first
-        const isNullLabel = `as_isnull_${this.labelCount++}`;
-        const notNullLabel = `as_notnull_${this.labelCount++}`;
-        const matchLabel = `as_match_${this.labelCount++}`;
-        const noMatchLabel = `as_nomatch_${this.labelCount++}`;
-        const doneLabel = `as_done_${this.labelCount++}`;
-
-        // Check for null
-        const isNull = this.newRegister();
-        const srcLlvmType = `%struct.${srcStructName}*`;
-        this.emit(`  ${isNull} = icmp eq ${srcLlvmType} ${val}, null`);
-        this.emit(
-          `  br i1 ${isNull}, label %${isNullLabel}, label %${notNullLabel}`,
-        );
-
-        // If null, result is null
-        this.emit(`${isNullLabel}:`);
-        this.emit(`  br label %${doneLabel}`);
-
-        // Not null - check vtable
-        this.emit(`${notNullLabel}:`);
-
-        // Load vtable pointer from object (first field)
-        const vtablePtrPtr = this.newRegister();
-        this.emit(
-          `  ${vtablePtrPtr} = getelementptr inbounds ${srcLlvmType.slice(0, -1)}, ${srcLlvmType} ${val}, i32 0, i32 0`,
-        );
-        const actualVtable = this.newRegister();
-        this.emit(`  ${actualVtable} = load i8*, i8** ${vtablePtrPtr}`);
-
-        // Compare with expected vtable
-        // Get the vtable type for proper bitcast
-        const destVtableMethods = this.vtableLayouts.get(destStructName) || [];
-        const destVtableType = `[${destVtableMethods.length} x i8*]`;
-        const expectedVtable = this.newRegister();
-        this.emit(
-          `  ${expectedVtable} = bitcast ${destVtableType}* ${destVtableName} to i8*`,
-        );
-
-        const vtableMatch = this.newRegister();
-        this.emit(
-          `  ${vtableMatch} = icmp eq i8* ${actualVtable}, ${expectedVtable}`,
-        );
-        this.emit(
-          `  br i1 ${vtableMatch}, label %${matchLabel}, label %${noMatchLabel}`,
-        );
-
-        // Vtable matches - do the cast
-        this.emit(`${matchLabel}:`);
-        const castResult = this.newRegister();
-        this.emit(
-          `  ${castResult} = bitcast ${srcLlvmType} ${val} to ${destLlvmType}`,
-        );
-        this.emit(`  br label %${doneLabel}`);
-
-        // Vtable doesn't match - return null
-        this.emit(`${noMatchLabel}:`);
-        this.emit(`  br label %${doneLabel}`);
-
-        // Phi node to select result
-        this.emit(`${doneLabel}:`);
-        const result = this.newRegister();
-        this.emit(
-          `  ${result} = phi ${destLlvmType} [ null, %${isNullLabel} ], [ ${castResult}, %${matchLabel} ], [ null, %${noMatchLabel} ]`,
-        );
-
-        return result;
-      }
     }
 
     // Default: just do a regular cast

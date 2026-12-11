@@ -147,7 +147,11 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
       });
   }
 
-  protected computeVTableLayout(name: string): string[] {
+  /**
+   * The vtable entries of struct `name`. An instantiated generic struct is
+   * named as a parent by its declaration, `declaredName`.
+   */
+  protected computeVTableLayout(name: string, declaredName = name): string[] {
     if (this.vtableLayouts.has(name)) return this.vtableLayouts.get(name)!;
 
     const decl = this.structMap.get(name);
@@ -205,7 +209,8 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
         otherDecl.inheritanceList &&
         otherDecl.inheritanceList.some(
           (t) =>
-            t.kind === "BasicType" && (t as AST.BasicTypeNode).name === name,
+            t.kind === "BasicType" &&
+            (t as AST.BasicTypeNode).name === declaredName,
         ),
     );
 

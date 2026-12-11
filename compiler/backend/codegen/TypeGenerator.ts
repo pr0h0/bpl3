@@ -2275,7 +2275,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
 
       // Compute vtable layout for the instantiated struct
       // This handles generic inheritance correctly by resolving parent types
-      this.computeVTableLayout(mangledName);
+      this.computeVTableLayout(mangledName, baseStruct.name);
 
       this.generateStruct(instantiatedStruct, mangledName);
 

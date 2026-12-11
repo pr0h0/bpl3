@@ -162,10 +162,12 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
   /**
    * The methods of a spec in table order, parents first. Their types are
    * written in the type parameters of `specDecl`, also for the methods of a
-   * generic parent (`spec Both : Getter<long>`).
+   * generic parent (`spec Both : Getter<long>`). A method reached by several
+   * parents has one entry, the first, so that the table still starts with the
+   * first parent's.
    */
   protected getAllSpecMethods(specDecl: AST.SpecDecl): AST.SpecMethod[] {
-    let methods: AST.SpecMethod[] = [];
+    const methods: AST.SpecMethod[] = [];
 
     if (specDecl.extends) {
       for (const parentType of specDecl.extends) {
@@ -205,8 +207,10 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       }
     }
 
-    methods = methods.concat(specDecl.methods);
-    return methods;
+    const names = new Set<string>();
+    return [...methods, ...specDecl.methods].filter(
+      ({ name }) => !names.has(name) && names.add(name),
+    );
   }
 
   protected getOrGenerateSpecVTable(
@@ -239,21 +243,20 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       throw new Error(`Cannot find spec declaration for ${specName}`);
     }
 
-    // Construct unique vtable name including generic args
+    // Construct unique vtable name including generic args. LLVM type names are
+    // not enough: `int` and `uint` are both `i32`.
     let vtableName = `__vtable_${structName}`;
     if (structType.genericArgs.length > 0) {
       const args = structType.genericArgs
-        .map((a) => this.resolveType(a))
-        .join("_")
-        .replace(/[^a-zA-Z0-9_]/g, "_");
+        .map((a) => this.mangleType(a))
+        .join("_");
       vtableName += `_${args}`;
     }
     vtableName += `_${specName}`;
     if (specType.genericArgs.length > 0) {
       const args = specType.genericArgs
-        .map((a) => this.resolveType(a))
-        .join("_")
-        .replace(/[^a-zA-Z0-9_]/g, "_");
+        .map((a) => this.mangleType(a))
+        .join("_");
       vtableName += `_${args}`;
     }
 

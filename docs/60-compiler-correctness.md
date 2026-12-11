@@ -466,18 +466,22 @@ Each campaign iteration picks one input lane:
   `T[2][2]` arrays, global structs, nested generics, `Func` fields, closures
   returned from closures, spec dispatch through pointers (including spec pointers returned from functions and kept in struct fields), three-level
   inheritance, nested enums, arrays of tuples, slices, heap lists, automatic
-  destructors and implicit `new` constructors. Every fifth `--oracle-only`
+  destructors and implicit `new` constructors. Every sixth `--oracle-only`
   iteration is a multi-file program from `fuzz/moduleProgramGenerator.ts`: a
   diamond of modules sharing globals, with private names repeated across
   modules. Its companion files are `# fuzz-module:` comments in the main source,
-  so a saved failure stays one replayable file. Another fifth comes from
+  so a saved failure stays one replayable file. Another sixth comes from
   `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections, `BigInt`,
   `Rational`, `Parse`, dates, paths, URLs, UTF-8, regular expressions, JSON
   (including `JSON.stringify<T>`, `JSON.parse<T>` and `TypeInfo` on random
   structs), the codecs, the SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
-  Node models. A further
-  fifth comes from `fuzz/typeMutation.ts`, which damages valid programs: the
+  Node models. A third comes from `fuzz/specProgramGenerator.ts`: random
+  hierarchies of generic specs and structs whose declarations reuse a few type
+  parameter names, called directly, through `*Spec` and parent pointers, and
+  from constrained generic functions, methods and structs, with `is` and `as`
+  tests on the way. A further
+  sixth comes from `fuzz/typeMutation.ts`, which damages valid programs: the
   checker must reject the result, or it must compile to valid IR, so an error
   from code generation is a bug.
   `--oracle-only` (or `FUZZ_ORACLE_ONLY=1`) makes every iteration an oracle

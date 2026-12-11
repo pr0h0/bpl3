@@ -15,6 +15,8 @@ import type { CheckerContext } from "./CheckerContext";
 import { resolveAliasedAggregate } from "./AliasedAggregate";
 import { SymbolTable } from "./SymbolTable";
 import {
+  applyTypeArguments,
+  bindMethod,
   constraintViolation,
   namedFunction,
   selectFunctionReference,
@@ -528,19 +530,18 @@ export function checkCall(
         ) {
           typeMap.set(decl.genericParams[i]!.name, expr.genericArgs[i]!);
         }
-        effectiveFuncType = this.substituteType(
+        effectiveFuncType = applyTypeArguments(
+          this,
           effectiveFuncType,
           typeMap,
-        ) as AST.FunctionTypeNode;
+        );
       } else {
         // Infer generics from arguments
         const typeMap = new Map<string, AST.TypeNode>();
-        for (
-          let i = 0;
-          i < effectiveFuncType.paramTypes.length && i < argTypes.length;
-          i++
-        ) {
-          const paramType = effectiveFuncType.paramTypes[i]!;
+        const { paramTypes } =
+          effectiveFuncType.methodBinding ?? effectiveFuncType;
+        for (let i = 0; i < paramTypes.length && i < argTypes.length; i++) {
+          const paramType = paramTypes[i]!;
           const argType = argTypes[i];
           if (argType) {
             inferGenericArgs(paramType, argType, decl.genericParams, typeMap);
@@ -548,10 +549,11 @@ export function checkCall(
         }
 
         if (typeMap.size > 0) {
-          effectiveFuncType = this.substituteType(
+          effectiveFuncType = applyTypeArguments(
+            this,
             effectiveFuncType,
             typeMap,
-          ) as AST.FunctionTypeNode;
+          );
           // Store inferred generics for code generation
           expr.genericArgs = decl.genericParams.map(
             (p) =>
@@ -579,6 +581,7 @@ export function checkCall(
         decl.genericParams,
         expr.genericArgs,
         expr.location,
+        funcType.methodBinding?.typeArguments,
       );
       if (violation) throw violation;
     }
@@ -1056,23 +1059,18 @@ export function checkMember(
         const { members, genericMap } = memberContext;
         if (members.length === 1 && members[0]?.kind === "FunctionDecl") {
           const singleMethod = members[0];
-          let { returnType, paramTypes } = resolveMethodTypesInModuleContext(
-            this,
-            singleMethod,
-            memberContext.decl.genericParams,
-          );
-
-          if (genericMap && genericMap.size > 0) {
-            returnType = this.substituteType(returnType, genericMap);
-            paramTypes = paramTypes.map((type) =>
-              this.substituteType(type, genericMap),
-            );
-          }
-
           return {
             kind: "FunctionType",
-            returnType,
-            paramTypes,
+            ...bindMethod(
+              this,
+              singleMethod,
+              resolveMethodTypesInModuleContext(
+                this,
+                singleMethod,
+                memberContext.decl.genericParams,
+              ),
+              genericMap,
+            ),
             location: expr.location,
             declaration: singleMethod,
           } as AST.FunctionTypeNode;
@@ -1083,30 +1081,24 @@ export function checkMember(
         ) as AST.FunctionDecl[];
 
         if (methods.length > 0) {
-          const candidates = methods.map((method) => {
-            // Resolve types in module context first
-            let { returnType, paramTypes } = resolveMethodTypesInModuleContext(
-              this,
-              method,
-              memberContext.decl.genericParams,
-            );
-
-            // Substitute generics if we have a map
-            if (genericMap && genericMap.size > 0) {
-              returnType = this.substituteType(returnType, genericMap);
-              paramTypes = paramTypes.map((t) =>
-                this.substituteType(t, genericMap),
-              );
-            }
-
-            return {
-              kind: "FunctionType",
-              returnType: returnType,
-              paramTypes: paramTypes,
-              location: expr.location,
-              declaration: method,
-            } as AST.FunctionTypeNode;
-          });
+          const candidates = methods.map(
+            (method) =>
+              ({
+                kind: "FunctionType",
+                ...bindMethod(
+                  this,
+                  method,
+                  resolveMethodTypesInModuleContext(
+                    this,
+                    method,
+                    memberContext.decl.genericParams,
+                  ),
+                  genericMap,
+                ),
+                location: expr.location,
+                declaration: method,
+              }) as AST.FunctionTypeNode,
+          );
 
           if (candidates.length === 1) {
             return candidates[0];
@@ -1342,35 +1334,30 @@ export function checkMember(
           );
         }
 
-        if (!compatibleMethods) {
-          const method = compatibleMethod;
-
-          // Resolve types in module context first
-          const { returnType: initReturnType, paramTypes: allParamTypes } =
-            resolveMethodTypesInModuleContext(
+        // A bound method is a lambda without the receiver parameter.
+        const boundMethodType = (
+          method: AST.FunctionDecl | AST.SpecMethod,
+        ): AST.LambdaTypeNode => {
+          const { returnType, paramTypes } = resolveMethodTypesInModuleContext(
+            this,
+            method,
+            memberContext.decl.genericParams,
+          );
+          return {
+            kind: "LambdaType",
+            ...bindMethod(
               this,
               method,
-              memberContext.decl.genericParams,
-            );
-          let returnType = initReturnType;
-
-          // Strip 'this' parameter
-          let paramTypes = allParamTypes.slice(1);
-
-          if (genericMap && genericMap.size > 0) {
-            returnType = this.substituteType(returnType, genericMap);
-            paramTypes = paramTypes.map((t) =>
-              this.substituteType(t, genericMap),
-            );
-          }
-
-          return {
-            kind: "LambdaType", // Return LambdaType for bound methods
-            returnType: returnType,
-            paramTypes,
+              { returnType, paramTypes: paramTypes.slice(1) },
+              genericMap,
+            ),
             location: expr.location,
             declaration: method,
           } as AST.LambdaTypeNode;
+        };
+
+        if (!compatibleMethods) {
+          return boundMethodType(compatibleMethod);
         }
 
         // Multiple overloads
@@ -1399,30 +1386,7 @@ export function checkMember(
           // This part is tricky. Existing overload logic works on FunctionType.
           // Let's stick to FunctionType but add a property 'isBoundMethod'.
 
-          const candidates = compatibleMethods.map((method) => {
-            const { returnType: rt, paramTypes: apt } =
-              resolveMethodTypesInModuleContext(
-                this,
-                method,
-                memberContext.decl.genericParams,
-              );
-
-            let ret = rt;
-            let pts = apt.slice(1); // Strip this
-
-            if (genericMap && genericMap.size > 0) {
-              ret = this.substituteType(ret, genericMap);
-              pts = pts.map((t) => this.substituteType(t, genericMap));
-            }
-
-            return {
-              kind: "LambdaType",
-              returnType: ret,
-              paramTypes: pts,
-              location: expr.location,
-              declaration: method,
-            } as AST.LambdaTypeNode;
-          });
+          const candidates = compatibleMethods.map(boundMethodType);
 
           (result as any).overloads = candidates;
           return result;
@@ -1616,10 +1580,24 @@ function inferGenericArgs(
   typeMap: Map<string, AST.TypeNode>,
 ): void {
   if (paramType.kind === "BasicType") {
-    // Direct match: paramType is T
+    // Direct match: paramType is T, or T behind pointers and array dimensions
+    // that the argument has as well (`*T` for a `*int`).
     if (genericParams.some((p) => p.name === paramType.name)) {
       if (!typeMap.has(paramType.name)) {
-        typeMap.set(paramType.name, argType);
+        typeMap.set(
+          paramType.name,
+          argType.kind === "BasicType" &&
+            argType.pointerDepth >= paramType.pointerDepth &&
+            argType.arrayDimensions.length >= paramType.arrayDimensions.length
+            ? {
+                ...argType,
+                pointerDepth: argType.pointerDepth - paramType.pointerDepth,
+                arrayDimensions: argType.arrayDimensions.slice(
+                  paramType.arrayDimensions.length,
+                ),
+              }
+            : argType,
+        );
       }
       return;
     }

@@ -46,6 +46,18 @@ export interface TupleTypeNode extends ASTNode {
   arrayDimensions?: (number | null)[];
 }
 
+/**
+ * The declared types of a generic method and the type arguments of its
+ * receiver. The method's own type arguments are applied together with them:
+ * one after the other, a receiver argument naming a caller's type parameter
+ * `T` would be taken for the method's `T`.
+ */
+export interface MethodBinding {
+  readonly returnType: TypeNode;
+  readonly paramTypes: readonly TypeNode[];
+  readonly typeArguments: ReadonlyMap<string, TypeNode>;
+}
+
 export interface FunctionTypeNode extends ASTNode {
   kind: "FunctionType";
   returnType: TypeNode;
@@ -54,6 +66,7 @@ export interface FunctionTypeNode extends ASTNode {
   declaration?: FunctionDecl;
   isConst?: boolean;
   overloads?: FunctionTypeNode[];
+  methodBinding?: MethodBinding;
   arrayDimensions?: (number | null)[];
 }
 
@@ -64,6 +77,7 @@ export interface LambdaTypeNode extends ASTNode {
   isVariadic?: boolean;
   isConst?: boolean;
   captures?: (VariableDecl | Parameter | LambdaParameter)[];
+  methodBinding?: MethodBinding;
   arrayDimensions?: (number | null)[];
 }
 

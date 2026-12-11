@@ -4,6 +4,93 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-892: Renaming a spec's method in the editor missed other modules
+
+**Status**: Fixed
+
+Renaming `size` in `spec Sized` changed the declaration, implementations and
+calls of the open file only, so structs implementing the spec in other modules
+no longer did. The rename is now declined, like that of exported names, when
+the file exports a declaration through which the spec can be reached.
+
+### BUG-891: A method's `*T` parameter inferred the pointer as `T`
+
+**Status**: Fixed
+
+`h.get(&x)` for `frame get<T>(this: *H, p: *T) ret T` was rejected: "expected
+**i32, got *i32". Inference for method calls took the whole argument type for
+`T`. Pointer levels and array dimensions of the parameter are now removed from
+the argument's type first.
+
+### BUG-890: A method constraint could not name the receiver's parameter
+
+**Status**: Fixed
+
+`Iter<int>.fromIterator<ArrayIterator<int>>(it)`, declared as
+`frame fromIterator<I: Iterator<T>>` in `struct Iter<T>`, was rejected: "Type
+argument 'ArrayIterator<i32>' does not satisfy constraint 'Iterator<T>'".
+Constraints of methods are checked since BUG-879, but only the method's own
+type arguments were known there, not those of the receiver.
+
+### BUG-889: Equal type parameter names in caller, receiver and method mixed up
+
+**Status**: Fixed
+
+In `frame f<A, B, C>(p: *Pair<B, C>, ...)`, `p.mix<A>(b, c, a)` for
+`Pair<A, B>.mix<C>` was rejected with "expected A, got C", and a swapped
+forwarding such as `h.run<A, V>(p, x)` to `run<V, A>` crashed the code
+generator. The receiver's type arguments were applied first and the method's
+second, so a caller's `C` in the former was taken for the method's `C`. They
+are now applied together. The code generator also applied them a second time to
+a signature the checker had already instantiated; it now uses that signature.
+
+### BUG-888: A generic parent struct without methods had no vtable
+
+**Status**: Fixed
+
+With `struct Plain<T> { v: T }` and `struct Kid<T> : Plain<T>`, neither struct
+began with the hidden pointer that R-STRUCT-5 requires, so `plain is *Kid<int>`
+was always false and `plain as *Kid<int>` always succeeded. The check for
+structs that inherit from it looked for the instantiated name.
+
+### BUG-887: `as` to the pointer's own type or a parent gave null
+
+**Status**: Fixed
+
+For `local a: *Animal = &dog;`, `a as *Animal` was null, because the object's
+exact type is `Dog`; so was `&dog as *Animal`. Conversions that need no check
+are now plain casts. `p as *Dog` for a `*void` failed in clang and is now a
+cast too. For an object without a vtable the check read its first bytes as one,
+possibly beyond its end; the result is now null without reading it.
+
+### BUG-886: Type tests and downcasts ignored generic structs
+
+**Status**: Fixed
+
+`item is Big<int>` and `base is *Big<int>` were always false. `base as
+*Big<int>` was an unchecked cast, so a `Base<int>` could be used as a
+`Big<int>` and memory after it read or written. The vtable was looked up by the
+name `Big` instead of the instantiated struct. `match<*Big>(spec)` on a `*Spec`
+was always false as well, also for plain structs.
+
+### BUG-885: Specs on `Cell<int>` and `Cell<uint>` shared one method table
+
+**Status**: Fixed
+
+After converting a `*Cell<int>` to `*Named`, a converted `*Cell<uint>` called
+the methods of `Cell<int>`, giving -1 instead of 4294967295 without any
+diagnostic. Table names were built from LLVM types, which are the same for
+signed and unsigned integers, and for `char` and `u8`.
+
+### BUG-884: A spec reached through two parents did not compile
+
+**Status**: Fixed
+
+With `spec C : A, B` where `B` extends `A`, or where `A` and `B` both declare a
+method, converting a struct to `*C` failed in clang: "invalid redefinition of
+function '__thunk___vtable_X_C_m'". The table listed the method twice. It now
+has one entry, in the place of the first parent.
+
 ### BUG-883: A spec could not be a type argument or be named by an alias
 
 **Status**: Fixed

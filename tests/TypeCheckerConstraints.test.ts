@@ -308,4 +308,49 @@ describe("TypeChecker - Generic Constraints", () => {
       expect(check(declarations + rejected)).toHaveLength(1);
     }
   });
+
+  it("binds the receiver's type arguments in a method's constraint", () => {
+    const declarations = `
+      spec Source<T> { frame next(this: *Self) ret T; }
+      struct Number : Source<long> { v: long, frame next(this: *Number) ret long { return this.v; } }
+      struct Pair<A, B> {
+        a: A, b: B,
+        frame fill<C: Source<A>>(this: *Pair<A, B>, source: *C) { this.a = source.next(); }
+      }
+    `;
+    for (const call of ["fill<Number>(n)", "fill(n)"]) {
+      expect(
+        check(
+          `${declarations} frame f(p: *Pair<long, int>, n: *Number) { p.${call}; }`,
+        ),
+      ).toHaveLength(0);
+      // The other receiver argument, and a caller's parameter of that name.
+      expect(
+        check(
+          `${declarations} frame f(p: *Pair<int, long>, n: *Number) { p.${call}; }`,
+        ),
+      ).toHaveLength(1);
+      expect(
+        check(
+          `${declarations} frame f<A>(p: *Pair<A, long>, n: *Number) { p.${call}; }`,
+        ),
+      ).toHaveLength(1);
+    }
+  });
+
+  it("keeps a caller's type parameters apart from the method's", () => {
+    const declarations = `
+      struct Pair<A, B> {
+        a: A, b: B,
+        frame mix<C>(this: *Pair<A, B>, a: A, b: B, c: C) ret C { this.a = a; this.b = b; return c; }
+      }
+    `;
+    const swap = (call: string) =>
+      check(
+        `${declarations} frame f<A, B, C>(p: *Pair<B, C>, a: A, b: B, c: C) ret A { return p.${call}; }`,
+      );
+    expect(swap("mix<A>(b, c, a)")).toHaveLength(0);
+    expect(swap("mix(b, c, a)")).toHaveLength(0);
+    expect(swap("mix<A>(a, b, c)")).toHaveLength(1);
+  });
 });

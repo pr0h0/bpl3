@@ -468,7 +468,9 @@ frame main() ret int {
 - **[R-FN-8]** A generic function `frame name<T, U>(...)` is instantiated with
   explicit type arguments at each call, such as `identity<int>(1)`. Type
   arguments are not inferred from call arguments, and a call with the wrong
-  number of type arguments is rejected. The opening `<` must immediately follow
+  number of type arguments is rejected. Only a method call may leave out the
+  method's own type arguments, when its parameters name each of them
+  (`box.put(&item)` for `frame put<T>(this: *Box, item: *T)`). The opening `<` must immediately follow
   the preceding name/base, with no whitespace or comment between them. This
   applies to generic declarations, types, calls, literals and standalone generic
   references. `f<T>` is a generic reference; `a < b` uses comparison syntax.
@@ -859,7 +861,11 @@ try {
   slice; the address of a call result, literal, arithmetic, cast, conditional,
   or overloaded `__get__` result is rejected (`BPL_ADDRESS_OF_TARGET_INVALID`).
 - **[R-EXPR-12]** `(value is Type)` yields `bool`. For pointers to structs,
-  `pointer is *Child` tests the dynamic type of the pointed-to object.
+  `pointer is *Child` tests the dynamic type of the pointed-to object: it is
+  true when the object is exactly a `Child`, generic arguments included, and
+  false for null. `pointer as *Child` gives the pointer when that holds and
+  `nullptr` otherwise. Tests and conversions to the pointer's own type or to a
+  type it inherits always succeed.
 - **[R-EXPR-13]** `match<Type>(value)` yields `true` when the value's type is
   `Type` or a subtype of `Type`.
 

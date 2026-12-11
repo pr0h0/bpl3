@@ -27,6 +27,7 @@ import {
   generateModuleProgram,
   readFuzzModules,
 } from "./moduleProgramGenerator";
+import { generateSpecProgram } from "./specProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 import {
@@ -1390,11 +1391,13 @@ export function generateFuzzInput(
 
   if (kind === "generated" || kind === "oracle") {
     const rng = createSeededRandom(mixSeed(seed, iteration));
-    if (options.oracleOnly && iteration % 5 === 4) {
+    if (options.oracleOnly && iteration % 6 === 4) {
       source = generateModuleProgram(rng, { wasm: options.wasm }).source;
-    } else if (options.oracleOnly && iteration % 5 === 2) {
+    } else if (options.oracleOnly && iteration % 6 === 5) {
+      source = generateSpecProgram(rng, { wasm: options.wasm }).source;
+    } else if (options.oracleOnly && iteration % 6 === 2) {
       source = generateStdlibProgram(rng).source;
-    } else if (options.oracleOnly && iteration % 5 === 1) {
+    } else if (options.oracleOnly && iteration % 6 === 1) {
       kind = "typeMutated";
       source = mutateProgramTypes(generateOracleProgram(rng).source, rng);
     } else {

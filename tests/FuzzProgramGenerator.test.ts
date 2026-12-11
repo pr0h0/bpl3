@@ -1,4 +1,5 @@
 import { mutateProgramTypes } from "../fuzz/typeMutation";
+import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
 import {
   generateModuleProgram,
@@ -100,6 +101,30 @@ describe("generated multi-file programs", () => {
     );
     expect(outcome.ok).toBe(false);
   });
+});
+
+describe("generated spec programs", () => {
+  test("reach generic specs in every way and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateSpecProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^spec S\d<\w, \w>: S\d<.*, S\d/m,
+      /^struct C\d<\w>: C\d<\w>, S\d/m,
+      /^frame h\d+<\w, \w: S\d<\w/m,
+      /frame run<\w: S\d/,
+      /\bis \*C\d</,
+      /\bas \*C\d</,
+    ]) {
+      expect(sources.some((source) => feature.test(source))).toBe(true);
+    }
+    for (const [seed, source] of sources.slice(0, 4).entries()) {
+      const outcome = runBplOraclePipeline(source, `specs-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
 });
 
 describe("generated fuzz programs", () => {

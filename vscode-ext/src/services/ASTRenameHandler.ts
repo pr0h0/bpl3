@@ -328,6 +328,11 @@ export class ASTRenameHandler {
   /** Exported names need workspace-wide edits, even from their defining file. */
   private isExportedRenameTarget(node: AST.ASTNode, filePath: string): boolean {
     const symbol = this.analyzeSymbol(node, filePath);
+    if (symbol?.type === "spec-method")
+      return this.isSpecReachableFromExports(
+        symbol.node as AST.SpecMethod,
+        filePath,
+      );
     if (!symbol || symbol.scope !== "global") return false;
     const name = this.getSymbolName(symbol.node);
     return (
@@ -340,6 +345,53 @@ export class ASTRenameHandler {
             statement.items.some((item) => item.name === name),
         )
     );
+  }
+
+  /**
+   * Whether an exported declaration names the spec of `method`, directly or
+   * through other declarations of the file. Another module may then implement
+   * the method or call it, also when the spec itself is not exported.
+   */
+  private isSpecReachableFromExports(
+    method: AST.SpecMethod,
+    filePath: string,
+  ): boolean {
+    const statements =
+      this.astResolver.getCachedAST(filePath)?.statements ?? [];
+    const spec = statements.find(
+      (statement): statement is AST.SpecDecl =>
+        statement.kind === "SpecDecl" &&
+        (statement as AST.SpecDecl).methods.includes(method),
+    );
+    const source = this.astResolver.getSource(filePath);
+    if (!spec || source === null) return true;
+    const document = TextDocument.create(filePath, "bpl", 0, source);
+    const declarations = new Map<string, AST.ASTNode[]>();
+    const reached = new Set<string>();
+    for (const statement of statements) {
+      if (statement.kind === "Export") {
+        for (const item of statement.items) reached.add(item.name);
+      } else if ("name" in statement && typeof statement.name === "string") {
+        const same = declarations.get(statement.name) ?? [];
+        declarations.set(statement.name, [...same, statement]);
+      }
+    }
+    // A set visits the names added while it is iterated.
+    for (const name of reached) {
+      for (const { location } of declarations.get(name) ?? []) {
+        const text = document.getText(
+          Range.create(
+            location.startLine - 1,
+            location.startColumn - 1,
+            location.endLine - 1,
+            location.endColumn - 1,
+          ),
+        );
+        for (const [word] of text.matchAll(/[A-Za-z_]\w*/g))
+          if (declarations.has(word)) reached.add(word);
+      }
+    }
+    return reached.has(spec.name);
   }
 
   private isValidRenameIdentifier(name: string): boolean {
