@@ -293,6 +293,14 @@ export class CodeGenerator extends StatementGenerator {
       }
     }
     this.collectStructLayouts(program);
+    // A body can match, compare or throw an enum declared after it.
+    for (const stmt of program.statements) {
+      if (stmt.kind !== "EnumDecl") continue;
+      const enumDecl = stmt as AST.EnumDecl;
+      if (enumDecl.genericParams.length === 0) {
+        this.generateEnumType(enumDecl, enumDecl.name);
+      }
+    }
 
     for (const stmt of program.statements) {
       if (stmt.kind === "FunctionDecl" && isRuntimeHelperName(stmt.name)) {

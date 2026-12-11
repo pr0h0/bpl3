@@ -28,6 +28,7 @@ import {
   readFuzzModules,
 } from "./moduleProgramGenerator";
 import { generateSpecProgram } from "./specProgramGenerator";
+import { generateEnumProgram } from "./enumProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 import {
@@ -654,6 +655,11 @@ function runTypeMutatedPipeline(
   return { ok: false, stage: "codegen", crash: new Error(message), message };
 }
 
+/** A compile error or crash explains a wrong result better than its output. */
+function describeStderr({ stderr }: { readonly stderr: string }): string {
+  return stderr ? `: ${stderr.slice(0, 300)}` : "";
+}
+
 /**
  * Run a generated program at -O0 and -O3: both must exit 0 and print the
  * output the generator computed. Without an expectation (e.g. a hand-edited
@@ -703,7 +709,7 @@ export function runBplOraclePipeline(
         message:
           expectedStdout === undefined
             ? "O0/O3 behavior mismatch"
-            : `generated program output differs from its oracle (O0 ${wrong(o0) ? "wrong" : "ok"}, O3 ${wrong(o3) ? "wrong" : "ok"})`,
+            : `generated program output differs from its oracle (O0 ${wrong(o0) ? "wrong" : "ok"}, O3 ${wrong(o3) ? "wrong" : "ok"})${describeStderr(wrong(o0) ? o0 : o3)}`,
         mismatch: { o0, o3, expectedStdout },
       };
     }
@@ -719,7 +725,7 @@ export function runBplOraclePipeline(
         return {
           ok: false,
           stage: "codegen",
-          message: `generated program output differs from its oracle as hosted WebAssembly at O${level} (exit ${wasm.exitCode})${wasm.stderr ? `: ${wasm.stderr.slice(0, 300)}` : ""}`,
+          message: `generated program output differs from its oracle as hosted WebAssembly at O${level} (exit ${wasm.exitCode})${describeStderr(wasm)}`,
           mismatch: { o0, o3: wasm, expectedStdout },
         };
       }
@@ -1394,7 +1400,9 @@ export function generateFuzzInput(
     if (options.oracleOnly && iteration % 6 === 4) {
       source = generateModuleProgram(rng, { wasm: options.wasm }).source;
     } else if (options.oracleOnly && iteration % 6 === 5) {
-      source = generateSpecProgram(rng, {
+      const generate =
+        iteration % 24 < 12 ? generateSpecProgram : generateEnumProgram;
+      source = generate(rng, {
         wasm: options.wasm,
         modules: iteration % 12 === 11,
       }).source;

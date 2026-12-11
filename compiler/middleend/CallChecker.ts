@@ -16,7 +16,7 @@ import {
 } from "./OverloadResolver";
 import { PRIMITIVE_STRUCT_MAP } from "./BuiltinTypes";
 import type { CheckerContext } from "./CheckerContext";
-import { resolveAliasedAggregate } from "./AliasedAggregate";
+import { aliasMetaType } from "./AliasedAggregate";
 import { SymbolTable } from "./SymbolTable";
 import {
   applyTypeArguments,
@@ -272,6 +272,11 @@ export function checkCall(
     expr.args.forEach((argument, index) => {
       const parameterType = match.type.paramTypes[index];
       if (parameterType && index < fixedParamCount) {
+        argTypes[index] = this.settleEnumValue(
+          argument,
+          argTypes[index],
+          parameterType,
+        );
         argTypes[index] =
           this.contextualizeArrayLiteral(argument, parameterType) ??
           argTypes[index];
@@ -321,6 +326,7 @@ export function checkCall(
   // A called generic function infers its type arguments from the call.
   this.instantiatedGenericReferences.add(expr.callee);
   const calleeType = this.checkExpression(expr.callee);
+  noteArgumentTargets(this, expr, calleeType);
   const argTypes = expr.args.map((arg) => this.checkExpression(arg));
 
   // Handle enum variant constructor
@@ -682,6 +688,55 @@ export function checkCall(
   return undefined;
 }
 
+/**
+ * Tell the arguments of a call their parameter types, where the callee alone
+ * determines them: one signature without type parameters left to infer.
+ */
+function noteArgumentTargets(
+  context: CheckerContext,
+  expr: AST.CallExpr,
+  calleeType: AST.TypeNode | undefined,
+): void {
+  const info =
+    expr.callee.kind === "Member"
+      ? (expr.callee as AST.MemberExpr & { enumVariantInfo?: any })
+          .enumVariantInfo
+      : undefined;
+  if (info) {
+    const enumDecl = info.enumDecl as AST.EnumDecl;
+    const payload = (info.variant as AST.EnumVariant).dataType;
+    if (payload?.kind !== "EnumVariantTuple") return;
+    const typeArguments: readonly AST.TypeNode[] = info.genericArgs?.length
+      ? info.genericArgs
+      : (context.enumTargetArguments(expr, enumDecl) ?? []);
+    if (typeArguments.length !== enumDecl.genericParams.length) return;
+    const typeMap = new Map(
+      enumDecl.genericParams.map((param, i) => [param.name, typeArguments[i]!]),
+    );
+    expr.args.forEach((arg, index) => {
+      const type = payload.types[index];
+      if (type)
+        context.noteValueTarget(arg, context.substituteType(type, typeMap));
+    });
+    return;
+  }
+  if (calleeType?.kind !== "FunctionType" && calleeType?.kind !== "LambdaType")
+    return;
+  const signature = calleeType as AST.FunctionTypeNode;
+  const declaration = signature.declaration as AST.FunctionDecl | undefined;
+  if (
+    signature.overloads?.length ||
+    signature.isVariadic ||
+    (declaration?.genericParams?.length &&
+      expr.callee.kind !== "GenericInstantiation")
+  )
+    return;
+  expr.args.forEach((arg, index) => {
+    const parameter = signature.paramTypes[index];
+    if (parameter) context.noteValueTarget(arg, parameter);
+  });
+}
+
 function handleEnumVariantCall(
   this: CheckerContext,
   expr: AST.CallExpr,
@@ -692,7 +747,9 @@ function handleEnumVariantCall(
   const variant = enumVariantInfo.variant as AST.EnumVariant;
   const typeMap = new Map<string, AST.TypeNode>();
   const enumDecl = enumVariantInfo.enumDecl as AST.EnumDecl;
-  const genericArgs = enumVariantInfo.genericArgs || [];
+  const genericArgs = enumVariantInfo.genericArgs?.length
+    ? enumVariantInfo.genericArgs
+    : (this.enumTargetArguments(expr, enumDecl) ?? []);
 
   if (enumDecl.genericParams && genericArgs.length > 0) {
     for (
@@ -767,19 +824,13 @@ function handleEnumVariantCall(
 
   (expr as any).enumVariantInfo = enumVariantInfo;
 
+  const known = typeMap.size === enumDecl.genericParams.length;
+  this.noteEnumArguments(expr, enumDecl, known);
   // Return specialized type if generics were inferred
-  if (enumDecl.genericParams && typeMap.size > 0) {
+  if (known && typeMap.size > 0) {
     return nominalType(
       enumDecl,
-      enumDecl.genericParams.map(
-        (p) =>
-          typeMap.get(p.name) ||
-          ({
-            kind: "BasicType",
-            name: p.name,
-            location: expr.location,
-          } as AST.TypeNode),
-      ),
+      enumDecl.genericParams.map((param) => typeMap.get(param.name)!),
       expr.location,
     );
   }
@@ -810,6 +861,12 @@ function validateFunctionCall(
   }
 
   for (let i = 0; i < funcType.paramTypes.length; i++) {
+    if (expr.args[i])
+      argTypes[i] = this.settleEnumValue(
+        expr.args[i]!,
+        argTypes[i],
+        funcType.paramTypes[i],
+      );
     const paramType = funcType.paramTypes[i]!;
     let argType = argTypes[i];
     const argument = expr.args[i];
@@ -953,14 +1010,8 @@ export function checkMember(
     }
 
     // `lib.Alias.new()` and `lib.Alias.Variant`, as for an unqualified alias.
-    const aggregate = resolveAliasedAggregate.call(this, symbol);
-    if (aggregate) {
-      return {
-        kind: "MetaType",
-        type: { ...aggregate.type, location: expr.location },
-        location: expr.location,
-      } as any;
-    }
+    const meta = aliasMetaType.call(this, symbol, expr.location);
+    if (meta) return meta as any;
 
     return symbol.type;
   }
@@ -1000,20 +1051,22 @@ export function checkMember(
             ENUM_VARIANT_ARGUMENT_COUNT_MISMATCH_CODE,
           );
         }
+        let genericArgs = innerType.genericArgs ?? [];
+        if (!CALLEE_MEMBERS.has(expr) && !ENUM_VARIANT_LABELS.has(expr)) {
+          if (genericArgs.length === 0)
+            genericArgs = this.enumTargetArguments(expr, enumDecl) ?? [];
+          this.noteEnumArguments(expr, enumDecl, genericArgs.length > 0);
+        }
         // Store variant info for code generation
         (expr as any).enumVariantInfo = {
           enumDecl,
           variant,
           variantIndex: enumDecl.variants.indexOf(variant),
-          genericArgs: innerType.genericArgs,
+          genericArgs,
         };
 
         // Return the enum type - variant construction returns enum type
-        return nominalType(
-          enumDecl,
-          innerType.genericArgs || [],
-          expr.location,
-        );
+        return nominalType(enumDecl, genericArgs, expr.location);
       }
       // If not a variant, fall through to check for methods (handled below)
     }

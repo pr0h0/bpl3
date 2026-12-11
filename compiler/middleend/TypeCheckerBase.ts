@@ -22,6 +22,7 @@ import {
 import {
   TypeUtils,
   arrayCastAllowance,
+  namesDeclaration,
   namesSameType,
   TypeSubstitution,
   NUMERIC_TYPES,
@@ -667,6 +668,130 @@ export abstract class TypeCheckerBase {
     AST.BasicTypeNode
   >();
 
+  /** Types that the context expects of an enum variant expression. */
+  private enumValueTargets = new WeakMap<AST.Expression, AST.TypeNode>();
+  /** Types that the context expects a match arm's block to yield. */
+  public matchBlockTargets = new WeakMap<AST.BlockStmt, AST.TypeNode>();
+  /**
+   * Variants of generic enums in the current statement whose type arguments
+   * neither the source, the expected type nor the payload has supplied yet.
+   */
+  protected openEnumValues = new Set<AST.Expression>();
+  /** Matches whose arms already supplied type arguments to each other. */
+  private settledMatches = new WeakSet<AST.MatchExpr>();
+
+  /** Type arguments the expected type supplies to a variant of `enumDecl`. */
+  public enumTargetArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+  ): AST.TypeNode[] | undefined {
+    const noted = this.enumValueTargets.get(value);
+    if (!noted || enumDecl.genericParams.length === 0) return undefined;
+    const target = this.resolveType(noted);
+    return target.kind === "BasicType" &&
+      target.pointerDepth === 0 &&
+      target.arrayDimensions.length === 0 &&
+      target.genericArgs.length === enumDecl.genericParams.length &&
+      namesDeclaration(target, enumDecl)
+      ? target.genericArgs
+      : undefined;
+  }
+
+  /**
+   * Record whether a variant expression knows its type arguments. One that
+   * does not must get them from its context before the statement ends.
+   */
+  public noteEnumArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+    known: boolean,
+  ): void {
+    if (known || enumDecl.genericParams.length === 0)
+      this.openEnumValues.delete(value);
+    else this.openEnumValues.add(value);
+  }
+
+  /** Variants `value` may yield that still lack type arguments. */
+  private openEnumYields(value: AST.Expression): AST.Expression[] {
+    if (this.openEnumValues.size === 0) return [];
+    const among = (values: readonly AST.Expression[]) =>
+      values.flatMap((inner) => this.openEnumYields(inner));
+    switch (value.kind) {
+      case "Group":
+        return this.openEnumYields(value.expression);
+      case "Ternary":
+        return among([value.trueExpr, value.falseExpr]);
+      case "ArrayLiteral":
+      case "TupleLiteral":
+        return among(value.elements);
+      case "Match":
+        return value.arms.flatMap(({ body }) =>
+          among(
+            body.kind === "Block"
+              ? (this.matchYieldValues.get(body) ?? [])
+              : [body],
+          ),
+        );
+      default:
+        return this.openEnumValues.has(value) ? [value] : [];
+    }
+  }
+
+  private yieldsOpenEnum(value: AST.Expression): boolean {
+    return this.openEnumYields(value).length > 0;
+  }
+
+  /**
+   * Once the context of an already checked value is known, supply it to the
+   * variants that lack type arguments. Returns the value's type.
+   */
+  public settleEnumValue(
+    value: AST.Expression,
+    type: AST.TypeNode | undefined,
+    target: AST.TypeNode | undefined,
+  ): AST.TypeNode | undefined {
+    if (!target) return type;
+    const open = this.openEnumYields(value);
+    if (open.length === 0) return type;
+    for (const variant of open) this.openEnumValues.delete(variant);
+    this.noteValueTarget(value, target);
+    return this.checkExpression(value);
+  }
+
+  /**
+   * The arms of a match supply type arguments to each other. Returns the
+   * match's type when it had to be checked again.
+   */
+  public settleMatchArms(
+    match: AST.MatchExpr,
+    yielded: readonly AST.Expression[],
+  ): AST.TypeNode | undefined {
+    if (this.settledMatches.has(match) || !this.yieldsOpenEnum(match)) return;
+    const known = yielded.find(
+      (value) => value.resolvedType && !this.yieldsOpenEnum(value),
+    );
+    if (!known) return;
+    this.settledMatches.add(match);
+    return this.settleEnumValue(match, undefined, known.resolvedType);
+  }
+
+  /**
+   * Values that share one type, such as the branches of a conditional or the
+   * operands of `==`, supply type arguments to each other.
+   */
+  public settleEnumSiblings(
+    values: readonly AST.Expression[],
+    types: (AST.TypeNode | undefined)[],
+  ): void {
+    if (this.openEnumValues.size === 0) return;
+    const known = types.find(
+      (type, index) => type && !this.yieldsOpenEnum(values[index]!),
+    );
+    values.forEach((value, index) => {
+      types[index] = this.settleEnumValue(value, types[index], known);
+    });
+  }
+
   /** Generic function names that a call or `<...>` instantiates. */
   public instantiatedGenericReferences = new WeakSet<AST.Expression>();
   /** Declared function types for expressions naming overloaded functions. */
@@ -679,11 +804,38 @@ export abstract class TypeCheckerBase {
    * Before `value` is checked against a declared `target`, record what the
    * target tells the value: an array literal converts each element to a
    * `*Spec` element type, so its elements may point at different structs
-   * (R-SPEC-4), and an overloaded function name picks the overload whose
-   * signature the target names (R-FN-7).
+   * (R-SPEC-4), an overloaded function name picks the overload whose
+   * signature the target names (R-FN-7), and an enum variant written without
+   * type arguments takes them from the target (R-ENUM-1).
    */
   public noteValueTarget(value: AST.Expression, target: AST.TypeNode): void {
     while (value.kind === "Group") value = value.expression;
+    if (value.kind === "Ternary") {
+      this.noteValueTarget(value.trueExpr, target);
+      this.noteValueTarget(value.falseExpr, target);
+      return;
+    }
+    if (value.kind === "Match") {
+      for (const { body } of value.arms) {
+        if (body.kind === "Block") this.matchBlockTargets.set(body, target);
+        else this.noteValueTarget(body, target);
+      }
+      return;
+    }
+    if (value.kind === "TupleLiteral") {
+      const tuple = this.resolveType(target);
+      if (tuple.kind === "TupleType" && !tuple.arrayDimensions?.length)
+        value.elements.forEach((element, index) => {
+          const type = tuple.types[index];
+          if (type) this.noteValueTarget(element, type);
+        });
+      return;
+    }
+    if (value.kind === "Call" || value.kind === "EnumStructVariant") {
+      this.enumValueTargets.set(value, target);
+      return;
+    }
+    if (value.kind === "Member") this.enumValueTargets.set(value, target);
     if (
       value.kind === "Identifier" ||
       value.kind === "Member" ||
@@ -711,10 +863,9 @@ export abstract class TypeCheckerBase {
       arrayDimensions: resolved.arrayDimensions.slice(1),
       location: value.location,
     };
-    if (element.arrayDimensions.length > 0) {
+    if (element.arrayDimensions.length > 0 || element.genericArgs.length > 0)
       for (const inner of value.elements) this.noteValueTarget(inner, element);
-      return;
-    }
+    if (element.arrayDimensions.length > 0) return;
     if (this.isSpecPointerType(element))
       this.specArrayLiteralTargets.set(value, element);
   }

@@ -56,7 +56,8 @@ frame main() ret int {
 
 ### Throwing Different Types
 
-You can throw values of any type:
+You can throw values of any type except arrays and tuples, including enums and
+lambdas:
 
 ```bpl
 extern printf(fmt: string, ...);
@@ -96,7 +97,8 @@ struct ErrorInfo {
 
 ### Type-Specific Catch
 
-Catch blocks specify the type of exception they handle:
+Catch blocks specify the type of exception they handle. A clause handles exactly
+that type: `catch (e: int)` does not catch a `uint` or a `long`.
 
 ```bpl
 extern printf(fmt: string, ...);

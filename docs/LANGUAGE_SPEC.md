@@ -313,10 +313,11 @@ global MAX: int = 100;
   tuple, function, slice, and generic types.
   Dimensions at an alias use wrap the aliased element shape: for
   `type Row = int[2];`, `Row[3]` is `int[3][2]` and `Row[]` is `int[][2]`.
-  A non-generic alias of a struct or enum also names it in expressions:
+  An alias of a struct or enum also names it in expressions:
   `Alias.new()` calls a static frame, `Alias.Variant` builds a variant, and
-  `Alias { field: value }` is a literal of the struct. The same forms work
-  through a module namespace (`lib.Alias { field: value }`).
+  `Alias { field: value }` is a literal of the struct. A generic alias takes
+  its type arguments there too (`Alias<int> { field: value }`). The same forms
+  work through a module namespace (`lib.Alias<int>.Variant`).
 
 ```bpl
 type ID = int;
@@ -655,7 +656,12 @@ struct Circle : Shape, Drawable, Named {
   `E.A`, `E.B(1, 2)`, and `E.C { x: 1 }`. Generic enums take explicit type
   arguments, `Option<int>.Some(1)`, which may be left out where the expected
   type supplies them: an annotated declaration, an assignment, a return, an
-  argument, or the other side of `==`. A tuple or struct variant is a value only
+  argument, a struct field or enum payload, or the other side of `==`. The
+  expected type also reaches the branches of a conditional, the arms of a match
+  and the elements of an array or tuple literal, and these supply type
+  arguments to each other. Otherwise the payload determines them, as in
+  `Option.Some(1)`; a variant whose arguments nothing determines is rejected
+  with `BPL_GENERIC_ARITY_MISMATCH`. A tuple or struct variant is a value only
   with its data: `E.B` alone is rejected with
   `BPL_ENUM_VARIANT_ARGUMENT_COUNT_MISMATCH`, except as a `switch` case label.
 - **[R-ENUM-2]** Enum values compare with `==` and `!=`. Enums do not convert
@@ -791,10 +797,11 @@ frame processFile(path: string) {
 
 - **[R-EXC-1]** `throw expression;` throws a value of any type except an array
   or tuple (`BPL_EXCEPTION_TYPE_UNSUPPORTED`), such as an
-  integer, `bool`, floating-point value, string, or struct.
+  integer, `bool`, floating-point value, string, struct, enum or callable.
 - **[R-EXC-2]** A `try` block is followed by one or more `catch` clauses.
   `catch (name: Type)` handles a thrown value whose type is exactly `Type`; a
-  parent-struct clause does not catch a child struct value. `catch` without a
+  parent-struct clause does not catch a child struct value, and an `int` clause
+  does not catch a `uint`. An alias is the same type. `catch` without a
   type handles any value. Clauses are tested in order. A catch observes writes
   made before the throw and by deferred cleanup during unwinding, including
   writes to local variables through pointers.

@@ -1,4 +1,5 @@
 import { mutateProgramTypes } from "../fuzz/typeMutation";
+import { generateEnumProgram } from "../fuzz/enumProgramGenerator";
 import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
 import {
@@ -33,6 +34,35 @@ describe("type-mutated programs", () => {
     );
     expect(kinds).toContain("typeMutated");
   });
+});
+
+describe("generated enum programs", () => {
+  test("cover generic variants and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateEnumProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^enum E\d<\w, \w>/m,
+      /return E\d\.V\d(\(|;| \{)/,
+      /\bA\d<.*>\.V\d/,
+      /\bthrow \w+;/,
+      /case E\d\.V\d:/,
+      /E\d\.V\d.*E\d\.V\d.* => /,
+    ]) {
+      expect(sources.some((source) => feature.test(source))).toBe(true);
+    }
+    const split = generateEnumProgram(createSeededRandom(2), { modules: true });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `enums-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
 });
 
 describe("generated standard library programs", () => {

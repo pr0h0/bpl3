@@ -33,6 +33,7 @@ import {
   BUILTIN_TYPE_REDEFINITION_CODE,
   ENUM_VARIANT_FIELD_TYPE_MISMATCH_CODE,
   ENUM_VARIANT_FIELD_UNKNOWN_CODE,
+  GENERIC_ARITY_MISMATCH_CODE,
   MATCH_EXHAUSTIVENESS_MISMATCH_CODE,
   MATCH_TUPLE_PATTERN_ARITY_MISMATCH_CODE,
   MATCH_TUPLE_PATTERN_TYPE_MISMATCH_CODE,
@@ -72,7 +73,7 @@ import {
 } from "./validators/FunctionAttributeValidator";
 
 // Import checker functions
-import { resolveAliasedAggregate } from "./AliasedAggregate";
+import { aliasMetaType, resolveAliasedAggregate } from "./AliasedAggregate";
 import {
   applyTypeArguments,
   constraintViolation,
@@ -863,6 +864,29 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
   public checkStatement(stmt: AST.Statement): void {
     if (!stmt) return;
+    const enclosing = this.openEnumValues;
+    this.openEnumValues = new Set();
+    try {
+      this.checkStatementKind(stmt);
+      const [open] = this.openEnumValues;
+      if (!open) return;
+      if (stmt.kind === "Return" && this.matchContext.length > 0) {
+        // The arm yields this value; the match's own context may settle it.
+        for (const value of this.openEnumValues) enclosing.add(value);
+        return;
+      }
+      throw new CompilerError(
+        "Cannot determine the type arguments of this enum value",
+        "Write them, as in `Option<int>.None`, or use the value where its type is declared.",
+        open.location,
+        GENERIC_ARITY_MISMATCH_CODE,
+      );
+    } finally {
+      this.openEnumValues = enclosing;
+    }
+  }
+
+  private checkStatementKind(stmt: AST.Statement): void {
     switch (stmt.kind) {
       case "VariableDecl":
         this.checkVariableDecl(stmt);
@@ -3204,7 +3228,9 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       aliased?.declaration ??
       (symbol?.kind === "Enum"
         ? (symbol.declaration as AST.EnumDecl)
-        : undefined);
+        : symbol &&
+          (aliasMetaType.call(this, symbol, expr.location)?.type
+            .resolvedDeclaration as AST.EnumDecl | undefined));
     if (enumDecl?.kind !== "EnumDecl") {
       if (symbol?.kind === "Module")
         throw new CompilerError(
@@ -3249,26 +3275,11 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     aliased?.type.genericArgs.forEach((argument, index) =>
       typeMap.set(enumDecl.genericParams[index]!.name, argument),
     );
-    const context = this.matchContext[this.matchContext.length - 1];
-    const contextualType = context?.expectedType;
-    if (
-      !expr.genericArgs &&
-      contextualType?.kind === "BasicType" &&
-      namesDeclaration(contextualType, enumDecl) &&
-      enumDecl.genericParams.length > 0
-    ) {
-      for (
-        let i = 0;
-        i < enumDecl.genericParams.length &&
-        i < contextualType.genericArgs.length;
-        i++
-      ) {
-        typeMap.set(
-          enumDecl.genericParams[i]!.name,
-          contextualType.genericArgs[i]!,
-        );
-      }
-    }
+    if (typeMap.size === 0)
+      this.enumTargetArguments(expr, enumDecl)?.forEach((argument, index) =>
+        typeMap.set(enumDecl.genericParams[index]!.name, argument),
+      );
+    const contextual = typeMap.size === enumDecl.genericParams.length;
 
     // Validate fields
     const expectedFields = new Map(
@@ -3290,6 +3301,11 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
 
       const expectedType = expectedFields.get(field.name)!;
+      if (contextual)
+        this.noteValueTarget(
+          field.value,
+          this.substituteType(expectedType, typeMap),
+        );
       const valueType = this.checkExpression(field.value);
       if (valueType && enumDecl.genericParams.length > 0) {
         inferEnumGenericArgsFromType(
@@ -3302,21 +3318,11 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       checkedFields.push({ field, expectedType, valueType });
     }
 
-    const genericArgs =
-      enumDecl.genericParams.length > 0 && typeMap.size > 0
-        ? enumDecl.genericParams.map(
-            (p) =>
-              typeMap.get(p.name) ||
-              ({
-                kind: "BasicType",
-                name: p.name,
-                genericArgs: [],
-                pointerDepth: 0,
-                arrayDimensions: [],
-                location: expr.location,
-              } as AST.TypeNode),
-          )
-        : [];
+    const known = typeMap.size === enumDecl.genericParams.length;
+    this.noteEnumArguments(expr, enumDecl, known);
+    const genericArgs = known
+      ? enumDecl.genericParams.map((param) => typeMap.get(param.name)!)
+      : [];
     expr.enumVariantInfo.genericArgs = genericArgs;
 
     for (const {
@@ -3361,6 +3367,21 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
     if (baseType.kind === "MetaType") {
       const innerType = baseType.type as AST.BasicTypeNode;
+      const { genericAlias } = baseType as { genericAlias?: Symbol };
+      if (genericAlias) {
+        const aggregate = resolveAliasedAggregate.call(
+          this,
+          genericAlias,
+          expr.genericArgs,
+          expr.location,
+        );
+        if (aggregate)
+          return {
+            kind: "MetaType",
+            type: { ...aggregate.type, location: expr.location },
+            location: expr.location,
+          };
+      }
       // Return MetaType with genericArgs applied
       return {
         kind: "MetaType",
@@ -4436,6 +4457,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       }
       // Push context for collecting return types
       this.matchContext.push({
+        expectedType: this.matchBlockTargets.get(body),
         inferredTypes: [],
         inferredValues: [],
         retainedScope: this.currentScope,

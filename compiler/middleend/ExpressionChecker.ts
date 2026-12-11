@@ -24,7 +24,7 @@ import {
 } from "./OverloadResolver";
 import { CaptureAnalyzer } from "./CaptureAnalyzer";
 import type { CheckerContext } from "./CheckerContext";
-import { resolveAliasedAggregate } from "./AliasedAggregate";
+import { aliasMetaType, resolveAliasedAggregate } from "./AliasedAggregate";
 import { selectFunctionReference } from "./FunctionReferences";
 import { checkAllPathsReturn } from "./StatementChecker";
 import {
@@ -516,17 +516,11 @@ export function checkIdentifier(
     } as any;
   }
   if (symbol.kind === "TypeAlias") {
-    // An alias is interchangeable with its type (R-DECL-4): a non-generic
-    // alias of a struct or enum reaches the aliased type's static members
-    // and variants (BUG-857).
-    const aggregate = resolveAliasedAggregate.call(this, symbol);
-    if (aggregate) {
-      return {
-        kind: "MetaType",
-        type: aggregate.type,
-        location: expr.location,
-      } as any;
-    }
+    // An alias is interchangeable with its type (R-DECL-4): an alias of a
+    // struct or enum reaches the aliased type's static members and variants
+    // (BUG-857).
+    const meta = aliasMetaType.call(this, symbol, expr.location);
+    if (meta) return meta as any;
   }
   if (symbol.kind === "Enum") {
     return {
@@ -567,6 +561,16 @@ export function checkIdentifier(
   return symbol.type;
 }
 
+/** Whether an expression may be an enum variant without type arguments. */
+function isBareVariant(value: AST.Expression): boolean {
+  while (value.kind === "Group") value = value.expression;
+  if (value.kind === "EnumStructVariant") return !value.genericArgs;
+  if (value.kind === "Call") value = value.callee;
+  return (
+    value.kind === "Member" && value.object.kind !== "GenericInstantiation"
+  );
+}
+
 /**
  * Check a binary expression
  */
@@ -574,12 +578,30 @@ export function checkBinary(
   this: CheckerContext,
   expr: AST.BinaryExpr,
 ): AST.TypeNode | undefined {
-  const leftType = this.checkExpression(expr.left);
-  const rightType = this.checkExpression(expr.right);
+  const op = expr.operator.type;
+  const comparesEquality =
+    op === TokenType.EqualEqual || op === TokenType.BangEqual;
+  let leftType: AST.TypeNode | undefined;
+  let rightType: AST.TypeNode | undefined;
+  if (comparesEquality && isBareVariant(expr.left)) {
+    // `E.V(1) == value`: the other operand supplies the type arguments.
+    rightType = this.checkExpression(expr.right);
+    if (rightType) this.noteValueTarget(expr.left, rightType);
+    leftType = this.checkExpression(expr.left);
+  } else {
+    leftType = this.checkExpression(expr.left);
+    if (leftType && comparesEquality && isBareVariant(expr.right))
+      this.noteValueTarget(expr.right, leftType);
+    rightType = this.checkExpression(expr.right);
+  }
+
+  if (comparesEquality) {
+    const types = [leftType, rightType];
+    this.settleEnumSiblings([expr.left, expr.right], types);
+    [leftType, rightType] = types;
+  }
 
   if (!leftType || !rightType) return undefined;
-
-  const op = expr.operator.type;
 
   // Skip operator overloads for ALL pointer comparisons (use direct pointer identity comparison)
   // When comparing pointers, we always want pointer identity, not dereferenced value equality
@@ -1172,7 +1194,11 @@ export function checkArrayLiteral(
   // (R-SPEC-4), so `[&circle, &square]` need not share one struct type.
   const specElement = this.specArrayLiteralTargets.get(expr);
 
-  const firstType = this.checkExpression(expr.elements[0]!);
+  const elementTypes = expr.elements.map((element) =>
+    this.checkExpression(element),
+  );
+  this.settleEnumSiblings(expr.elements, elementTypes);
+  const firstType = elementTypes[0];
   this.rejectOwningCopy(
     expr.elements[0]!,
     firstType,
@@ -1180,7 +1206,7 @@ export function checkArrayLiteral(
     expr.elements[0]!.location,
   );
   for (let i = 1; i < expr.elements.length; i++) {
-    const elemType = this.checkExpression(expr.elements[i]!);
+    const elemType = elementTypes[i];
     this.rejectOwningCopy(
       expr.elements[i]!,
       elemType,
@@ -1287,7 +1313,9 @@ export function checkStructLiteral(
     }
   }
 
-  const aliased = symbol && resolveAliasedAggregate.call(this, symbol);
+  const aliased =
+    symbol &&
+    resolveAliasedAggregate.call(this, symbol, expr.genericArgs, expr.location);
   const decl =
     symbol?.kind === "Struct"
       ? (symbol.declaration as AST.StructDecl)
@@ -1298,15 +1326,6 @@ export function checkStructLiteral(
       "Ensure the struct is defined.",
       expr.location,
       STRUCT_LITERAL_UNKNOWN_STRUCT_CODE,
-    );
-  }
-
-  if (aliased && (expr.genericArgs?.length ?? 0) > 0) {
-    throw new CompilerError(
-      `Type alias '${expr.structName}' expects 0 type arguments, but got ${expr.genericArgs!.length}`,
-      "Remove the type arguments.",
-      expr.location,
-      GENERIC_ARITY_MISMATCH_CODE,
     );
   }
 
@@ -1470,8 +1489,10 @@ export function checkTernary(
     );
   }
 
-  const thenType = this.checkExpression(expr.trueExpr);
-  const elseType = this.checkExpression(expr.falseExpr);
+  const branches = [expr.trueExpr, expr.falseExpr];
+  const branchTypes = branches.map((branch) => this.checkExpression(branch));
+  this.settleEnumSiblings(branches, branchTypes);
+  const [thenType, elseType] = branchTypes;
 
   // Like match arms, the branches join in one representation; codegen
   // converts each branch to it (BUG-425).
@@ -2389,6 +2410,12 @@ function checkMatchExprBody(
   }
 
   this.checkMatchExhaustiveness(expr, enumDecl, valueType);
+
+  // An arm whose variant lacks type arguments takes them from the others.
+  if (!expr.isStatementPosition) {
+    const settled = this.settleMatchArms(expr, yieldedValues);
+    if (settled) return settled;
+  }
 
   // Commit literal array plans only after every arm has a compatible result.
   if (resultType) this.contextualizeArrayLiteral(expr, resultType);

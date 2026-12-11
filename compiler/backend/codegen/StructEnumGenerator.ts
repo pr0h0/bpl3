@@ -661,9 +661,11 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
     return this.getTypeLayout(type).size * 8;
   }
 
-  protected generateEnum(decl: AST.EnumDecl, mangledName?: string) {
-    const enumName = mangledName || decl.name;
-
+  /**
+   * Emit the type of an enum and record its layout and variants. Function
+   * bodies need these, so they exist before any body is generated.
+   */
+  protected generateEnumType(decl: AST.EnumDecl, enumName: string): void {
     // Avoid re-emitting
     if (this.generatedStructs.has(enumName)) return;
     this.generatedStructs.add(enumName);
@@ -706,6 +708,11 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
       variantInfo.set(v.name, { index: i, dataType: v.dataType });
     });
     this.enumVariants.set(enumName, variantInfo);
+  }
+
+  protected generateEnum(decl: AST.EnumDecl, mangledName?: string) {
+    const enumName = mangledName || decl.name;
+    this.generateEnumType(decl, enumName);
 
     // Generate methods
     // Only generate methods for non-generic enums.

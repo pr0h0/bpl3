@@ -222,14 +222,14 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
           this.emit(
             `  store ${targetTypeStr} ${value}, ${targetTypeStr}* ${localVar}`,
           );
-        } else if (targetTypeStr.startsWith("%struct.")) {
-          // Convert i64 pointer back to struct pointer
+        } else if (this.isBoxedException(targetTypeStr)) {
+          // Convert i64 back to a pointer to the heap box
           const structPtr = this.newRegister();
           this.emit(
             `  ${structPtr} = inttoptr i64 ${valI64} to ${targetTypeStr}*`,
           );
 
-          // Load struct from heap
+          // Load the value from the heap
           const structVal = this.newRegister();
           this.emit(
             `  ${structVal} = load ${targetTypeStr}, ${targetTypeStr}* ${structPtr}`,
@@ -285,7 +285,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         // recorded type, so the binding needs one like any other local.
         this.localTypes.set(clause.variable!, clause.type!);
       }
-      // A catch-all binds nothing; release a boxed struct payload.
+      // A catch-all binds nothing; release a boxed payload.
       if (isCatchAll) {
         const tagged = this.newRegister();
         const boxed = this.newRegister();
@@ -373,7 +373,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     this.emit(`  store i32 ${typeId}, i32* @exception_type`);
 
     // 3. Store Value
-    // For structs, allocate on heap and store pointer. For primitives, store directly as i64.
+    // Aggregates go into a heap box, stored by pointer. Scalars are stored directly as i64.
     if (typeStr === "double" || typeStr === "float") {
       const bitsType = typeStr === "float" ? "i32" : "i64";
       let bits = this.newRegister();
@@ -384,8 +384,8 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
         bits = extended;
       }
       this.emit(`  store i64 ${bits}, i64* @exception_value`);
-    } else if (typeStr.startsWith("%struct.")) {
-      // Calculate size of struct
+    } else if (this.isBoxedException(typeStr)) {
+      // Calculate size of the value
       // Create sizePtrReg first so it gets a lower register number
       const sizePtrReg = this.newRegister();
       const sizeReg = this.newRegister();
@@ -398,11 +398,11 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
       const heapPtrVoid = this.newRegister();
       this.emit(`  ${heapPtrVoid} = call i8* @malloc(i64 ${sizeReg})`);
 
-      // Cast to struct pointer
+      // Cast to a pointer to the value
       const heapPtr = this.newRegister();
       this.emit(`  ${heapPtr} = bitcast i8* ${heapPtrVoid} to ${typeStr}*`);
 
-      // Store struct value directly to heap (val is already a struct value)
+      // Store the value directly to the heap
       this.emit(`  store ${typeStr} ${val}, ${typeStr}* ${heapPtr}`);
 
       // Store pointer as i64 in exception_value
@@ -447,7 +447,7 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
 
     // Check if it is an Error type (or inherits from it)
     let isError = false;
-    if (type?.kind === "BasicType") {
+    if (type?.kind === "BasicType" && type.pointerDepth === 0) {
       const structName = type.name;
 
       const checkInheritance = (name: string): boolean => {

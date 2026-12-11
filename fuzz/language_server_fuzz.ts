@@ -51,6 +51,7 @@ import {
   readFuzzModules,
 } from "./moduleProgramGenerator";
 import { generateSpecProgram } from "./specProgramGenerator";
+import { generateEnumProgram } from "./enumProgramGenerator";
 import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
@@ -427,10 +428,13 @@ async function checkDocument(
  */
 function checkModuleRenames(rng: () => number): void {
   const int = (max: number) => Math.floor(rng() * (max + 1));
+  const generator = int(3);
   const { source } =
-    rng() < 0.5
-      ? generateModuleProgram(rng)
-      : generateSpecProgram(rng, { modules: true });
+    generator === 0
+      ? generateSpecProgram(rng, { modules: true })
+      : generator === 1
+        ? generateEnumProgram(rng, { modules: true })
+        : generateModuleProgram(rng);
   current.source = source;
   const directory = mkdtempSync(join(workDir, "modules-"));
   const main = source.slice(0, source.indexOf(MODULE_MARKER));

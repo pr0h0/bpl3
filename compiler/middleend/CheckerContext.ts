@@ -15,6 +15,29 @@ export interface CheckerContext {
   matchYieldValues: WeakMap<AST.BlockStmt, AST.Expression[]>;
   specArrayLiteralTargets: WeakMap<AST.ArrayLiteralExpr, AST.BasicTypeNode>;
   noteValueTarget(value: AST.Expression, target: AST.TypeNode): void;
+  matchBlockTargets: WeakMap<AST.BlockStmt, AST.TypeNode>;
+  enumTargetArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+  ): AST.TypeNode[] | undefined;
+  noteEnumArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+    known: boolean,
+  ): void;
+  settleEnumValue(
+    value: AST.Expression,
+    type: AST.TypeNode | undefined,
+    target: AST.TypeNode | undefined,
+  ): AST.TypeNode | undefined;
+  settleMatchArms(
+    match: AST.MatchExpr,
+    yielded: readonly AST.Expression[],
+  ): AST.TypeNode | undefined;
+  settleEnumSiblings(
+    values: readonly AST.Expression[],
+    types: (AST.TypeNode | undefined)[],
+  ): void;
   instantiatedGenericReferences: WeakSet<AST.Expression>;
   functionValueTargets: WeakMap<
     AST.Expression,

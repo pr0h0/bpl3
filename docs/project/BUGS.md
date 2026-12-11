@@ -4,6 +4,56 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-904: A generic alias could not name its type in every expression
+
+**Status**: Fixed
+
+With `type Pair<T> = Box<T>;`, `Pair<int> { v: 1 }` was an unknown struct,
+although `Pair<int>.make(1)` worked, and through a module namespace
+`lib.Pair<int>.make(1)` and `lib.Maybe<int>.Some(1)` were rejected with "Cannot
+apply 1 generic arguments to 'Box<T>'". A generic alias now names its struct or
+enum wherever the type itself does.
+
+### BUG-903: Enum variants without type arguments failed in generic code
+
+**Status**: Fixed
+
+R-ENUM-1 lets the expected type supply the type arguments of a variant, but the
+checker took them from the payload and only patched a few cases afterwards.
+When the payload did not mention every parameter, as in
+`frame ok<T, E>(v: T) ret Result<T, E> { return Result.Ok(v); }`, the compiler
+crashed ("undefined is not an object"); a unit variant returned from a generic
+function, passed as an argument or used in a conditional or match arm failed in
+LLVM ("Cannot allocate unsized type"); and `f(Option.Some(5))` was not accepted
+for an `Option<long>` parameter. A variant now receives its expected type before
+it is checked, in every position the spec lists. One that nothing determines is
+reported as such.
+
+### BUG-902: `catch` did not tell `int` from `uint`
+
+**Status**: Fixed
+
+A clause handles exactly its own type (R-EXC-2), but the comparison used LLVM
+types, so `catch (e: int)` also caught a `uint`, `catch (e: char)` a `uchar`,
+and `catch (e: *int)` a `*uint`. An uncaught pointer to an `Error` is now
+reported as any other uncaught pointer.
+
+### BUG-901: Enums and lambdas could not be thrown
+
+**Status**: Fixed
+
+R-EXC-1 allows throwing any type except arrays and tuples, but throwing an enum
+ended in "Unsupported cast from %enum.E to i64" and a lambda failed likewise:
+only structs were carried in a heap box. Every aggregate now is.
+
+### BUG-900: An enum declared after the code that matches it was not found
+
+**Status**: Fixed
+
+`match` on a non-generic enum declared later in the file failed with "Cannot
+match on non-enum type 'E'", and `==` on one compared no payload bytes. Enum
+layouts are now emitted before any function body.
+
 ### BUG-899: Renaming a local in the editor changed a lambda's parameter uses
 
 **Status**: Fixed

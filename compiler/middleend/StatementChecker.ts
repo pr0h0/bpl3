@@ -818,12 +818,12 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
     return;
   }
 
-  if (
-    stmt.value &&
-    this.currentFunctionReturnType &&
+  // Inside a match arm a return yields the arm's value.
+  const valueTarget =
     this.matchContext.length === 0
-  )
-    this.noteValueTarget(stmt.value, this.currentFunctionReturnType);
+      ? this.currentFunctionReturnType
+      : this.matchContext[this.matchContext.length - 1]!.expectedType;
+  if (stmt.value && valueTarget) this.noteValueTarget(stmt.value, valueTarget);
   let returnType = stmt.value
     ? this.checkExpression(stmt.value)
     : this.makeVoidType();
@@ -1577,26 +1577,6 @@ export function checkVariableDecl(
 
     if (initType) {
       if (declaredType) {
-        // Infer generic arguments for enum variants if target type has them
-        if (
-          declaredType.kind === "BasicType" &&
-          declaredType.genericArgs.length > 0 &&
-          initType.kind === "BasicType" &&
-          namesSameType(initType, declaredType) &&
-          (!initType.genericArgs || initType.genericArgs.length === 0)
-        ) {
-          // Check if initializer is an enum variant
-          const enumVariantInfo = (decl.initializer as any).enumVariantInfo;
-          if (enumVariantInfo) {
-            // Update generic args
-            enumVariantInfo.genericArgs = declaredType.genericArgs;
-            // Also update initType to match declaredType
-            initType = declaredType;
-            // Update resolvedType on initializer
-            decl.initializer.resolvedType = declaredType;
-          }
-        }
-
         const resolvedInit =
           decl.initializer.resolvedType ?? this.resolveType(initType);
         const resolvedDecl = declaredType;

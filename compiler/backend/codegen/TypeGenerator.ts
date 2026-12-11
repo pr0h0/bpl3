@@ -985,21 +985,29 @@ export abstract class TypeGenerator extends StructEnumGenerator {
   }
 
   protected getTypeIdFromNode(type: AST.TypeNode): number {
-    const typeName = this.resolveType(type); // Get LLVM type name as key
-
-    // Primitives
-    if (typeName === "i32") return 1;
-    if (typeName === "i1") return 2;
-    if (typeName === "double") return 3;
-    if (typeName === "i8*") return 4;
-
-    if (!this.typeIdMap.has(typeName)) {
-      this.typeIdMap.set(typeName, this.nextTypeId++);
+    const llvmType = this.resolveType(type);
+    // A clause handles exactly its own type. Named types have their own LLVM
+    // name; scalars, pointers to them and callables that differ only in the
+    // source language, such as int and uint, share an LLVM type.
+    const key = llvmType.startsWith("%")
+      ? llvmType
+      : this.mangleType(this.resolveInstantiatedValueType(type));
+    let id = this.typeIdMap.get(key);
+    if (id === undefined) {
+      id = this.nextTypeId++;
+      this.typeIdMap.set(key, id);
     }
-    const id = this.typeIdMap.get(typeName)!;
-    // Thrown structs travel in a heap box; the tag lets every handler,
+    // Thrown aggregates travel in a heap box; the tag lets every handler,
     // including catch-alls, release it.
-    return typeName.startsWith("%struct.") ? id | BOXED_EXCEPTION_TYPE : id;
+    return this.isBoxedException(llvmType) ? id | BOXED_EXCEPTION_TYPE : id;
+  }
+
+  /**
+   * Structs, enums and fat pointers do not fit the 64-bit exception slot, so
+   * a throw carries them in a heap box. Pointers and scalars travel directly.
+   */
+  protected isBoxedException(llvmType: string): boolean {
+    return /^[%{]/.test(llvmType) && !llvmType.endsWith("*");
   }
 
   protected getAllStructFields(decl: AST.StructDecl): AST.StructField[] {
@@ -1207,6 +1215,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
           name = "u32";
           break;
         case "float":
+        case "f64":
           name = "double";
           break;
         case "bool":
@@ -1992,7 +2001,16 @@ export abstract class TypeGenerator extends StructEnumGenerator {
         type.resolvedDeclaration?.kind === "TypeAlias"
           ? type.resolvedDeclaration
           : this.typeAliasMap.get(type.name);
-      if (!alias || visiting.has(alias)) return type;
+      if (!alias) {
+        if (type.genericArgs.length === 0) return type;
+        return {
+          ...type,
+          genericArgs: type.genericArgs.map((argument) =>
+            this.resolveInstantiatedValueType(argument, visiting),
+          ),
+        };
+      }
+      if (visiting.has(alias)) return type;
       const argumentsMap = new Map<string, AST.TypeNode>();
       alias.genericParams.forEach((parameter, index) => {
         const argument = type.genericArgs[index];
