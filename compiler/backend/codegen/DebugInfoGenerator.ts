@@ -147,6 +147,18 @@ export class DebugInfoGenerator {
     return id;
   }
 
+  /** A block with variables of its own inside a function or another block. */
+  public createLexicalBlock(
+    scopeId: number,
+    fileId: number,
+    line: number,
+    column: number,
+  ): number {
+    return this.addNode(
+      `distinct !DILexicalBlock(scope: !${scopeId}, file: !${fileId}, line: ${line}, column: ${column})`,
+    );
+  }
+
   public createSubroutineType(
     returnTypeId: number,
     paramTypeIds: number[],
@@ -202,31 +214,21 @@ export class DebugInfoGenerator {
     return this.addNode(exprContent);
   }
 
-  public createAutoVariable(
-    name: string,
-    fileId: number,
-    line: number,
-    typeId: number,
-    scopeId: number,
-  ): number {
-    // !12 = !DILocalVariable(name: "a", scope: !5, file: !1, line: 2, type: !4)
+  /** A local variable, or a parameter when it has an argument number. */
+  public createLocalVariable(options: {
+    name: string;
+    argument?: number;
+    fileId: number;
+    line: number;
+    typeId: number;
+    scopeId: number;
+  }): number {
+    const { name, argument, fileId, line, typeId, scopeId } = options;
     const type = typeId === 0 ? "null" : `!${typeId}`;
-    const content = `!DILocalVariable(name: "${name}", scope: !${scopeId}, file: !${fileId}, line: ${line}, type: ${type})`;
-    return this.addNode(content);
-  }
-
-  public createParameterVariable(
-    name: string,
-    argIndex: number,
-    fileId: number,
-    line: number,
-    typeId: number,
-    scopeId: number,
-  ): number {
-    // !13 = !DILocalVariable(name: "p", arg: 1, scope: !5, file: !1, line: 1, type: !4)
-    const type = typeId === 0 ? "null" : `!${typeId}`;
-    const content = `!DILocalVariable(name: "${name}", arg: ${argIndex}, scope: !${scopeId}, file: !${fileId}, line: ${line}, type: ${type})`;
-    return this.addNode(content);
+    const arg = argument === undefined ? "" : ` arg: ${argument},`;
+    return this.addNode(
+      `!DILocalVariable(name: "${name}",${arg} scope: !${scopeId}, file: !${fileId}, line: ${line}, type: ${type})`,
+    );
   }
 
   public generateMetadataOutput(): string[] {

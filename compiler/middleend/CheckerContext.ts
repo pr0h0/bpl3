@@ -187,7 +187,6 @@ export interface CheckerContext {
   checkMatchExhaustiveness(
     expr: AST.MatchExpr,
     enumDecl: AST.EnumDecl | undefined,
-    valueType?: AST.TypeNode,
   ): void;
   checkPattern(
     pattern: AST.Pattern,

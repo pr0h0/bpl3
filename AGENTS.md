@@ -191,11 +191,11 @@ is an error except as a `switch` case label.
 - **Literals**: `0`, `-1`, `3.14`, `true`, `"hello"`, `'A'`, of the matched
   value's type (an integer literal must fit it)
 - **Identifiers**: `x`, `n` (binds matched value)
-- **Tuples**: `(a, b)`, `(0, y)`, `(x, y, z)`
+- **Tuples**: `(a, b)`, `(0, y)`, `(E.V(x), _)`
 - **Enum variants**: `E.V`, `E.V(a, b)`, `E.V { field: x }`; payloads and
   fields may hold nested patterns (`E.V { field: F.W(y) }`)
 - **Wildcards**: `_` (matches anything)
-- **Guards**: `pattern if condition`
+- **Guards**: `pattern if condition`, on any pattern, including literals and `_`
 
 **Exhaustiveness:** an enum match must cover every variant (nested patterns
 count) or end with `_`; an identifier cannot be the catch-all arm of an enum

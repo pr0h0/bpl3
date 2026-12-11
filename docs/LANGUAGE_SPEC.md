@@ -936,13 +936,17 @@ try {
 
 - **[R-MATCH-1]** `match (value) { pattern => expression, ... }` is an
   expression. Arms are tested in order, and the first arm whose pattern matches
-  and whose optional `if` guard is true is selected.
+  and whose optional `if` guard is true is selected. Every pattern may have a
+  guard, including literals and `_`; it runs only when the pattern matches, and
+  it can use the variables the pattern binds. A false guard continues with the
+  next arm.
 - **[R-MATCH-2]** Patterns are literals (`0`, `3.14`, `true`, `"hello"`,
   `'A'`), identifiers that bind the matched value (`_x` is a binding like any
   other; only `_` alone is the wildcard), `_`, tuple patterns such as
   `(0, y)`, and enum patterns `E.V`, `E.V(a, b)`, and `E.V { field: name }`.
-  Sub-patterns nest: a tuple-variant payload or a struct-variant field may be
-  any pattern, as in `Scene.Single { shape: Shape.Circle { radius: 0, shade: _ }, label: l }`.
+  Sub-patterns nest: a tuple element, a tuple-variant payload or a
+  struct-variant field may be any pattern, as in `(Option.Some(x), 0)` and
+  `Scene.Single { shape: Shape.Circle { radius: 0, shade: _ }, label: l }`.
   Generic enum patterns may be written `Option<int>.Some(x)` or
   `Option.Some(x)`. A number literal pattern may be negative (`-1`, `-0.5`).
   A literal pattern must have the matched value's type: an integer literal
@@ -955,7 +959,8 @@ try {
 - **[R-MATCH-3]** An enum match must cover every variant or include a
   catch-all arm. Other matches must include an unguarded `_` or identifier
   arm, unless their unguarded arms cover every value of a finite type, such as
-  `true` and `false` on a `bool` or every combination of a tuple of `bool`s.
+  `true` and `false` on a `bool` or every combination of a tuple of `bool`s and
+  enum variants.
   Guarded arms do not count toward exhaustiveness. Arms with sub-patterns
   cover a variant together: `E.V(true)` and `E.V(false)` cover `E.V`, while
   `E.V(1, y)` alone does not; struct-variant fields count the same way. The catch-all arm of an enum match is `_`; an
@@ -1085,8 +1090,10 @@ import * as std from "std";
   Without it, the block clobbers memory and flags plus every register named in
   the assembly text.
 - **[R-ASM-6]** Every `(name)`, `(=name)`, and `(&name)` operand must name a
-  local or global variable in scope. An output operand cannot name a constant
-  (`BPL_ASSIGNMENT_TARGET_CONSTANT`).
+  local or global variable in scope, which includes parameters, variables bound
+  by a pattern or a `catch` clause, and variables captured by a lambda. An
+  output operand cannot name a constant (`BPL_ASSIGNMENT_TARGET_CONSTANT`) or a
+  captured variable (`BPL_CAPTURED_VALUE_ASSIGNED`).
 
 <!-- bpl-doc: arch=x64 -->
 

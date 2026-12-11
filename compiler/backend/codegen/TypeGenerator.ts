@@ -1,6 +1,6 @@
 import { PRIMITIVE_TYPES, getPrimitiveType } from "../../common/PrimitiveTypes";
 import type { AST } from "../..";
-import { CompilerError } from "../../common/CompilerError";
+import { CompilerError, type SourceLocation } from "../../common/CompilerError";
 import { codeGenLog } from "../../common/Logger";
 import type { DebugInfoGenerator } from "./DebugInfoGenerator";
 import { DebugTypes } from "./DebugTypes";
@@ -383,6 +383,67 @@ export abstract class TypeGenerator extends StructEnumGenerator {
         ? this.substituteType(type, this.currentTypeMap)
         : type,
     );
+  }
+
+  /**
+   * Tells debuggers where a variable of the current scope is stored.
+   * `argument` is the number of a parameter. Storage that holds the address of
+   * the variable instead of its value is marked with `indirect`.
+   */
+  protected describeLocal(
+    variable: {
+      name: string;
+      llvmType: string;
+      address: string;
+      type: AST.TypeNode;
+      location: SourceLocation;
+    },
+    { argument, indirect }: { argument?: number; indirect?: boolean } = {},
+  ): void {
+    if (!this.generateDwarf || this.currentSubprogramId === -1) return;
+    const { name, llvmType, address, type, location } = variable;
+    const line = location.startLine;
+    const id = this.debugInfoGenerator.createLocalVariable({
+      name,
+      argument,
+      fileId: this.debugInfoGenerator.getFileNodeId(
+        location.file || this.currentFilePath,
+      ),
+      line,
+      typeId: this.getDwarfTypeId(type),
+      scopeId: this.currentDebugScopeId,
+    });
+    const locationId = this.debugInfoGenerator.createLocation(
+      line,
+      location.startColumn || 0,
+      this.currentDebugScopeId,
+    );
+    this.emit(
+      `  call void @llvm.dbg.declare(metadata ${llvmType}* ${address}, metadata !${id}, metadata !DIExpression(${indirect ? "DW_OP_deref" : ""})), !dbg !${locationId}`,
+    );
+  }
+
+  /**
+   * Runs `generate` with a debugger scope of its own, so that a debugger
+   * knows which of several variables with one name is meant at each place.
+   */
+  protected withDebugScope<T>(location: SourceLocation, generate: () => T): T {
+    if (!this.generateDwarf || this.currentSubprogramId === -1)
+      return generate();
+    const outer = this.currentDebugScopeId;
+    this.currentDebugScopeId = this.debugInfoGenerator.createLexicalBlock(
+      outer,
+      this.debugInfoGenerator.getFileNodeId(
+        location.file || this.currentFilePath,
+      ),
+      location.startLine,
+      location.startColumn || 0,
+    );
+    try {
+      return generate();
+    } finally {
+      this.currentDebugScopeId = outer;
+    }
   }
 
   /** Describes the types that debug information mentions by name so far. */

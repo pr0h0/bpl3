@@ -31,6 +31,7 @@ import {
 } from "./moduleProgramGenerator";
 import { generateSpecProgram } from "./specProgramGenerator";
 import { generateEnumProgram } from "./enumProgramGenerator";
+import { generateMatchProgram } from "./matchProgramGenerator";
 import { generateOwnershipProgram } from "./ownershipProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
@@ -1446,7 +1447,8 @@ export function generateFuzzInput(
         generateSpecProgram,
         generateEnumProgram,
         generateOwnershipProgram,
-      ][Math.floor(iteration / 12) % 3]!;
+        generateMatchProgram,
+      ][Math.floor(iteration / 12) % 4]!;
       source = generate(rng, {
         wasm: options.wasm,
         modules: iteration % 12 === 11,

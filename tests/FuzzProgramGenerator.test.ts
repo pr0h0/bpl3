@@ -1,5 +1,6 @@
 import { mutateProgramTypes } from "../fuzz/typeMutation";
 import { generateEnumProgram } from "../fuzz/enumProgramGenerator";
+import { generateMatchProgram } from "../fuzz/matchProgramGenerator";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
 import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
@@ -60,6 +61,44 @@ describe("generated enum programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `enums-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated match programs", () => {
+  test("guard every kind of pattern and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateMatchProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^ *\d+ if /m,
+      /^ *_ if /m,
+      /^ *\((\w+, )*\d+(, \w+)*\) if /m,
+      /^ *E\d\.V\d\(.*\d.*\) if /m,
+      /^ *E\d\.V\d \{ x: \w+.*\} if /m,
+      /^ *\(.*E\d\.V\d.*\) (if .*)?=> /m,
+      /=> match \(/,
+      /^ *break;$/m,
+      /^ *continue;$/m,
+      /^ *defer \{$/m,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateMatchProgram(createSeededRandom(2), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `matches-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

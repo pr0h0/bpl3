@@ -683,7 +683,8 @@ match (pair) {
 
 ### Pattern Guards
 
-Add conditional logic to patterns with `if`:
+Add conditional logic to any pattern with `if`. A guard runs only when its
+pattern matches, and when it is false the next arm is tried:
 
 ```bpl
 match (n) {
@@ -691,6 +692,13 @@ match (n) {
     x if x == 0 => printf("Zero\n"),
     x if x > 0 && x < 100 => printf("Small positive\n"),
     _ => printf("Large positive\n"),
+};
+
+# Guards on literals and on `_`
+match (n) {
+    0 if strict => printf("Zero is not allowed\n"),
+    _ if verbose => printf("Checked %d\n", n),
+    _ => {},
 };
 
 # Complex guards with tuple patterns

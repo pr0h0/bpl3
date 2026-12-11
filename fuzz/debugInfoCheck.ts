@@ -307,10 +307,24 @@ export function checkDebugInfo(llvmIR: string): string[] {
     const name = /\bname: "([^"]*)"/.exec(node)?.[1] ?? id;
     checker.check(types.parse(storage), /\btype: (!\d+)/.exec(node)?.[1], name);
   };
+  const scopes = new Map<string, string>();
   for (const match of llvmIR.matchAll(
-    /call void @llvm\.dbg\.declare\(metadata (.*)\* %[^ ,]+, metadata (!\d+),/g,
-  ))
-    variable(match[1]!, match[2]!);
+    /call void @llvm\.dbg\.declare\(metadata (.*)\* %[^ ,]+, metadata (!\d+), metadata !DIExpression\(([^)]*)\)/g,
+  )) {
+    // Storage that is dereferenced first holds the variable's address.
+    const [, storage, id, operations] = match;
+    variable(
+      operations === "DW_OP_deref" ? storage!.replace(/\*$/, "") : storage!,
+      id!,
+    );
+    // A debugger shows only one of two variables with the same name and scope.
+    const node = nodes.get(id!) ?? "";
+    const name = /\bname: "([^"]*)"/.exec(node)?.[1];
+    const key = `${name} in ${/\bscope: (!\d+)/.exec(node)?.[1]}`;
+    if (scopes.has(key))
+      checker.problems.push(`${name}: declared twice in one debugger scope`);
+    scopes.set(key, id!);
+  }
   for (const match of llvmIR.matchAll(
     /^@[^ ]+ = (?:global|constant) (.*), !dbg (!\d+)$/gm,
   )) {

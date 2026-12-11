@@ -29,7 +29,6 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
       type: AST.TypeNode;
     }[],
   ): void;
-  protected abstract withTemporaries<T>(run: () => T): T;
   protected abstract getDestroyThunk(
     type: AST.TypeNode,
     location: AST.ASTNode["location"],
@@ -163,8 +162,6 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
 
     for (let i = 0; i < stmt.catchClauses.length; i++) {
       const clause = stmt.catchClauses[i]!;
-      let caughtStorage:
-        { name: string; address: string; type: AST.TypeNode }[] | undefined;
       const labels = clauseLabels[i]!;
       const isCatchAll = clause.type === null;
 
@@ -193,152 +190,9 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
 
       this.emit(`${labels.body}:`);
 
-      const binding =
-        !isCatchAll && clause.variable
-          ? {
-              name: clause.variable,
-              hadLocal: this.locals.has(clause.variable),
-              pointer: this.localPointers.get(clause.variable),
-              type: this.localTypes.get(clause.variable),
-            }
-          : undefined;
-      if (!isCatchAll) {
-        // Bind variable for typed catch
-        const targetTypeStr = this.resolveType(clause.type!);
-        const valI64 = this.newRegister();
-        this.emit(`  ${valI64} = load i64, i64* @exception_value`);
-
-        // Floating payloads are transported as bits, never numeric integers.
-        if (targetTypeStr === "double" || targetTypeStr === "float") {
-          let bits = valI64;
-          const bitsType = targetTypeStr === "float" ? "i32" : "i64";
-          if (bitsType === "i32") {
-            bits = this.newRegister();
-            this.emit(`  ${bits} = trunc i64 ${valI64} to i32`);
-          }
-          const value = this.newRegister();
-          this.emit(
-            `  ${value} = bitcast ${bitsType} ${bits} to ${targetTypeStr}`,
-          );
-          const localVar = this.allocateStack(clause.variable!, targetTypeStr);
-          this.emit(
-            `  store ${targetTypeStr} ${value}, ${targetTypeStr}* ${localVar}`,
-          );
-        } else if (this.isBoxedException(targetTypeStr)) {
-          // Convert i64 back to a pointer to the heap box
-          const structPtr = this.newRegister();
-          this.emit(
-            `  ${structPtr} = inttoptr i64 ${valI64} to ${targetTypeStr}*`,
-          );
-
-          // Load the value from the heap
-          const structVal = this.newRegister();
-          this.emit(
-            `  ${structVal} = load ${targetTypeStr}, ${targetTypeStr}* ${structPtr}`,
-          );
-
-          // Allocate local and store
-          const localVar = this.allocateStack(clause.variable!, targetTypeStr);
-          this.emit(
-            `  store ${targetTypeStr} ${structVal}, ${targetTypeStr}* ${localVar}`,
-          );
-          // The binding holds the value now; release the throw's heap box.
-          const boxVoid = this.newRegister();
-          this.emit(
-            `  ${boxVoid} = bitcast ${targetTypeStr}* ${structPtr} to i8*`,
-          );
-          this.emit(`  call void @free(i8* ${boxVoid})`);
-
-          // The handler holds the only copy of the caught value once the
-          // exception storage is released, so the binding owns it.
-          if (this.ownsAutoDestroy(clause.type!)) {
-            caughtStorage = [
-              {
-                name: clause.variable!,
-                address: localVar,
-                type: clause.type!,
-              },
-            ];
-          }
-        } else {
-          // For primitive types, cast to i64
-          const convertedVal = this.emitCast(
-            valI64,
-            "i64",
-            targetTypeStr,
-            {
-              kind: "BasicType",
-              name: "i64",
-              genericArgs: [],
-              pointerDepth: 0,
-              arrayDimensions: [],
-              location: clause.location,
-            } as AST.BasicTypeNode,
-            clause.type!,
-          );
-
-          // Allocate local
-          const localVar = this.allocateStack(clause.variable!, targetTypeStr);
-          this.emit(
-            `  store ${targetTypeStr} ${convertedVal}, ${targetTypeStr}* ${localVar}`,
-          );
-        }
-        // Deferred code and lambdas in the clause capture locals by their
-        // recorded type, so the binding needs one like any other local.
-        this.localTypes.set(clause.variable!, clause.type!);
-      }
-      // A catch-all binds nothing; release a boxed payload.
-      if (isCatchAll) {
-        const tagged = this.newRegister();
-        const boxed = this.newRegister();
-        const freeLabel = this.newLabel(`catch.free.${i}`);
-        const keepLabel = this.newLabel(`catch.freed.${i}`);
-        this.emit(
-          `  ${tagged} = and i32 ${exceptionTypeReg}, ${BOXED_EXCEPTION_TYPE}`,
-        );
-        this.emit(`  ${boxed} = icmp ne i32 ${tagged}, 0`);
-        this.emit(`  br i1 ${boxed}, label %${freeLabel}, label %${keepLabel}`);
-        this.emit(`${freeLabel}:`);
-        const boxBits = this.newRegister();
-        const boxVoid = this.newRegister();
-        this.emit(`  ${boxBits} = load i64, i64* @exception_value`);
-        this.emit(`  ${boxVoid} = inttoptr i64 ${boxBits} to i8*`);
-        if (this.hasDestructors()) {
-          this.needsDropHelper = true;
-          this.emit(
-            `  call void @__bpl_drop_exception(i32 ${exceptionTypeReg}, i8* ${boxVoid})`,
-          );
-        } else {
-          this.emit(`  call void @free(i8* ${boxVoid})`);
-        }
-        this.emit(`  br label %${keepLabel}`);
-        this.emit(`${keepLabel}:`);
-      }
-
-      this.generateBlock(
-        clause.body,
-        false,
-        false,
-        false,
-        undefined,
-        caughtStorage,
+      this.withDebugScope(clause.location, () =>
+        this.generateCatchBody(clause, exceptionTypeReg, i),
       );
-      if (binding) {
-        // The binding is scoped to the clause; restore any outer local of
-        // the same name.
-        if (binding.hadLocal) this.locals.add(binding.name);
-        else this.locals.delete(binding.name);
-        if (binding.pointer !== undefined) {
-          this.localPointers.set(binding.name, binding.pointer);
-        } else {
-          this.localPointers.delete(binding.name);
-        }
-        if (binding.type !== undefined) {
-          this.localTypes.set(binding.name, binding.type);
-        } else {
-          this.localTypes.delete(binding.name);
-        }
-      }
       if (!this.isTerminator(this.output[this.output.length - 1] || "")) {
         hasContinuation = true;
         this.emit(`  br label %${endLabel}`);
@@ -357,6 +211,170 @@ export abstract class ExceptionGenerator extends ExpressionGenerator {
     this.emit(`${endLabel}:`);
     if (!hasContinuation) {
       this.emit(`  unreachable`);
+    }
+  }
+
+  /** Binds the caught value, if the clause names it, and runs the clause. */
+  private generateCatchBody(
+    clause: AST.CatchClause,
+    exceptionTypeReg: string,
+    i: number,
+  ): void {
+    const isCatchAll = clause.type === null;
+    let caughtStorage:
+      { name: string; address: string; type: AST.TypeNode }[] | undefined;
+    const binding =
+      !isCatchAll && clause.variable
+        ? {
+            name: clause.variable,
+            hadLocal: this.locals.has(clause.variable),
+            pointer: this.localPointers.get(clause.variable),
+            type: this.localTypes.get(clause.variable),
+          }
+        : undefined;
+    if (!isCatchAll) {
+      // Bind variable for typed catch
+      const targetTypeStr = this.resolveType(clause.type!);
+      const valI64 = this.newRegister();
+      this.emit(`  ${valI64} = load i64, i64* @exception_value`);
+
+      // Floating payloads are transported as bits, never numeric integers.
+      if (targetTypeStr === "double" || targetTypeStr === "float") {
+        let bits = valI64;
+        const bitsType = targetTypeStr === "float" ? "i32" : "i64";
+        if (bitsType === "i32") {
+          bits = this.newRegister();
+          this.emit(`  ${bits} = trunc i64 ${valI64} to i32`);
+        }
+        const value = this.newRegister();
+        this.emit(
+          `  ${value} = bitcast ${bitsType} ${bits} to ${targetTypeStr}`,
+        );
+        const localVar = this.allocateStack(clause.variable!, targetTypeStr);
+        this.emit(
+          `  store ${targetTypeStr} ${value}, ${targetTypeStr}* ${localVar}`,
+        );
+      } else if (this.isBoxedException(targetTypeStr)) {
+        // Convert i64 back to a pointer to the heap box
+        const structPtr = this.newRegister();
+        this.emit(
+          `  ${structPtr} = inttoptr i64 ${valI64} to ${targetTypeStr}*`,
+        );
+
+        // Load the value from the heap
+        const structVal = this.newRegister();
+        this.emit(
+          `  ${structVal} = load ${targetTypeStr}, ${targetTypeStr}* ${structPtr}`,
+        );
+
+        // Allocate local and store
+        const localVar = this.allocateStack(clause.variable!, targetTypeStr);
+        this.emit(
+          `  store ${targetTypeStr} ${structVal}, ${targetTypeStr}* ${localVar}`,
+        );
+        // The binding holds the value now; release the throw's heap box.
+        const boxVoid = this.newRegister();
+        this.emit(
+          `  ${boxVoid} = bitcast ${targetTypeStr}* ${structPtr} to i8*`,
+        );
+        this.emit(`  call void @free(i8* ${boxVoid})`);
+
+        // The handler holds the only copy of the caught value once the
+        // exception storage is released, so the binding owns it.
+        if (this.ownsAutoDestroy(clause.type!)) {
+          caughtStorage = [
+            {
+              name: clause.variable!,
+              address: localVar,
+              type: clause.type!,
+            },
+          ];
+        }
+      } else {
+        // For primitive types, cast to i64
+        const convertedVal = this.emitCast(
+          valI64,
+          "i64",
+          targetTypeStr,
+          {
+            kind: "BasicType",
+            name: "i64",
+            genericArgs: [],
+            pointerDepth: 0,
+            arrayDimensions: [],
+            location: clause.location,
+          } as AST.BasicTypeNode,
+          clause.type!,
+        );
+
+        // Allocate local
+        const localVar = this.allocateStack(clause.variable!, targetTypeStr);
+        this.emit(
+          `  store ${targetTypeStr} ${convertedVal}, ${targetTypeStr}* ${localVar}`,
+        );
+      }
+      // Deferred code and lambdas in the clause capture locals by their
+      // recorded type, so the binding needs one like any other local.
+      this.localTypes.set(clause.variable!, clause.type!);
+      this.describeLocal({
+        name: clause.variable!,
+        llvmType: targetTypeStr,
+        address: this.localPointers.get(clause.variable!)!,
+        type: clause.type!,
+        location: clause.location,
+      });
+    }
+    // A catch-all binds nothing; release a boxed payload.
+    if (isCatchAll) {
+      const tagged = this.newRegister();
+      const boxed = this.newRegister();
+      const freeLabel = this.newLabel(`catch.free.${i}`);
+      const keepLabel = this.newLabel(`catch.freed.${i}`);
+      this.emit(
+        `  ${tagged} = and i32 ${exceptionTypeReg}, ${BOXED_EXCEPTION_TYPE}`,
+      );
+      this.emit(`  ${boxed} = icmp ne i32 ${tagged}, 0`);
+      this.emit(`  br i1 ${boxed}, label %${freeLabel}, label %${keepLabel}`);
+      this.emit(`${freeLabel}:`);
+      const boxBits = this.newRegister();
+      const boxVoid = this.newRegister();
+      this.emit(`  ${boxBits} = load i64, i64* @exception_value`);
+      this.emit(`  ${boxVoid} = inttoptr i64 ${boxBits} to i8*`);
+      if (this.hasDestructors()) {
+        this.needsDropHelper = true;
+        this.emit(
+          `  call void @__bpl_drop_exception(i32 ${exceptionTypeReg}, i8* ${boxVoid})`,
+        );
+      } else {
+        this.emit(`  call void @free(i8* ${boxVoid})`);
+      }
+      this.emit(`  br label %${keepLabel}`);
+      this.emit(`${keepLabel}:`);
+    }
+
+    this.generateBlock(
+      clause.body,
+      false,
+      false,
+      false,
+      undefined,
+      caughtStorage,
+    );
+    if (binding) {
+      // The binding is scoped to the clause; restore any outer local of
+      // the same name.
+      if (binding.hadLocal) this.locals.add(binding.name);
+      else this.locals.delete(binding.name);
+      if (binding.pointer !== undefined) {
+        this.localPointers.set(binding.name, binding.pointer);
+      } else {
+        this.localPointers.delete(binding.name);
+      }
+      if (binding.type !== undefined) {
+        this.localTypes.set(binding.name, binding.type);
+      } else {
+        this.localTypes.delete(binding.name);
+      }
     }
   }
 
@@ -897,6 +915,9 @@ report:
               collectCaptures((node as AST.MatchArm).body);
             },
           );
+          break;
+        case "Asm":
+          collectCaptures((node as AST.AsmBlockStmt).operands);
           break;
         case "LambdaExpression":
           {

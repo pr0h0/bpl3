@@ -18,7 +18,10 @@ import {
   createStringStructDecl,
 } from "../middleend/BuiltinTypes";
 import { StatementGenerator } from "./codegen/StatementGenerator";
-import { isImplicitlyCalledMethodName } from "./codegen/StructEnumGenerator";
+import {
+  isImplicitlyCalledMethodName,
+  type LambdaCaptures,
+} from "./codegen/StructEnumGenerator";
 import { CompilerError } from "../common/CompilerError";
 import { codeGenLog } from "../common/Logger";
 import { DebugInfoGenerator } from "./codegen/DebugInfoGenerator";
@@ -1853,13 +1856,7 @@ export class CodeGenerator extends StatementGenerator {
       resolvedType: funcType,
     };
 
-    let captureInfo:
-      | {
-          name: string;
-          fields: { name: string; type: string; byReference?: boolean }[];
-          releaseOnEntry?: boolean;
-        }
-      | undefined;
+    let captureInfo: LambdaCaptures | undefined;
     const captureStructName = expr.captureStructName;
 
     if (captureStructName && expr.capturedVariables) {
@@ -1875,6 +1872,8 @@ export class CodeGenerator extends StatementGenerator {
           return {
             name: decl.name as string,
             type: this.resolveType(type),
+            typeNode: type,
+            location: decl.location,
             byReference:
               "captureByReference" in decl && decl.captureByReference === true,
           };

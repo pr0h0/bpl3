@@ -24,6 +24,7 @@ import { TokenType } from "../../frontend/TokenType";
 import { lowerImplicitConversion } from "../../middleend/lowering/ImplicitConversions";
 import { AsmGenerator } from "./AsmGenerator";
 import type { CodegenScope } from "./BaseCodeGenerator";
+import type { LambdaCaptures } from "./StructEnumGenerator";
 
 const LLVM_STACKSAVE_INTRINSIC = "llvm.stacksave";
 const EMPTY_POINTER_EXPRESSION_PROOFS: readonly string[] = [];
@@ -634,6 +635,7 @@ export abstract class StatementGenerator extends AsmGenerator {
         typeMap: this.currentTypeMap,
         scopeStack: this.scopeStack,
         subprogram: this.currentSubprogramId,
+        debugScope: this.currentDebugScopeId,
         handler: this.currentFunctionHasExceptionHandler,
         unownedValues: this.unownedValues,
       };
@@ -673,6 +675,7 @@ export abstract class StatementGenerator extends AsmGenerator {
         this.currentTypeMap = saved.typeMap;
         this.scopeStack = saved.scopeStack;
         this.currentSubprogramId = saved.subprogram;
+        this.currentDebugScopeId = saved.debugScope;
         this.currentFunctionHasExceptionHandler = saved.handler;
         this.unownedValues = saved.unownedValues;
       }
@@ -1477,11 +1480,7 @@ export abstract class StatementGenerator extends AsmGenerator {
   private getPreStackLimitBaseCase(
     decl: AST.FunctionDecl,
     parentStruct?: AST.StructDecl | AST.EnumDecl,
-    captureInfo?: {
-      name: string;
-      fields: { name: string; type: string; byReference?: boolean }[];
-      releaseOnEntry?: boolean;
-    },
+    captureInfo?: LambdaCaptures,
   ): AST.IfStmt | undefined {
     if (!this.currentFunctionEmitsStackFrameHooks) return undefined;
     if (!this.shouldUseStackLimitProbe()) return undefined;
@@ -2074,25 +2073,32 @@ export abstract class StatementGenerator extends AsmGenerator {
       );
     }
 
-    const restoreBindings = this.saveBindings(
-      block.statements.flatMap((stmt) =>
-        stmt.kind === "VariableDecl"
-          ? this.collectDeclaredNames(stmt as AST.VariableDecl)
-          : [],
-      ),
+    const declaredNames = block.statements.flatMap((stmt) =>
+      stmt.kind === "VariableDecl"
+        ? this.collectDeclaredNames(stmt as AST.VariableDecl)
+        : [],
     );
+    // Like C, a function's own locals share the scope of its parameters,
+    // unless one of them hides a parameter.
+    const needsScope = isFunction
+      ? declaredNames.some((name) => this.locals.has(name))
+      : declaredNames.length > 0;
+    const restoreBindings = this.saveBindings(declaredNames);
 
-    // Generate statements
-    for (const stmt of block.statements) {
-      this.generateStatement(stmt);
-      // If we hit a terminator, stop generating for this block (dead code elimination)
-      if (
-        this.output.length > 0 &&
-        this.isTerminator(this.output[this.output.length - 1] || "")
-      ) {
-        break;
+    const generateStatements = (): void => {
+      for (const stmt of block.statements) {
+        this.generateStatement(stmt);
+        // If we hit a terminator, stop generating for this block (dead code elimination)
+        if (
+          this.output.length > 0 &&
+          this.isTerminator(this.output[this.output.length - 1] || "")
+        ) {
+          break;
+        }
       }
-    }
+    };
+    if (needsScope) this.withDebugScope(block.location, generateStatements);
+    else generateStatements();
 
     restoreBindings();
 
@@ -2680,36 +2686,14 @@ export abstract class StatementGenerator extends AsmGenerator {
               `  store ${targetType} ${storeVal}, ${targetType}* ${addr}`,
             );
 
-            // DWARF: Variable declaration
-            if (this.generateDwarf && this.currentSubprogramId !== -1) {
-              const typeNode = targetTypeNode || {
-                kind: "BasicType",
-                name: "unknown",
-              };
-
-              const typeId = this.getDwarfTypeId(typeNode as AST.TypeNode);
-              const fileId = this.debugInfoGenerator.getFileNodeId(
-                decl.location.file,
-              );
-              const varId = this.debugInfoGenerator.createAutoVariable(
-                target.name,
-                fileId,
-                decl.location.startLine,
-                typeId,
-                this.currentSubprogramId,
-              );
-
-              // Emit llvm.dbg.declare
-              // call void @llvm.dbg.declare(metadata i32* %a.addr, metadata !12, metadata !DIExpression()), !dbg !14
-              const locId = this.debugInfoGenerator.createLocation(
-                decl.location.startLine,
-                decl.location.startColumn,
-                this.currentSubprogramId,
-              );
-
-              this.emit(
-                `  call void @llvm.dbg.declare(metadata ${targetType}* ${addr}, metadata !${varId}, metadata !DIExpression()), !dbg !${locId}`,
-              );
+            if (targetTypeNode) {
+              this.describeLocal({
+                name: target.name,
+                llvmType: targetType,
+                address: addr,
+                type: targetTypeNode,
+                location: decl.location,
+              });
             }
 
             // A destructured target is an ordinary local and owns what it
@@ -2763,38 +2747,21 @@ export abstract class StatementGenerator extends AsmGenerator {
     }
     const addr = this.allocateStack(decl.name as string, type);
 
-    // DWARF: Variable declaration
-    if (this.generateDwarf && this.currentSubprogramId !== -1) {
-      // The annotation keeps names such as `char` and `string`, but an alias
-      // from another module only has its meaning in the resolved type.
-      const annotation = decl.typeAnnotation;
-      const dwarfTypeNode =
-        annotation && this.resolveType(annotation) === type
-          ? annotation
-          : decl.resolvedType || decl.initializer?.resolvedType;
-      if (dwarfTypeNode) {
-        const typeId = this.getDwarfTypeId(dwarfTypeNode);
-        const fileId = this.debugInfoGenerator.getFileNodeId(
-          decl.location.file,
-        );
-        const varId = this.debugInfoGenerator.createAutoVariable(
-          decl.name as string,
-          fileId,
-          decl.location.startLine,
-          typeId,
-          this.currentSubprogramId,
-        );
-
-        const locId = this.debugInfoGenerator.createLocation(
-          decl.location.startLine,
-          decl.location.startColumn,
-          this.currentSubprogramId,
-        );
-
-        this.emit(
-          `  call void @llvm.dbg.declare(metadata ${type}* ${addr}, metadata !${varId}, metadata !DIExpression()), !dbg !${locId}`,
-        );
-      }
+    // The annotation keeps names such as `char` and `string`, but an alias
+    // from another module only has its meaning in the resolved type.
+    const annotation = decl.typeAnnotation;
+    const describedType =
+      annotation && this.resolveType(annotation) === type
+        ? annotation
+        : decl.resolvedType || decl.initializer?.resolvedType;
+    if (describedType) {
+      this.describeLocal({
+        name: decl.name as string,
+        llvmType: type,
+        address: addr,
+        type: describedType,
+        location: decl.location,
+      });
     }
 
     // A destructor must never observe uninitialized storage. Locals are
@@ -3362,6 +3329,14 @@ export abstract class StatementGenerator extends AsmGenerator {
   }
 
   protected generateLoop(stmt: AST.LoopStmt) {
+    if (stmt.init?.kind === "VariableDecl") {
+      this.withDebugScope(stmt.location, () => this.generateScopedLoop(stmt));
+    } else {
+      this.generateScopedLoop(stmt);
+    }
+  }
+
+  private generateScopedLoop(stmt: AST.LoopStmt) {
     // A variable declared in the init belongs to the loop, so a name it
     // shadows is restored afterwards. Without this the outer binding keeps
     // pointing at the loop's storage, and a parameter shadowed here is read
@@ -3716,11 +3691,7 @@ export abstract class StatementGenerator extends AsmGenerator {
   protected generateFunction(
     decl: AST.FunctionDecl,
     parentStruct?: AST.StructDecl | AST.EnumDecl,
-    captureInfo?: {
-      name: string;
-      fields: { name: string; type: string; byReference?: boolean }[];
-      releaseOnEntry?: boolean;
-    },
+    captureInfo?: LambdaCaptures,
   ) {
     // Skip generic templates unless we are instantiating them (map is populated)
     if (decl.genericParams.length > 0) {
@@ -3785,6 +3756,7 @@ export abstract class StatementGenerator extends AsmGenerator {
     const prevIsMainWithVoidReturn = this.isMainWithVoidReturn;
     const prevGeneratingFunctionBody = this.generatingFunctionBody;
     const prevSubprogramId = this.currentSubprogramId;
+    const prevDebugScopeId = this.currentDebugScopeId;
     const prevFunctionDebugLocation = this.currentFunctionDebugLocation;
     const prevCurrentFunctionEmitsStackFrameHooks =
       this.currentFunctionEmitsStackFrameHooks;
@@ -3877,6 +3849,7 @@ export abstract class StatementGenerator extends AsmGenerator {
           file,
           subroutineTypeId,
         );
+        this.currentDebugScopeId = this.currentSubprogramId;
       }
 
       // A destructor also runs the nearest one its struct inherits.
@@ -4007,6 +3980,24 @@ export abstract class StatementGenerator extends AsmGenerator {
             );
             this.locals.add(field.name);
             this.localPointers.set(field.name, address);
+            this.localTypes.set(field.name, field.typeNode);
+            // A debugger needs a place that keeps the address.
+            if (this.generateDwarf) {
+              const slot = this.allocateStackSlot(`${field.type}*`, "captured");
+              this.emit(
+                `  store ${field.type}* ${address}, ${field.type}** ${slot}`,
+              );
+              this.describeLocal(
+                {
+                  name: field.name,
+                  llvmType: `${field.type}*`,
+                  address: slot,
+                  type: field.typeNode,
+                  location: field.location,
+                },
+                { indirect: true },
+              );
+            }
             return;
           }
 
@@ -4020,6 +4011,14 @@ export abstract class StatementGenerator extends AsmGenerator {
 
           this.locals.add(field.name);
           this.localPointers.set(field.name, alloca);
+          this.localTypes.set(field.name, field.typeNode);
+          this.describeLocal({
+            name: field.name,
+            llvmType: field.type,
+            address: alloca,
+            type: field.typeNode,
+            location: field.location,
+          });
         });
         if (captureInfo.releaseOnEntry) {
           // Captures have been copied into locals. Release before user code so
@@ -4097,34 +4096,16 @@ export abstract class StatementGenerator extends AsmGenerator {
           }
         }
 
-        // DWARF: Parameter debug info
-        if (this.generateDwarf && this.currentSubprogramId) {
-          const paramType = effectiveFuncType.paramTypes[i]!;
-          const dwarfTypeId = this.getDwarfTypeId(paramType);
-          const fileId = this.debugInfoGenerator.getFileNodeId(
-            decl.location.file || this.currentFilePath,
-          );
-          const paramVarId = this.debugInfoGenerator.createParameterVariable(
-            param.name,
-            i + 1, // arg index (1-based)
-            fileId,
-            decl.location.startLine,
-            dwarfTypeId,
-            this.currentSubprogramId,
-          );
-
-          // Emit llvm.dbg.declare
-          // call void @llvm.dbg.declare(metadata i32* %a.addr, metadata !13, metadata !DIExpression()), !dbg !14
-          const locationId = this.debugInfoGenerator.createLocation(
-            decl.location.startLine,
-            decl.location.startColumn || 0,
-            this.currentSubprogramId,
-          );
-
-          this.emit(
-            `  call void @llvm.dbg.declare(metadata ${type}* ${stackAddr}, metadata !${paramVarId}, metadata !DIExpression()), !dbg !${locationId}`,
-          );
-        }
+        this.describeLocal(
+          {
+            name: param.name,
+            llvmType: type,
+            address: stackAddr,
+            type: effectiveFuncType.paramTypes[i]!,
+            location: decl.location,
+          },
+          { argument: i + 1 },
+        );
       }
 
       this.emitRuntimeGenericConstraintChecks(decl, effectiveFuncType);
@@ -4292,6 +4273,7 @@ export abstract class StatementGenerator extends AsmGenerator {
       this.currentFunctionIsCExport = prevCurrentFunctionIsCExport;
       this.locals = prevLocals;
       this.currentSubprogramId = prevSubprogramId;
+      this.currentDebugScopeId = prevDebugScopeId;
       this.currentFunctionDebugLocation = prevFunctionDebugLocation;
       this.localPointers = prevLocalPointers;
       this.localTypes = prevLocalTypes;

@@ -449,6 +449,8 @@ export class BaseCodeGenerator {
   }
 
   protected currentSubprogramId: number = -1;
+  /** The function, or the block inside it, that new locations belong to. */
+  protected currentDebugScopeId: number = -1;
   protected currentFunctionDebugLocation: SourceLocation | null = null;
 
   // setjmp/longjmp adds a return path that ordinary LLVM control flow cannot
@@ -484,7 +486,7 @@ export class BaseCodeGenerator {
         ? this.debugInfoGenerator.createLocation(
             location.startLine,
             location.startColumn || 0,
-            this.currentSubprogramId,
+            this.currentDebugScopeId,
           )
         : -1;
 

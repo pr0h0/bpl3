@@ -38,6 +38,22 @@ class Metadata {
     return this.follow(node, "type");
   }
 
+  /** Each local variable on a line as `name: type`, with its scope's kind. */
+  locals(line: number): string[] {
+    return [...this.nodes.values()]
+      .filter(
+        (text) =>
+          text.startsWith("!DILocalVariable") &&
+          text.includes(` line: ${line}, `),
+      )
+      .map((text) => {
+        const name = /name: "([^"]*)"/.exec(text)![1];
+        const type = /name: "([^"]*)"/.exec(this.follow(text, "type"))?.[1];
+        const block = this.follow(text, "scope").startsWith("!DILexicalBlock");
+        return `${name}: ${type}${block ? " in a block" : ""}`;
+      });
+  }
+
   base(type: string): string {
     return this.follow(type, "baseType");
   }
@@ -112,6 +128,71 @@ frame main() ret int {
     return show<(int, bool)>((1, true), 0).0 - 1;
 }
 `;
+
+const PLACES = `extern printf(fmt: string, ...);
+enum Opt { Some(int, long), Pair { x: u8, y: bool }, None }
+frame f(o: Opt, text: string) ret int {
+    local base: int = 2;
+    match (o) {
+        Opt.Some(first, second) => printf("%d %ld\\n", first, second),
+        Opt.Pair { x: left, y: right } => printf("%d %d\\n", left, right),
+        Opt.None => printf("none\\n"),
+    }
+    match (base) { n if n > 1 => printf("%d\\n", n), _ => printf("no\\n"), }
+    try { throw 4; } catch (err: int) { printf("%d\\n", err); }
+    loop (local i: int = 0; i < 2; i = i + 1) { printf("%d\\n", i); }
+    loop (local i: long = 0; i < 2; i = i + 1) { printf("%ld\\n", i); }
+    local add: Lambda<int>(int) = |given: int| ret int { return given + base; };
+    defer { printf("%s\\n", text); }
+    if (base > 1) {
+        local shadow: int = 1;
+        {
+            local shadow: long = 9;
+            printf("%ld\\n", shadow);
+        }
+        printf("%d\\n", shadow);
+    }
+    return add(2);
+}
+frame main() ret int { return f(Opt.None, "late") - 4; }
+`;
+
+describe("debug scopes", () => {
+  const ir = debugIr(PLACES);
+  const metadata = new Metadata(ir);
+
+  test.each([
+    [6, ["first: int in a block", "second: long in a block"]],
+    [7, ["left: unsigned char in a block", "right: bool in a block"]],
+    [10, ["n: int in a block"]],
+    [11, ["err: int in a block"]],
+    [12, ["i: int in a block"]],
+    [13, ["i: long in a block"]],
+    [17, ["shadow: int in a block"]],
+    [19, ["shadow: long in a block"]],
+    // The lambda's copy of `base` is a local of the lambda.
+    [4, ["base: int", "base: int"]],
+  ])("line %d", (line, variables) => {
+    expect(metadata.locals(line).sort()).toEqual(variables);
+  });
+
+  test("a deferred block reaches the variable through its address", () => {
+    expect(ir).toMatch(
+      /dbg\.declare\(metadata i8\*\*\* %captured_ptr\.\d+, metadata !\d+, metadata !DIExpression\(DW_OP_deref\)\)/,
+    );
+    expect(checkDebugInfo(ir)).toEqual([]);
+  });
+
+  test("the check notices two variables in one scope", () => {
+    const twice = ir.replace(
+      /(name: "second", scope: )/,
+      'name: "first", scope: ',
+    );
+    expect(checkDebugInfo(twice)).toContain(
+      "first: declared twice in one debugger scope",
+    );
+  });
+});
 
 describe("debug types", () => {
   const ir = debugIr(KINDS);

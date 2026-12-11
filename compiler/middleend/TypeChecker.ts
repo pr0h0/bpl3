@@ -84,8 +84,6 @@ import * as ExprChecker from "./ExpressionChecker";
 import * as StmtChecker from "./StatementChecker";
 import * as CallChecker from "./CallChecker";
 
-type NonEnumCoverageProjection = "*" | boolean | NonEnumCoverageProjection[];
-
 const PRIMITIVE_WRAPPER_TYPE_NAMES = new Set(
   Object.values(PRIMITIVE_STRUCT_MAP),
 );
@@ -3630,6 +3628,40 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           )
         );
       }
+      if (earlier.kind === "PatternEnum") {
+        return (
+          later.kind === "PatternEnum" &&
+          earlier.variantName === later.variantName
+        );
+      }
+      if (
+        earlier.kind === "PatternEnumTuple" &&
+        later.kind === "PatternEnumTuple"
+      ) {
+        return (
+          earlier.variantName === later.variantName &&
+          earlier.bindings.length === later.bindings.length &&
+          earlier.bindings.every((binding, index) =>
+            subsumes(binding, later.bindings[index]!),
+          )
+        );
+      }
+      if (
+        earlier.kind === "PatternEnumStruct" &&
+        later.kind === "PatternEnumStruct"
+      ) {
+        // A field the pattern leaves out, or binds by name, always matches.
+        return (
+          earlier.variantName === later.variantName &&
+          earlier.fields.every(({ fieldName, pattern }) => {
+            if (!pattern || irrefutable(pattern)) return true;
+            const other = later.fields.find(
+              (field) => field.fieldName === fieldName,
+            )?.pattern;
+            return other !== undefined && subsumes(pattern, other);
+          })
+        );
+      }
       const key = literalKey(earlier);
       return key !== undefined && key === literalKey(later);
     };
@@ -3711,12 +3743,14 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
   public checkMatchExhaustiveness(
     expr: AST.MatchExpr,
     enumDecl: AST.EnumDecl | undefined,
-    valueType?: AST.TypeNode,
   ): void {
     // Non-enum matches need an unguarded catch-all or provable finite coverage.
     if (!enumDecl) {
       this.checkNonEnumArmsReachable(expr);
-      if (!valueType || !this.isNonEnumMatchExhaustive(expr, valueType)) {
+      const rows = expr.arms
+        .filter((arm) => !arm.guard)
+        .map((arm) => [arm.pattern]);
+      if (!this.patternRowsExhaustive(rows)) {
         throw new CompilerError(
           "Non-exhaustive match: missing default case (_)",
           "Type matching requires a default case.",
@@ -3954,81 +3988,6 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     );
   }
 
-  private isNonEnumMatchExhaustive(
-    expr: AST.MatchExpr,
-    valueType: AST.TypeNode,
-  ): boolean {
-    const projections = this.getNonEnumCoverageProjections(valueType);
-    const unguardedPatterns = expr.arms
-      .filter((arm) => !arm.guard)
-      .map((arm) => arm.pattern);
-
-    return projections.every((projection) =>
-      unguardedPatterns.some((pattern) =>
-        this.patternCoversNonEnumProjection(pattern, projection),
-      ),
-    );
-  }
-
-  private getNonEnumCoverageProjections(
-    type: AST.TypeNode,
-  ): NonEnumCoverageProjection[] {
-    if (this.isBoolType(type)) {
-      return [true, false];
-    }
-
-    if (type.kind !== "TupleType") {
-      return ["*"];
-    }
-
-    let projections: NonEnumCoverageProjection[][] = [[]];
-    for (const elementType of type.types) {
-      const elementProjections =
-        this.getNonEnumCoverageProjections(elementType);
-      const next: NonEnumCoverageProjection[][] = [];
-
-      for (const current of projections) {
-        for (const elementProjection of elementProjections) {
-          next.push([...current, elementProjection]);
-        }
-      }
-
-      projections = next;
-    }
-
-    return projections;
-  }
-
-  private patternCoversNonEnumProjection(
-    pattern: AST.Pattern,
-    projection: NonEnumCoverageProjection,
-  ): boolean {
-    if (
-      pattern.kind === "PatternWildcard" ||
-      pattern.kind === "PatternIdentifier"
-    ) {
-      return true;
-    }
-
-    if (Array.isArray(projection)) {
-      return (
-        pattern.kind === "PatternTuple" &&
-        pattern.patterns.length === projection.length &&
-        pattern.patterns.every((subPattern, index) =>
-          this.patternCoversNonEnumProjection(subPattern, projection[index]!),
-        )
-      );
-    }
-
-    if (projection === "*") return false;
-
-    if (pattern.kind === "PatternLiteral" && pattern.value.type === "bool") {
-      return pattern.value.value === projection;
-    }
-
-    return false;
-  }
-
   /**
    * The enum declaration a nested pattern is checked against. A payload or
    * field type may name an enum declared in another module, so the type's
@@ -4052,44 +4011,24 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
   }
 
   /**
-   * Recursively extract all PatternIdentifier bindings from a pattern
+   * Defines the variable that a pattern binds. Its declaration carries the
+   * type, which lambdas and deferred blocks that capture it need.
    */
-  private extractPatternBindings(
-    pattern: AST.Pattern,
-  ): { name: string; pattern: AST.Pattern }[] {
-    if (pattern.kind === "PatternWildcard") {
-      return [];
-    }
-    if (pattern.kind === "PatternIdentifier") {
-      return [{ name: pattern.name, pattern }];
-    }
-    if (pattern.kind === "PatternEnum") {
-      return [];
-    }
-    if (pattern.kind === "PatternEnumTuple") {
-      const bindings: { name: string; pattern: AST.Pattern }[] = [];
-      for (const binding of pattern.bindings) {
-        bindings.push(...this.extractPatternBindings(binding));
-      }
-      return bindings;
-    }
-    if (pattern.kind === "PatternEnumStruct") {
-      // Struct patterns have simple string bindings, not nested patterns
-      return pattern.fields
-        .filter((f) => f.binding !== "_")
-        .map((f) => ({
-          name: f.binding,
-          pattern,
-        }));
-    }
-    if (pattern.kind === "PatternTuple") {
-      const bindings: { name: string; pattern: AST.Pattern }[] = [];
-      for (const subPattern of pattern.patterns) {
-        bindings.push(...this.extractPatternBindings(subPattern));
-      }
-      return bindings;
-    }
-    return [];
+  private bindPatternIdentifier(
+    pattern: AST.PatternIdentifier,
+    type: AST.TypeNode,
+  ): void {
+    const declaration: AST.VariableDecl = {
+      kind: "VariableDecl",
+      name: pattern.name,
+      typeAnnotation: type,
+      resolvedType: type,
+      location: pattern.location,
+      isGlobal: false,
+      isConst: false,
+    };
+    pattern.bindingDeclaration = declaration;
+    this.defineSymbol(pattern.name, "Variable", type, declaration);
   }
 
   public checkPattern(
@@ -4110,8 +4049,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
       // Allow identifier patterns on primitive types
       if (pattern.kind === "PatternIdentifier") {
         // Pattern like: x if x == 5
-        // Define the variable with the matched type
-        this.defineSymbol(pattern.name, "Variable", enumType, pattern);
+        this.bindPatternIdentifier(pattern, enumType);
         return;
       }
 
@@ -4142,8 +4080,15 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           const subPattern = pattern.patterns[i]!;
           const subType = enumType.types[i]!;
 
-          // Recursively check sub-pattern (no enum decl for tuple elements)
-          this.checkPattern(subPattern, subType, undefined);
+          if (subPattern.kind === "PatternIdentifier") {
+            this.bindPatternIdentifier(subPattern, subType);
+          } else {
+            this.checkPattern(
+              subPattern,
+              subType,
+              this.patternEnumDecl(subType),
+            );
+          }
         }
 
         return;
@@ -4189,7 +4134,6 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
         // Define the binding variable(s)
         const binding = pattern.bindings[0]!;
-        const bindings = this.extractPatternBindings(binding);
 
         // We need to construct the type node for the binding
         const bindingType: AST.TypeNode = {
@@ -4212,16 +4156,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           // Nested pattern - need to check it recursively
           // For type matching, the inner pattern should match the same type
           this.checkPattern(binding, bindingType, undefined);
-        } else {
-          // Simple identifier binding
-          for (const { name, pattern: bindingPattern } of bindings) {
-            this.defineSymbol(
-              name,
-              "Variable",
-              resolvedBindingType,
-              bindingPattern,
-            );
-          }
+        } else if (binding.kind === "PatternIdentifier") {
+          this.bindPatternIdentifier(binding, resolvedBindingType);
         }
 
         return;
@@ -4330,22 +4266,7 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           const nestedEnumDecl = this.patternEnumDecl(bindingType);
           this.checkPattern(binding, bindingType, nestedEnumDecl);
         } else {
-          // Simple identifier binding
-          const bindingName = binding.name;
-
-          // Create a synthetic VariableDecl for the binding so it can be captured correctly
-          const bindingDecl: AST.VariableDecl = {
-            kind: "VariableDecl",
-            name: bindingName,
-            typeAnnotation: bindingType,
-            resolvedType: bindingType,
-            location: pattern.location,
-            isGlobal: false,
-            isConst: false,
-          };
-
-          binding.bindingDeclaration = bindingDecl;
-          this.defineSymbol(bindingName, "Variable", bindingType, bindingDecl);
+          this.bindPatternIdentifier(binding, bindingType);
         }
       }
     }

@@ -486,7 +486,10 @@ Each campaign iteration picks one input lane:
   `fuzz/enumProgramGenerator.ts` (generic enums with unit, tuple and struct
   variants that nest in each other, built with and without type arguments and
   through aliases, matched with nested patterns, compared, switched on, thrown
-  and caught) and from `fuzz/ownershipProgramGenerator.ts`: structs with
+  and caught), from `fuzz/matchProgramGenerator.ts` (matches on nested tuples,
+  enums and scalars whose guards print when they are tried, with arms that use
+  their bindings in lambdas, `defer` blocks and further matches) and from
+  `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by
   lambdas, between loops, branches, `defer` blocks and early exits. Every value
@@ -497,7 +500,8 @@ Each campaign iteration picks one input lane:
   a bug, except for an owning value copied by generic code.
   Each oracle program is also compiled with debug information, and
   `fuzz/debugInfoCheck.ts` compares the debug type of every variable with the
-  LLVM type it is stored as.
+  LLVM type it is stored as, and reports two variables with the same name in one
+  debugger scope.
   `--oracle-only` (or `FUZZ_ORACLE_ONLY=1`) makes every iteration an oracle
   program, for a local campaign aimed at miscompiles:
   `bun run fuzz -- --oracle-only --iterations 2000 --seeds 0x1,0x2`.

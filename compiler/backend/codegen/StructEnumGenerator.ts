@@ -1,4 +1,5 @@
 import type { AST } from "../..";
+import type { SourceLocation } from "../../common/CompilerError";
 import { codeGenLog } from "../../common/Logger";
 import { BaseCodeGenerator, getDataLayoutForTarget } from "./BaseCodeGenerator";
 import { LLVMTypeLayout, alignTo, type TypeLayout } from "./LLVMTypeLayout";
@@ -28,6 +29,19 @@ const IMPLICITLY_CALLED_METHOD_NAMES = new Set([
   "cleanup",
 ]);
 
+/** What a lambda or deferred block finds in its context argument. */
+export interface LambdaCaptures {
+  name: string;
+  fields: {
+    name: string;
+    type: string;
+    typeNode: AST.TypeNode;
+    location: SourceLocation;
+    byReference?: boolean;
+  }[];
+  releaseOnEntry?: boolean;
+}
+
 export abstract class StructEnumGenerator extends BaseCodeGenerator {
   protected getStructFieldStorageType(field: AST.StructField): AST.TypeNode {
     // Generic storage can need the original callable alias for pointer
@@ -52,11 +66,7 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
   protected abstract generateFunction(
     decl: AST.FunctionDecl,
     parentStruct?: AST.StructDecl | AST.EnumDecl,
-    captureInfo?: {
-      name: string;
-      fields: { name: string; type: string; byReference?: boolean }[];
-      releaseOnEntry?: boolean;
-    },
+    captureInfo?: LambdaCaptures,
   ): void;
 
   protected abstract resolveType(type: AST.TypeNode): string;

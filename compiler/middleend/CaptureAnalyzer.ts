@@ -117,6 +117,16 @@ export class CaptureAnalyzer {
       case "Defer":
         this.visit((node as AST.DeferStmt).statement);
         break;
+      case "Asm": {
+        const { content, operands = [] } = node as AST.AsmBlockStmt;
+        for (const operand of operands) {
+          // `(=name)` is stored to after the block.
+          if (new RegExp(`\\(=${operand.name}\\b`).test(content))
+            this.noteCapturedAssignment(operand);
+          this.visit(operand);
+        }
+        break;
+      }
       case "Throw":
         this.visit((node as AST.ThrowStmt).expression);
         break;

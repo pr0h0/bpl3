@@ -4,6 +4,58 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-927: Debuggers did not know pattern, `catch` and captured variables
+
+**Status**: Fixed
+
+`--debug` described parameters and `local` variables only. Variables bound by a
+`match` pattern or a `catch` clause, and variables captured by a lambda or a
+`defer` block, were missing. All blocks of a function shared one scope, so two
+variables with the same name could not be told apart. Each block, match arm and
+`catch` clause with variables is now a scope of its own.
+
+### BUG-926: Inline assembly could not use some variables
+
+**Status**: Fixed
+
+An operand that named a variable bound by a pattern, or one that a lambda or
+`defer` block uses only in the assembly, stayed in the text as written. The
+assembler then treated it as a symbol, and linking failed. Such operands now
+count as uses of the variable.
+
+### BUG-925: Variables of tuple and plain patterns were half supported
+
+**Status**: Fixed
+
+A lambda that used a variable bound by a plain or tuple pattern
+(`(x, y) => { local f: Lambda<int>() = || ret int { return x; }; }`) was rejected
+with "Cannot resolve type for captured variable". A pattern that bound a whole
+tuple (`t => t.0`) produced invalid IR, one that bound an `Any` was never
+selected, and an enum pattern inside a tuple pattern was rejected as an unknown
+type.
+
+### BUG-924: A guarded `_` in an enum match could hang
+
+**Status**: Fixed
+
+When the guard of `_ if condition` was false in a match on an enum, the program
+tried the same arm again forever. A guarded `_` in front of other arms was not
+tried in its turn either, but only when no arm named the variant.
+
+### BUG-923: Guards on literal patterns were ignored
+
+**Status**: Fixed
+
+`5 if ready => ...` ran its arm for every 5, whatever `ready` was. The same
+happened with strings, with `_`, and with tuple patterns that contain a literal,
+such as `(0, y) if y > 3`. Type patterns of an `Any` ignored their guards too.
+
+The four separate generators for matches on enums, tuples, plain values and
+`Any` had each grown their own rules. They now share one
+(`compiler/backend/codegen/MatchExpressionGenerator.ts`), and
+`fuzz/matchProgramGenerator.ts` checks the order of arms and guards against an
+exact model.
+
 ### BUG-922: Debuggers were told wrong types
 
 **Status**: Fixed

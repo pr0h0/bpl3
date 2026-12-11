@@ -2411,7 +2411,7 @@ function checkMatchExprBody(
     if (armType) yieldedValues.push(...armValues);
   }
 
-  this.checkMatchExhaustiveness(expr, enumDecl, valueType);
+  this.checkMatchExhaustiveness(expr, enumDecl);
 
   // An arm whose variant lacks type arguments takes them from the others.
   if (!expr.isStatementPosition) {

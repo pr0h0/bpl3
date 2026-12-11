@@ -139,6 +139,11 @@ stored as:
   `data`, the object, and `vtable`.
 - **Generic instances** are named after their arguments, such as `Array_String`.
 
+Variables bound by a `match` pattern or a `catch` clause and variables captured
+by a lambda or `defer` block are shown like other locals. Every block, match arm
+and `catch` clause with variables of its own is a separate scope, so when a name
+is used twice the debugger prints the innermost one.
+
 ## Troubleshooting Debug Info
 
 If you don't see source code or variables in the debugger:
