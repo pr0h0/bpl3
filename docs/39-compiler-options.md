@@ -1412,7 +1412,7 @@ in the language specification):
 | `hot` / `cold`        | Marks the function as frequently or rarely called, which steers code layout and inlining.                                     |
 | `noreturn`            | The function never returns; it must be `ret void`.                                                                            |
 | `nounwind`            | The function never throws.                                                                                                    |
-| `optnone`             | Turns off optimization of this function.                                                                                      |
+| `optnone`             | Turns off optimization of this function, which is then never inlined.                                                         |
 | `optsize` / `minsize` | Optimizes this function for size, `minsize` more aggressively.                                                                |
 | `unchecked`           | Omits bounds, null and stack-depth checks (see above).                                                                        |
 | `auto_destroy`        | On a `destroy` method: runs it when a value goes out of scope.                                                                |

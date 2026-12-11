@@ -4,6 +4,15 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-935: `@[optnone]` alone produced invalid LLVM IR
+
+**Status**: Fixed
+
+LLVM requires `noinline` on every `optnone` function, and the verifier
+rejected a function marked only `@[optnone]` ("Attribute 'optnone' requires
+'noinline'"). `optnone` now also emits `noinline`. Found by adding random
+function attributes to generated programs (`fuzz/attributeMutation.ts`).
+
 ### BUG-933: A repeated `Any` arm under another type name was accepted
 
 **Status**: Fixed

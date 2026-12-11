@@ -384,4 +384,19 @@ describe("Function Attributes", () => {
     expect(body("countBits_")).not.toMatch(stackGuard);
     expect(body("countCalls_")).toMatch(stackGuard);
   });
+
+  // BUG-935: LLVM rejects `optnone` on a function that is not also
+  // `noinline`, so `@[optnone]` alone produced invalid IR.
+  it("emits noinline with optnone", () => {
+    const ir = compileToLLVM(`
+      @[optnone]
+      frame slow(value: int) ret int {
+        return value + 1;
+      }
+    `);
+
+    expect(ir).toMatch(
+      /attributes #\d+ = \{ noinline optnone "frame-pointer"="all" \}/,
+    );
+  });
 });

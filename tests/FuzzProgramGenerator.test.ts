@@ -3,6 +3,7 @@ import { generateEnumProgram } from "../fuzz/enumProgramGenerator";
 import { generateMatchProgram } from "../fuzz/matchProgramGenerator";
 import { generateClosureProgram } from "../fuzz/closureProgramGenerator";
 import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
+import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
 import { generateSpecProgram } from "../fuzz/specProgramGenerator";
 import { generateStdlibProgram } from "../fuzz/stdlibProgramGenerator";
@@ -181,6 +182,20 @@ describe("generated Any programs", () => {
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }
+  }, 120_000);
+});
+
+describe("function attribute mutation", () => {
+  test("marks functions without changing what programs print", () => {
+    const rng = createSeededRandom(5);
+    const source = mutateFunctionAttributes(
+      generateClosureProgram(rng).source,
+      rng,
+    );
+    expect(source).toMatch(/^\s*@\[[a-z_, ]+\]\n\s*frame /m);
+    const outcome = runBplOraclePipeline(source, "attributes.bpl");
+    expect(outcome.message ?? "").toBe("");
+    expect(outcome.ok).toBe(true);
   }, 120_000);
 });
 

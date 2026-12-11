@@ -503,7 +503,11 @@ Each campaign iteration picks one input lane:
   made as locals and temporaries, passed, returned, thrown and caught, also by
   lambdas, between loops, branches, `defer` blocks and early exits. Every value
   prints when it is made and when it is destroyed, so a missing, repeated or
-  misplaced destructor changes the output. A further sixth comes from
+  misplaced destructor changes the output. Every other round of these programs
+  also has `fuzz/attributeMutation.ts` mark random functions `@[inline]`,
+  `@[noinline]`, `@[always_inline]`, `@[hot]`, `@[cold]`, `@[optsize]`,
+  `@[minsize]`, `@[optnone]` or `@[unchecked]`, which must not change their
+  output. A further sixth comes from
   `fuzz/typeMutation.ts`, which damages valid programs: the checker must reject
   the result, or it must compile to valid IR, so an error from code generation is
   a bug, except for an owning value copied by generic code.

@@ -95,7 +95,12 @@ export class FunctionAttributeGroups {
       new Set(
         (decl.attributes ?? [])
           .map((attr) => LLVM_FUNCTION_ATTRIBUTE_MAP.get(attr.name))
-          .filter((attr): attr is string => !!attr),
+          .filter((attr): attr is string => !!attr)
+          // LLVM rejects `optnone` without `noinline`; a function that is
+          // not optimized is not inlined either (BUG-935).
+          .flatMap((attr) =>
+            attr === "optnone" ? [attr, "noinline"] : [attr],
+          ),
       ),
     ).sort();
 
