@@ -4,6 +4,20 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-870: `bpl lint --fix` deleted imports used in interpolated strings
+
+**Status**: Fixed
+
+Lint rules L002 and L003 looked for names in `${...}` with a pattern that ended
+at the first `}`. In `` `${P { a: 1 }.a + helper(2)}` `` or after a `'}'`
+literal, the later names were not seen, so a used import or private function was
+reported as unused and `--fix` deleted the import, which broke the program. The
+linter now shares the lexer's scan (`grammar/literalScan.ts`). The fixer also
+took only LF as a line end, so in a file with standalone CRs it deleted or left
+extra blank lines, and it wrote LF into CRLF files above a rewritten import. The
+language server fuzz lane now lints and documents every program and checks that
+`--fix` removes exactly the imports it added.
+
 ### BUG-869: A global used in `defer` after a block that shadowed it
 
 **Status**: Fixed

@@ -1,3 +1,4 @@
+import { commentEnd, interpolatedStringEnd } from "./literalScan";
 import type { Grammar } from "./types";
 
 export const GENERIC_TOKEN_PUNCTUATOR = 1;
@@ -471,7 +472,7 @@ export class GenericParser {
 
       // multiline comment /# ... #/
       if (this.source.startsWith("/#", this.position)) {
-        const end = this.commentEnd(this.position);
+        const end = commentEnd(this.source, this.position);
         if (end === -1) {
           throw new Error(
             `Unterminated multiline comment at ${this.line}:${this.column}`,
@@ -485,39 +486,12 @@ export class GenericParser {
 
       // single-line comment # ...
       if (this.source[this.position] === "#") {
-        const end = this.commentEnd(this.position);
+        const end = commentEnd(this.source, this.position);
         const slice = this.source.slice(this.position, end);
         this.advance(slice);
         advanced = true;
       }
     }
-  }
-
-  /** The index after the comment starting at `start`, or -1 if unterminated. */
-  private commentEnd(start: number): number {
-    const { source } = this;
-    if (source[start] === "#") {
-      let end = start;
-      while (
-        end < source.length &&
-        source[end] !== "\n" &&
-        source[end] !== "\r"
-      )
-        end++;
-      return end;
-    }
-    let end = start + 2;
-    let depth = 1;
-    while (end < source.length && depth > 0) {
-      if (source.startsWith("/#", end)) {
-        depth++;
-        end += 2;
-      } else if (source.startsWith("#/", end)) {
-        depth--;
-        end += 2;
-      } else end++;
-    }
-    return depth === 0 ? end : -1;
   }
 
   private skipWhitespaceOnly(): boolean {
@@ -584,7 +558,7 @@ export class GenericParser {
     // Interpolated string literal
     // Matches `...` with support for nested interpolation ${...}
     if (firstChar === "`") {
-      const end = this.scanInterpolatedString(this.position);
+      const end = interpolatedStringEnd(this.source, this.position);
       if (end !== -1) {
         const value = this.source.slice(this.position, end);
         return this.createToken(
@@ -598,66 +572,6 @@ export class GenericParser {
     }
 
     return null;
-  }
-
-  private scanInterpolatedString(startIndex: number): number {
-    let index = startIndex + 1; // Skip `
-    let depth = 0; // Brace depth inside ${...}
-
-    while (index < this.source.length) {
-      const ch = this.source[index];
-
-      if (depth === 0) {
-        if (ch === "`") {
-          return index + 1;
-        } else if (ch === "\\") {
-          index += 2;
-        } else if (ch === "$" && this.source[index + 1] === "{") {
-          depth++;
-          index += 2;
-        } else {
-          index++;
-        }
-      } else {
-        // Inside ${ ... }
-        if (ch === "}") {
-          depth--;
-          index++;
-        } else if (ch === "{") {
-          depth++;
-          index++;
-        } else if (
-          ch === "#" ||
-          (ch === "/" && this.source[index + 1] === "#")
-        ) {
-          index = this.commentEnd(index);
-          if (index === -1) return -1;
-        } else if (ch === '"' || ch === "'") {
-          // String or character literal
-          index++;
-          while (index < this.source.length) {
-            if (this.source[index] === ch) {
-              index++;
-              break;
-            } else if (this.source[index] === "\\") {
-              index += 2;
-            } else {
-              index++;
-            }
-          }
-        } else if (ch === "`") {
-          // Nested interpolated string `...`
-          const end = this.scanInterpolatedString(index);
-          if (end === -1) return -1;
-          index = end;
-        } else if (ch === "\\") {
-          index += 2;
-        } else {
-          index++;
-        }
-      }
-    }
-    return -1;
   }
 
   private matchCharLiteral<T>(emitToken: AnyTokenEmitter<T>): T | null {

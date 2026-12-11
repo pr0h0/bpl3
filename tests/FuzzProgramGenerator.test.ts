@@ -130,7 +130,7 @@ describe("generated fuzz programs", () => {
 
   test("cover the language features they are meant to exercise", () => {
     const sources = Array.from(
-      { length: 300 },
+      { length: 800 },
       (_, seed) => generateOracleProgram(createSeededRandom(seed)).source,
     ).join("\n");
     for (const feature of [
@@ -141,6 +141,8 @@ describe("generated fuzz programs", () => {
       /gid<[a-z0-9]+>\(/,
       /\.get\(\)/,
       /\bl\d+\(/,
+      /^\s+local bl\d+: Lambda</m,
+      /\bbl\d+\(/,
       /\bbreak;/,
       /\bcontinue;/,
       /switch \(/,

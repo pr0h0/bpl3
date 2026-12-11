@@ -431,7 +431,8 @@ Each campaign iteration picks one input lane:
   arguments, shifts by up to the operand width, negative divisors,
   enums with payloads and `match`, generic functions and
   structs, a generic function constrained by a spec that some structs
-  implement, capturing lambdas, recursion, while, C-style and infinite loops
+  implement, capturing lambdas (also created inside blocks and loops, with
+  shadowing names, locals and early returns), recursion, while, C-style and infinite loops
   with `break`/`continue` and `defer`, `switch` on integers, enum values
   and strings with `fallthrough`, `match` on integers (negative literals and
   guards), `bool`, `double` and tuples, locals declared inside blocks (half of
@@ -488,7 +489,8 @@ Each campaign iteration picks one input lane:
   sends hover, definition, completion, signature help and the other requests
   to generated programs and damaged copies of them. No request may throw, and
   renaming a symbol must leave the program compiling and printing the same
-  output.
+  output. The lane also lints and documents the programs, and checks that
+  `bpl lint --fix` removes exactly the unused imports it adds.
 
 To find which statement of a failing generated program diverges, regenerate it
 with tracing, which prints every value after each top-level statement. Use the

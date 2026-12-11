@@ -1064,10 +1064,11 @@ class ProgramBuilder {
         };
       }
       case 11: {
-        const lambda = this.lambdas.find(
+        const candidates = this.lambdas.filter(
           (candidate) => candidate.returnType.name === type.name,
         );
-        if (!lambda) return undefined;
+        if (candidates.length === 0) return undefined;
+        const lambda = this.pick(candidates);
         const arg = guard(this.expr(lambda.param, sub, false));
         // Directly, or passed to `applyK(f: Lambda<R>(P), x: P) ret R`.
         const viaApply = lambda.apply !== undefined && this.chance(0.5);
@@ -2370,9 +2371,11 @@ class ProgramBuilder {
     const extraAt = extra ? this.int(0, count) : -1;
     const statements: Stmt[] = [];
     const locals: Place[] = [];
+    const outerLambdas = this.lambdas.length;
     for (let index = 0; index <= count; index++) {
       if (index === extraAt) statements.push(extra!());
       if (index === count) break;
+      if (this.chance(0.08)) statements.push(this.blockLambda());
       if (this.chance(0.15)) {
         const { place, statement } = this.blockLocal(locals);
         locals.push(place);
@@ -2382,8 +2385,137 @@ class ProgramBuilder {
     }
     // Every local must be used: print what it holds at the end.
     statements.push(...locals.map((place) => this.printBlockLocal(place)));
+    for (const lambda of this.lambdas.splice(outerLambdas)) {
+      statements.push(this.printLambdaCall(lambda));
+    }
     this.scope = saved;
     return statements;
+  }
+
+  /**
+   * `local bl: Lambda<R>(P) = |x: P| ret R { ... };` inside a block, so a
+   * loop creates it again with new captures on every iteration. It captures
+   * block locals, shadowed names and earlier lambdas by value, its parameter
+   * and local may shadow an outer name, and it may return early.
+   */
+  private blockLambda(): Stmt {
+    const name = this.fresh("bl");
+    const param = this.intType();
+    const returnType = this.scalarType();
+    const saved = this.scope;
+    const captured = saved.filter(
+      (place) => !place.array && !place.code.startsWith("(*"),
+    );
+    const bind = (type: ScalarType, prefix: string): Place => {
+      const key = this.fresh(prefix);
+      const shadowable = this.scope.filter((place) =>
+        /^[a-z]+\d+$/.test(place.code),
+      );
+      const code =
+        shadowable.length > 0 && this.chance(0.4)
+          ? this.pick(shadowable).code
+          : key;
+      const place: Place = { type, code, key, readonly: true };
+      this.scope = [
+        ...this.scope.filter((other) => other.code !== code),
+        place,
+      ];
+      return place;
+    };
+    this.scope = captured;
+    const paramPlace = bind(param, "x");
+    this.inLambdaBody = true;
+    const early = this.chance(0.3)
+      ? {
+          condition: this.boolExpr(2, false),
+          value: guard(this.expr(returnType, 2, false)),
+        }
+      : undefined;
+    const localType = this.scalarType();
+    const init = guard(this.expr(localType, 2, false));
+    const local = this.chance(0.5) ? bind(localType, "y") : undefined;
+    const result = guard(this.expr(returnType, 3, false));
+    this.inLambdaBody = false;
+    this.scope = saved;
+
+    // An unused parameter or local is an error, so drop the local and
+    // underscore the parameter when nothing reads them.
+    const usedLocal = local && result.reads.has(local.code) ? local : undefined;
+    const reads = new Set([
+      ...(early ? union(early.condition.reads, early.value.reads) : []),
+      ...(usedLocal ? init.reads : []),
+      ...[...result.reads].filter((code) => code !== usedLocal?.code),
+    ]);
+    const usesParam = reads.has(paramPlace.code);
+    const lambda: LambdaDef = {
+      name,
+      param,
+      paramName: paramPlace.key,
+      returnType,
+      body: {
+        type: returnType,
+        code: "",
+        constant: false,
+        reads,
+        eval: (env) => {
+          if (early?.condition.eval(env)) return early.value.eval(env);
+          if (usedLocal) {
+            env.set(usedLocal.key, convert(init.eval(env), localType));
+          }
+          return result.eval(env);
+        },
+      },
+      snapshot: new Map(),
+    };
+    this.lambdas.push(lambda);
+    const header = `|${usesParam ? "" : "_"}${paramPlace.code}: ${param.name}| ret ${returnType.name}`;
+    return {
+      code: (indent) =>
+        [
+          `local ${name}: Lambda<${returnType.name}>(${param.name}) = ${header} {`,
+          ...(early
+            ? [
+                `    if (${early.condition.code}) {`,
+                `        return ${early.value.code};`,
+                `    }`,
+              ]
+            : []),
+          ...(usedLocal
+            ? [`    local ${usedLocal.code}: ${localType.name} = ${init.code};`]
+            : []),
+          `    return ${result.code};`,
+          `};`,
+        ]
+          .map((line) => indent + line)
+          .join("\n"),
+      exec: (env) => {
+        lambda.snapshot = new Map(env);
+        return undefined;
+      },
+    };
+  }
+
+  /** `blN=<bl(k)>`: every block lambda is called before its block ends. */
+  private printLambdaCall(lambda: LambdaDef): Stmt {
+    const arg = guard(this.expr(lambda.param, 2, false));
+    const { name, returnType } = lambda;
+    const code = `${name}(${arg.code})`;
+    return {
+      code: (indent) =>
+        indent +
+        this.printValue(
+          name,
+          code,
+          returnType,
+          zeroOf(returnType),
+          [],
+        ).trimStart(),
+      exec: (env) => {
+        const value = this.callLambda(lambda, env, arg.eval(env));
+        this.printValue(name, code, returnType, value, this.out);
+        return undefined;
+      },
+    };
   }
 
   /**

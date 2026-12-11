@@ -104,3 +104,27 @@ test("bpl lint --fix rewrites the file unless L002 is disabled", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 }, 60000);
+
+// The scan for names once ended each `${...}` at its first `}`, so the fix
+// deleted imports used after it (BUG-870).
+test("sees names after a nested brace, literal or string in an interpolation", () => {
+  const source = `import [String] from "std/string.bpl";
+import [a], [b], [c], [d] from "./m.bpl";
+struct P { x: int }
+
+frame main() ret int {
+    local s: String = \`\${P { x: 1 }.x + a()} \${cast<int>('}') + b()} \${\`\${P { x: 1 }.x + c()}\`} \\\${d} \${"d"}\`;
+    s.destroy();
+    return 0;
+}
+`;
+  expect(fix(source)).toBe(source.replace(", [d]", ""));
+});
+
+test("keeps the line endings of a file with standalone CRs", () => {
+  const source =
+    '# head\r\rimport [X], # first\r  [Y] from "a.bpl";\rimport [Z] from "b.bpl";\r\rframe f(y: Y) ret Y { return y; }\r';
+  expect(fix(source)).toBe(
+    '# head\r\r# first\rimport [Y] from "a.bpl";\r\rframe f(y: Y) ret Y { return y; }\r',
+  );
+});

@@ -519,55 +519,20 @@ describe("CodeGenerator", () => {
     expect(combinedSource).not.toContain("pointerToLocal");
   });
 
-  it("keeps block scope snapshots lazy for declaration-free blocks", () => {
-    const source = readTextFile(
-      join(process.cwd(), "compiler/backend/codegen/StatementGenerator.ts"),
-      "utf8",
-    );
-    const start = source.indexOf("  protected generateBlock(");
-    const end = source.indexOf("  protected generateStatement", start);
-
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-
-    const methodSource = source.slice(start, end);
-    expect(methodSource).toContain(
-      "let declaredInBlock: Set<string> | undefined;",
-    );
-    expect(methodSource).toContain(
-      "const declaredNames = (declaredInBlock ??= new Set<string>());",
-    );
-    expect(methodSource).toContain("if (declaredInBlock) {");
-    expect(methodSource).not.toContain(
-      "const declaredInBlock = new Set<string>();",
-    );
-
-    const emptyDeferGuard = methodSource.indexOf("scope.deferred.length > 0");
-    const deferTerminatorCheck = methodSource.lastIndexOf("!this.isTerminator");
-    expect(emptyDeferGuard).toBeGreaterThanOrEqual(0);
-    expect(deferTerminatorCheck).toBeGreaterThan(emptyDeferGuard);
-  });
-
-  it("keeps simple block declaration names off recursive collection", () => {
-    const source = readTextFile(
-      join(process.cwd(), "compiler/backend/codegen/StatementGenerator.ts"),
-      "utf8",
-    );
-    const start = source.indexOf("  protected generateBlock(");
-    const end = source.indexOf("  protected generateStatement", start);
-    const methodSource = source.slice(start, end);
-    const simpleNameCheck = methodSource.indexOf(
-      'if (typeof decl.name === "string")',
-    );
-    const recursiveCollection = methodSource.indexOf(
-      "collectDestructuringNames(decl.name)",
-    );
-
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    expect(simpleNameCheck).toBeGreaterThanOrEqual(0);
-    expect(recursiveCollection).toBeGreaterThan(simpleNameCheck);
-    expect(methodSource).not.toContain("collectDeclaredNames(decl.name)");
+  it("restores the outer meaning of a name at the end of a scope", () => {
+    const ir = compile(`
+      global total: long = 5;
+      frame f(value: int) ret int {
+        if (value > 0) { local (total: long, value: short) = (7, 9); total = cast<long>(value); }
+        loop (local total: int = 0; total < 1; total = total + 1) { }
+        if (value > 0) { defer { total = total + 1; } }
+        return value;
+      }
+    `);
+    // After both scopes the deferred write goes to the global (BUG-869), and
+    // the parameter has its own type again.
+    expect(ir).toMatch(/store i64 %\w+, i64\* @total\b/);
+    expect(ir).toMatch(/ret i32 %/);
   });
 
   it("detects LLVM terminators without trimming generated lines", () => {

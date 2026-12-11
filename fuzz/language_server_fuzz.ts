@@ -7,7 +7,9 @@
  * - the call hierarchy is symmetric: each outgoing call from F to G is one of
  *   G's incoming calls from F;
  * - the unused-variable quick fix keeps the program's output, and a typo quick
- *   fix that restores the misspelled name does too.
+ *   fix that restores the misspelled name does too;
+ * - the linter and the documentation generator accept whatever parses, and
+ *   `bpl lint --fix` removes exactly the unused imports added to a program.
  *
  *   bun fuzz/language_server_fuzz.ts [from] [to] [renamesPerProgram] [outDir]
  */
@@ -18,6 +20,10 @@ import { pathToFileURL } from "url";
 import type { Position, Range } from "vscode-languageserver";
 import { TextDocument } from "vscode-languageserver-textdocument";
 
+import { DocumentationGenerator } from "../compiler/docs/DocumentationGenerator";
+import { Parser } from "../compiler/frontend/Parser";
+import { fixUnusedImports } from "../compiler/linter/LintFixes";
+import { Linter } from "../compiler/linter/Linter";
 import { ASTCompletionHandler } from "../vscode-ext/src/services/ASTCompletionHandler";
 import { ASTDefinitionHandler } from "../vscode-ext/src/services/ASTDefinitionHandler";
 import { ASTHoverHandler } from "../vscode-ext/src/services/ASTHoverHandler";
@@ -248,6 +254,62 @@ function checkQuickFixes(
   }
 }
 
+const UNUSED_IMPORTS = [
+  'import [FuzzA] from "./fuzz_a.bpl";',
+  'import fuzzA, # kept nowhere\n    [FuzzB] from "./fuzz_a.bpl";',
+  'import * as fuzzA from "./fuzz_a.bpl"; ',
+  '    import fuzzA as fuzzB, {FUZZ_C} from "./fuzz_a.bpl";\t',
+];
+
+/** Lint and document a program, and add imports for `--fix` to remove. */
+function checkSourceTools(
+  path: string,
+  source: string,
+  rng: () => number,
+): void {
+  const int = (max: number) => Math.floor(rng() * (max + 1));
+  const parse = (text: string) => {
+    try {
+      return new Parser(text, path).parse(false);
+    } catch {
+      return undefined; // Damaged source need not parse.
+    }
+  };
+  const program = parse(source);
+  if (!program) return;
+  attempt("lint", () => new Linter().lint(program, source));
+  writeFileSync(path, source);
+  attempt("docs", () => new DocumentationGenerator().generate(path));
+  const clean = attempt("lintFix", () => fixUnusedImports(program, source));
+  if (clean !== undefined) {
+    const again = parse(clean);
+    if (!again) report("lint fix left source that does not parse", clean);
+    else if (fixUnusedImports(again, clean) !== undefined)
+      report("lint fix is not idempotent", clean);
+  }
+
+  // A top-level declaration starts in the first column of a line.
+  const base = clean ?? source;
+  const starts = [
+    ...base.matchAll(/^(?:import|frame|struct|enum|global) /gm),
+  ].map((match) => match.index);
+  if (starts.length === 0) return;
+  let added = base;
+  const picked = new Set(
+    Array.from({ length: 1 + int(2) }, () => starts[int(starts.length - 1)]!),
+  );
+  for (const at of [...picked].sort((a, b) => b - a)) {
+    const text = UNUSED_IMPORTS[int(UNUSED_IMPORTS.length - 1)]!;
+    added = `${added.slice(0, at)}${text}\n${added.slice(at)}`;
+  }
+  const extended = parse(added);
+  // In damaged source the line may be inside a string or a comment.
+  if (!extended) return;
+  const fixed = attempt("lintFix", () => fixUnusedImports(extended, added));
+  if (fixed !== base && extended.statements.length > program.statements.length)
+    report("lint fix did not restore the program", `${added}\n\n${fixed}`);
+}
+
 async function checkDocument(
   label: string,
   source: string,
@@ -354,11 +416,15 @@ for (let seed = from; seed < to; seed++) {
   current = { seed, source: "" };
   const rng = createSeededRandom(seed);
   const int = (max: number) => Math.floor(rng() * (max + 1));
-  const { source } = generateOracleProgram(rng);
+  const { source } = generateOracleProgram(rng, { interpolation: true });
   const at = int(source.length);
   await checkDocument("original", source, rng);
   checkQuickFixes(join(workDir, `${seed}-fix.bpl`), source, rng);
-  await checkDocument("mutated", mutateProgramTypes(source, rng), rng);
+  const mutated = mutateProgramTypes(source, rng);
+  const toolPath = join(workDir, `${seed}-tools.bpl`);
+  checkSourceTools(toolPath, source, rng);
+  checkSourceTools(toolPath, mutated, rng);
+  await checkDocument("mutated", mutated, rng);
   await checkDocument("truncated", source.slice(0, at), rng);
   await checkDocument(
     "gap",
