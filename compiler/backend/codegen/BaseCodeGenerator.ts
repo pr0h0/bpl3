@@ -375,6 +375,8 @@ export class BaseCodeGenerator {
   protected enumDeclMap: Map<string, AST.EnumDecl> = new Map(); // Track enum declarations
   protected enumDataSizes: Map<string, number> = new Map(); // Track enum data array sizes
   protected definedFunctions: Set<string> = new Set(); // Track functions defined in the current module
+  /** Source file of each generated function and global, by symbol name. */
+  readonly definitionFiles = new Map<string, string>();
   protected emittedFunctions: Set<string> = new Set(); // Track functions actually emitted to LLVM
   protected typeAliasMap: Map<string, AST.TypeAliasDecl> = new Map(); // Track type aliases
   protected vtableLayouts: Map<string, string[]> = new Map(); // StructName -> [MethodName]

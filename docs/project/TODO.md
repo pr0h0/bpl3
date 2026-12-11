@@ -27,8 +27,9 @@ all related enhancements or platform support are complete.
 - [x] Specs/interfaces, function overloads, operator overloads, tuples, arrays,
       and pointer operations.
 - [x] Imports/exports, namespace imports, module resolution, cached compilation,
-      and linking. True frontend generation of independent per-module IR remains
-      separate from the implemented bounded backend compilation job pool.
+      and linking. `--cache --jobs N` splits the program's IR into one object per
+      module (`compiler/backend/LlvmModuleSplitter.ts`) and compiles them in a
+      bounded pool; other builds compile one object.
 - [x] Enums with unit/tuple/struct variants, payloads, equality, methods, guards,
       exhaustiveness diagnostics, and `match<Type>` checks.
 - [x] Nested enum tuple-variant and tuple patterns
@@ -453,8 +454,8 @@ describes shipped APIs.
 
 ### Near-term reliability
 
-- [ ] [2] Generate independent per-module IR in the frontend to use the existing
-      backend parallel compilation pool end to end.
+- [ ] [2] Type-check and generate only the modules a change affects; cached builds
+      still do both for the whole program.
 - [ ] [2] Plan package dependency graphs before mutation and provide rollback
       across package replacements; retain root/transitive version constraints.
 - [ ] [2] Expand required-linker wasm execution and host API/platform coverage.

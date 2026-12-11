@@ -25,6 +25,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- `--cache --jobs N` links programs that use generic code across modules and
+  catches exceptions thrown by other modules by their right type, and
+  `bpl run --cache` prints only the program's output (BUG-917..919).
 - Freestanding wasm `malloc` grows linear memory and returns null when it
   cannot, and `free` makes blocks reusable (BUG-821).
 - wasm feature flags such as `--clang-flag -msimd128` reach the per-function

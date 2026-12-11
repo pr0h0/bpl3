@@ -4,6 +4,45 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-920: WebAssembly builds failed with `--cache`
+
+**Status**: Fixed
+
+The cached build linked every target with the native compiler driver, without the
+wasm linker and runtime. WebAssembly targets now ignore `--cache`.
+
+### BUG-919: `bpl run --cache` wrote to the program's output
+
+**Status**: Fixed
+
+It printed `Executable created: ...` on stdout before running the program. The
+line now appears only for `bpl build --cache`, and for `run` with `--verbose`.
+
+### BUG-918: A parallel cached build could run the wrong `catch` clause
+
+**Status**: Fixed
+
+With `--cache --jobs N` every module was generated on its own and numbered its
+exception types itself. `catch (e: Bad)` in one module could therefore match a
+`Worse` thrown by another, and read it as a `Bad`. See BUG-917 for the fix.
+
+### BUG-917: Parallel cached builds failed to link generic code
+
+**Status**: Fixed
+
+With `--cache --jobs N` a module only declared what belongs to other modules,
+including the instances of their generic functions and types. No object defined
+`pass<Pair>` when the module of `pass` did not use it itself, so linking failed
+with undefined symbols, and some instances were both declared and defined.
+
+The IR is now generated once for the whole program, as in other builds, and split
+into objects afterwards (`compiler/backend/LlvmModuleSplitter.ts`): every function
+goes to the object of the file that declares it, globals and thunks go to one
+shared object, and the others declare them. Objects are keyed on their own IR, so
+one is reused exactly when its code did not change; the fingerprints of compiler
+sources and module interfaces are gone. `bun run fuzz:cached-build` covers cached
+builds.
+
 ### BUG-916: A lambda in generic code could capture an owning value
 
 **Status**: Fixed

@@ -802,7 +802,8 @@ switch (val) {
 - **[R-DEFER-3]** A `return` value is evaluated before deferred code runs.
 - **[R-DEFER-4]** A deferred block cannot return a value
   (`BPL_DEFER_RETURN_VALUE_INVALID`). An exception thrown by deferred code
-  propagates like any other exception.
+  propagates like any other exception, after the block's remaining deferred
+  code and destructors have run.
 - **[R-DEFER-5]** Deferred code works on the variables themselves, not on
   copies taken when the `defer` statement ran. It reads each variable's value
   at the moment it runs, so `defer buffer.destroy();` releases the buffer as

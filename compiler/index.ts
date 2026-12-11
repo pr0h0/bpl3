@@ -18,10 +18,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
-import { getCompilerFingerprint } from "./common/CompilerFingerprint";
 import { resolveBplPath } from "./common/PathResolver";
 import { getHostTargetTriple } from "./common/HostTarget";
 import { CodeGenerator } from "./backend/CodeGenerator";
+import { splitLlvmModule } from "./backend/LlvmModuleSplitter";
 import {
   getUnsupportedCodegenTargetMessage,
   isSupportedCodegenTarget,
@@ -34,16 +34,8 @@ import type { FormatterOptions } from "./formatter/FormatterOptions";
 import { lexWithGrammar } from "./frontend/GrammarLexer";
 import { Parser } from "./frontend/Parser";
 import { Linker } from "./middleend/Linker";
-import {
-  ModuleCache,
-  type ModuleCompileInput,
-  type ModuleCacheStats,
-} from "./middleend/ModuleCache";
-import {
-  createModuleCacheContent,
-  withCompilerCacheKey,
-} from "./middleend/ModuleCacheKey";
-import { ModuleResolver, type ModuleInfo } from "./middleend/ModuleResolver";
+import { ModuleCache, type ModuleCacheStats } from "./middleend/ModuleCache";
+import { ModuleResolver } from "./middleend/ModuleResolver";
 import { TypeChecker } from "./middleend/TypeChecker";
 
 import type * as AST from "./common/AST";
@@ -122,6 +114,14 @@ export interface CompilationResult {
   stats?: {
     cache?: ModuleCacheStats;
   };
+}
+
+/** A compiled program with what splitting it into objects needs to know. */
+interface ProgramResult extends CompilationResult {
+  /** Source file of each generated function and global, by symbol name. */
+  definitionFiles?: ReadonlyMap<string, string>;
+  /** Every module of the program, dependencies first. */
+  moduleFiles?: string[];
 }
 
 /**
@@ -361,7 +361,7 @@ export class Compiler {
   ): void {
     const stdLibPath = path.resolve(resolveBplPath("lib")) + path.sep;
     const entryPath = modules[modules.length - 1]?.path;
-    const { renamed } = uniqueModuleSymbols(
+    uniqueModuleSymbols(
       modules.map((module) => ({
         path: module.path,
         ast: module.ast,
@@ -370,15 +370,7 @@ export class Compiler {
         isEntry: module.path === entryPath,
       })),
     );
-    // Renames depend on every module in the build, so cached objects must be
-    // keyed on them in addition to each module's own source.
-    this.moduleSymbolRenameKey = [...renamed.values()]
-      .map(({ from, to }) => `${from}->${to}`)
-      .sort()
-      .join("\n");
   }
-
-  private moduleSymbolRenameKey = "";
 
   /**
    * Cached builds link objects directly, so the runtime object is added here
@@ -394,19 +386,7 @@ export class Compiler {
     }
   }
 
-  private withRenameKey(content: string): string {
-    const codegenContent = withCompilerCacheKey(content, {
-      compilerFingerprint: getCompilerFingerprint(),
-      dwarf: this.options.dwarf ?? false,
-      treeShakeTopLevelFunctions:
-        this.options.treeShakeTopLevelFunctions ?? false,
-    });
-    return this.moduleSymbolRenameKey
-      ? `${codegenContent}\n#renames\n${this.moduleSymbolRenameKey}`
-      : codegenContent;
-  }
-
-  private compileWithModuleResolution(sourceCode: string): CompilationResult {
+  private compileWithModuleResolution(sourceCode: string): ProgramResult {
     try {
       if (this.options.verbose) {
         compilerLog.info("Resolving dependencies...");
@@ -566,6 +546,8 @@ export class Compiler {
         output: llvmIR,
         ast: combinedAST,
         warnings: typeChecker.getWarnings(),
+        definitionFiles: codeGenerator.definitionFiles,
+        moduleFiles: modules.map((module) => module.path),
       };
     } catch (error) {
       if (error instanceof CompilerError) {
@@ -578,95 +560,19 @@ export class Compiler {
     }
   }
 
-  /**
-   * Compile with module caching for incremental builds
-   */
+  /** Compile the whole program into one cached object. */
   private compileWithCache(sourceCode: string): CompilationResult {
     try {
-      const projectRoot = path.dirname(this.options.filePath);
-      const cache = new ModuleCache(projectRoot);
+      const program = this.compileWithModuleResolution(sourceCode);
+      if (!program.success) return program;
 
-      if (this.options.verbose) {
-        compilerLog.info("Resolving dependencies (cached)...");
-      }
-
-      // 1. Resolve all modules
-      const resolver = new ModuleResolver();
-      const modules = resolver.resolveModules(
-        this.options.filePath,
-        sourceCode,
-      );
-
-      if (this.options.verbose) {
-        compilerLog.info(`Found ${modules.length} modules`);
-      }
-
-      const moduleCheck = this.typeCheckResolvedModules(modules);
-      if (!moduleCheck.success) {
-        return { success: false, errors: moduleCheck.errors };
-      }
-
-      // 3. Generate combined LLVM IR (for now, until we implement proper per-module compilation)
-      // Create a combined AST with all declarations from all modules
-      const combinedStatements: AST.Statement[] = [];
-      const seenDeclarations = new Set<string>();
-
-      for (const module of modules) {
-        for (const stmt of module.ast.statements) {
-          if (stmt.kind === "Import" || stmt.kind === "Export") {
-            continue;
-          }
-
-          let key: string | null = null;
-          if (stmt.kind === "StructDecl") {
-            key = `struct:${(stmt as AST.StructDecl).name}`;
-          } else if (stmt.kind === "Extern") {
-            key = `extern:${(stmt as AST.ExternDecl).name}`;
-          } else if (stmt.kind === "TypeAlias") {
-            key = `type:${(stmt as AST.TypeAliasDecl).name}`;
-          } else if (stmt.kind === "VariableDecl") {
-            key = `global:${(stmt as AST.VariableDecl).name}`;
-          }
-          // FunctionDecl is not deduplicated here to allow overloads.
-
-          if (!key || !seenDeclarations.has(key)) {
-            if (key) seenDeclarations.add(key);
-            combinedStatements.push(stmt);
-          }
-        }
-      }
-
-      const combinedAST: AST.Program = {
-        kind: "Program",
-        statements: combinedStatements,
-        location: modules[modules.length - 1]!.ast.location,
-      };
-
-      // Hash the combined content for caching
-      const entryModule = modules[modules.length - 1]!;
-      const allContent = modules
-        .map((m) => fs.readFileSync(m.path, "utf-8"))
-        .join("\n");
-
-      if (this.options.verbose) {
-        compilerLog.info("Compiling modules...");
-      }
-
-      const codeGenerator = new CodeGenerator({
-        target: this.options.target,
-        dwarf: this.options.dwarf,
-        debugIrPath: this.options.debugIrPath,
-        optimizationLevel: this.options.optimizationLevel,
-        treeShakeTopLevelFunctions: this.options.treeShakeTopLevelFunctions,
-        clangFlags: this.options.clangFlags,
-      });
-      const llvmIR = codeGenerator.generate(combinedAST, entryModule.path);
-
+      const llvmIR = program.output!;
       this.linkNativeRuntimeIfNeeded([llvmIR]);
+      const cache = new ModuleCache(path.dirname(this.options.filePath));
       cache.resetStats(1);
       const objectFile = cache.compileModule(
-        entryModule.path,
-        this.withRenameKey(allContent),
+        program.moduleFiles!.at(-1)!,
+        llvmIR,
         llvmIR,
         this.options.verbose,
         this.options.target,
@@ -676,439 +582,105 @@ export class Compiler {
           clangFlags: this.options.clangFlags,
         },
       );
-
-      const objectFiles = [objectFile];
-
-      // 4. Link all object files
-      const outputPath =
-        this.options.outputPath ||
-        this.options.filePath.replace(/\.[^/.]+$/, "");
-
-      if (this.options.verbose) {
-        compilerLog.info("Linking modules...");
-      }
-
-      cache.linkModules(
-        objectFiles,
-        outputPath,
-        this.options.verbose,
-        this.options.target,
-        {
-          objectFiles: this.options.objectFiles,
-          libraries: this.options.libraries,
-          libraryPaths: this.options.libraryPaths,
-          sysroot: this.options.sysroot,
-          clangFlags: this.options.clangFlags,
-          optimizationLevel: this.options.optimizationLevel,
-        },
-      );
-
-      if (this.options.verbose) {
-        const stats = cache.getStats();
-        compilerLog.info(formatCacheStats(stats));
-      }
-
-      return {
-        success: true,
-        output: `Executable created: ${outputPath}`,
-        stats: {
-          cache: cache.getStats(),
-        },
-      };
+      return this.linkCachedObjects(cache, [objectFile], program.warnings);
     } catch (error) {
-      if (error instanceof CompilerError) {
-        return {
-          success: false,
-          errors: [error],
-        };
-      }
-      throw error;
+      return this.compilerErrorResult(error);
     }
   }
 
   /**
-   * Compile resolved modules as independent cached objects with parallel clang jobs.
+   * Compile the program into one cached object per module, with parallel clang
+   * jobs. The IR is generated for the whole program and then split, so generic
+   * instances, exception type ids and thunks are the same in every object. An
+   * object is reused when its own IR did not change.
    */
   private async compileWithCacheAsync(
     sourceCode: string,
   ): Promise<CompilationResult> {
     try {
-      const projectRoot = path.dirname(this.options.filePath);
-      const cache = new ModuleCache(projectRoot);
+      const program = this.compileWithModuleResolution(sourceCode);
+      if (!program.success) return program;
 
-      if (this.options.verbose) {
-        compilerLog.info("Resolving dependencies (parallel cached)...");
-      }
-
-      const resolver = new ModuleResolver();
-      const modules = resolver.resolveModules(
-        this.options.filePath,
-        sourceCode,
-      );
-
-      if (this.options.verbose) {
-        compilerLog.info(`Found ${modules.length} modules`);
-      }
-
-      const moduleCheck = this.typeCheckResolvedModules(modules);
-      if (!moduleCheck.success) {
-        return { success: false, errors: moduleCheck.errors };
-      }
-
-      const entryModulePath = modules[modules.length - 1]?.path;
-      const compileInputs: ModuleCompileInput[] = modules.map((module) => {
-        const moduleAST = this.createPerModuleCodegenAst(modules, module);
-        const codeGenerator = new CodeGenerator({
-          target: this.options.target,
-          dwarf: this.options.dwarf,
-          debugIrPath: this.getPerModuleDebugIrPath(
-            module.path,
-            entryModulePath,
-          ),
-          optimizationLevel: this.options.optimizationLevel,
-          treeShakeTopLevelFunctions: this.options.treeShakeTopLevelFunctions,
-          clangFlags: this.options.clangFlags,
-        });
-        const restoreExternalizedBodies =
-          this.externalizeNonCurrentFunctionBodies(modules, module);
-        let llvmIR: string;
-        try {
-          llvmIR = codeGenerator.generate(moduleAST, module.path);
-        } finally {
-          restoreExternalizedBodies();
-        }
-
-        return {
-          modulePath: module.path,
-          content: this.withRenameKey(
-            createModuleCacheContent(modules, module),
-          ),
-          llvmIR,
-          target: this.options.target,
-          optimizationLevel: this.options.optimizationLevel,
-        };
+      this.linkNativeRuntimeIfNeeded([program.output!]);
+      const units = splitLlvmModule(program.output!, {
+        definitionFiles: program.definitionFiles!,
+        files: program.moduleFiles!,
+        sharedKey: `${program.moduleFiles!.at(-1)}#shared`,
       });
-
+      const jobs = this.normalizeJobs(this.options.jobs);
       if (this.options.verbose) {
         compilerLog.info(
-          `Compiling ${compileInputs.length} module objects with ${this.normalizeJobs(this.options.jobs)} jobs...`,
+          `Compiling ${units.length} module objects with ${jobs} jobs...`,
         );
       }
 
-      this.linkNativeRuntimeIfNeeded(
-        compileInputs.map((input) => input.llvmIR),
-      );
-      const objectFiles = await cache.compileModules(compileInputs, {
-        jobs: this.normalizeJobs(this.options.jobs),
-        verbose: this.options.verbose,
-        target: this.options.target,
-        sysroot: this.options.sysroot,
-        clangFlags: this.options.clangFlags,
-        optimizationLevel: this.options.optimizationLevel,
-      });
-
-      const outputPath =
-        this.options.outputPath ||
-        this.options.filePath.replace(/\.[^/.]+$/, "");
-
-      if (this.options.verbose) {
-        compilerLog.info("Linking modules...");
-      }
-
-      cache.linkModules(
-        objectFiles,
-        outputPath,
-        this.options.verbose,
-        this.options.target,
+      const cache = new ModuleCache(path.dirname(this.options.filePath));
+      const objectFiles = await cache.compileModules(
+        units.map(({ key, llvmIR }) => ({
+          modulePath: key,
+          content: llvmIR,
+          llvmIR,
+          target: this.options.target,
+          optimizationLevel: this.options.optimizationLevel,
+        })),
         {
-          objectFiles: this.options.objectFiles,
-          libraries: this.options.libraries,
-          libraryPaths: this.options.libraryPaths,
+          jobs,
+          verbose: this.options.verbose,
+          target: this.options.target,
           sysroot: this.options.sysroot,
           clangFlags: this.options.clangFlags,
           optimizationLevel: this.options.optimizationLevel,
         },
       );
-
-      if (this.options.verbose) {
-        const stats = cache.getStats();
-        compilerLog.info(formatCacheStats(stats));
-      }
-
-      return {
-        success: true,
-        output: `Executable created: ${outputPath}`,
-        stats: {
-          cache: cache.getStats(),
-        },
-      };
+      return this.linkCachedObjects(cache, objectFiles, program.warnings);
     } catch (error) {
-      if (error instanceof CompilerError) {
-        return {
-          success: false,
-          errors: [error],
-        };
-      }
-      throw error;
+      return this.compilerErrorResult(error);
     }
   }
 
-  private typeCheckResolvedModules(
-    modules: ModuleInfo[],
-  ): { success: true } | { success: false; errors: CompilerError[] } {
-    const typeChecker = new TypeChecker({
-      skipImportResolution: true,
-      collectAllErrors: this.options.collectAllErrors,
-    });
-
-    for (const module of modules) {
-      typeChecker.registerModule(module.path, module.ast);
+  private linkCachedObjects(
+    cache: ModuleCache,
+    objectFiles: string[],
+    warnings: CompilerError[] | undefined,
+  ): CompilationResult {
+    const outputPath =
+      this.options.outputPath || this.options.filePath.replace(/\.[^/.]+$/, "");
+    if (this.options.verbose) {
+      compilerLog.info("Linking modules...");
     }
 
-    for (const module of modules) {
-      if (this.options.verbose) {
-        compilerLog.debug(`Checking: ${path.basename(module.path)}`);
-      }
-      typeChecker.setCurrentModulePath(module.path);
-      typeChecker.checkProgram(module.ast, module.path, {
-        isEntryPoint:
-          Boolean(this.options.requireEntryPoint) &&
-          module.path === modules[modules.length - 1]?.path,
-      });
-      module.checked = true;
-
-      if (module.path.endsWith("primitives.bpl")) {
-        typeChecker.injectPrimitivesFromModule(module.path);
-      }
-    }
-
-    const linkerErrors = typeChecker.getLinkerSymbolTable().verifySymbols();
-    const typeErrors = typeChecker.getErrors();
-    if (linkerErrors.length > 0 || typeErrors.length > 0) {
-      return { success: false, errors: [...typeErrors, ...linkerErrors] };
-    }
-
-    this.uniqueModuleSymbols(modules, typeChecker);
-    return { success: true };
-  }
-
-  private getPerModuleDebugIrPath(
-    modulePath: string,
-    entryModulePath: string | undefined,
-  ): string | false | undefined {
-    if (modulePath === entryModulePath) {
-      return this.options.debugIrPath;
-    }
-
-    return false;
-  }
-
-  private createPerModuleCodegenAst(
-    modules: ModuleInfo[],
-    currentModule: ModuleInfo,
-  ): AST.Program {
-    const typeAndInterfaceStatements: AST.Statement[] = [];
-    const currentBodyStatements: AST.Statement[] = [];
-    const externalFunctionStatements: AST.Statement[] = [];
-    const seenDeclarations = new Set<string>();
-
-    const addPreparedStatement = (
-      stmt: AST.Statement,
-      bucket: AST.Statement[],
-    ) => {
-      const key = this.getCodegenStatementKey(stmt);
-      if (key && seenDeclarations.has(key)) {
-        return;
-      }
-      if (key) {
-        seenDeclarations.add(key);
-      }
-
-      bucket.push(stmt);
-    };
-
-    const addStatement = (stmt: AST.Statement, owner: ModuleInfo) => {
-      if (stmt.kind === "Import" || stmt.kind === "Export") {
-        return;
-      }
-
-      const prepared =
-        owner.path === currentModule.path
-          ? stmt
-          : this.createExternalDeclaration(stmt);
-      if (!prepared) {
-        return;
-      }
-
-      if (this.isTypeOrInterfaceStatement(prepared)) {
-        addPreparedStatement(prepared, typeAndInterfaceStatements);
-        return;
-      }
-
-      if (owner.path === currentModule.path) {
-        addPreparedStatement(prepared, currentBodyStatements);
-        return;
-      }
-
-      if (prepared.kind === "FunctionDecl") {
-        addPreparedStatement(prepared, externalFunctionStatements);
-      }
-    };
-
-    for (const module of modules) {
-      for (const stmt of module.ast.statements) {
-        addStatement(stmt, module);
-      }
-    }
-
-    const statements = [
-      ...typeAndInterfaceStatements,
-      ...currentBodyStatements,
-      ...externalFunctionStatements,
-    ];
-
-    return {
-      kind: "Program",
-      statements,
-      location: currentModule.ast.location,
-    };
-  }
-
-  private isTypeOrInterfaceStatement(stmt: AST.Statement): boolean {
-    return (
-      stmt.kind === "StructDecl" ||
-      stmt.kind === "EnumDecl" ||
-      stmt.kind === "SpecDecl" ||
-      stmt.kind === "TypeAlias" ||
-      stmt.kind === "Extern"
-    );
-  }
-
-  private createExternalDeclaration(
-    stmt: AST.Statement,
-  ): AST.Statement | undefined {
-    switch (stmt.kind) {
-      case "FunctionDecl":
-        return this.markFunctionExternal(stmt as AST.FunctionDecl);
-      case "StructDecl": {
-        const decl = stmt as AST.StructDecl;
-        return {
-          ...decl,
-          members: decl.members.map((member) =>
-            member.kind === "FunctionDecl"
-              ? this.markFunctionExternal(member as AST.FunctionDecl)
-              : member,
-          ),
-        };
-      }
-      case "EnumDecl": {
-        const decl = stmt as AST.EnumDecl;
-        return {
-          ...decl,
-          methods: decl.methods.map((method) =>
-            this.markFunctionExternal(method),
-          ),
-        };
-      }
-      case "VariableDecl": {
-        return undefined;
-      }
-      case "Extern":
-      case "SpecDecl":
-      case "TypeAlias":
-        return stmt;
-      default:
-        return undefined;
-    }
-  }
-
-  private markFunctionExternal(decl: AST.FunctionDecl): AST.FunctionDecl {
-    return {
-      ...decl,
-      location: {
-        ...decl.location,
-        file: "internal",
+    cache.linkModules(
+      objectFiles,
+      outputPath,
+      this.options.verbose,
+      this.options.target,
+      {
+        objectFiles: this.options.objectFiles,
+        libraries: this.options.libraries,
+        libraryPaths: this.options.libraryPaths,
+        sysroot: this.options.sysroot,
+        clangFlags: this.options.clangFlags,
+        optimizationLevel: this.options.optimizationLevel,
       },
+    );
+
+    const stats = cache.getStats();
+    if (this.options.verbose) {
+      compilerLog.info(formatCacheStats(stats));
+    }
+    return {
+      success: true,
+      output: `Executable created: ${outputPath}`,
+      warnings,
+      stats: { cache: stats },
     };
   }
 
-  private externalizeNonCurrentFunctionBodies(
-    modules: ModuleInfo[],
-    currentModule: ModuleInfo,
-  ): () => void {
-    const originals: Array<{
-      decl: AST.FunctionDecl;
-      file: string;
-    }> = [];
-
-    const visitFunction = (decl: AST.FunctionDecl, isCurrent: boolean) => {
-      originals.push({ decl, file: decl.location.file });
-      decl.location = {
-        ...decl.location,
-        file: isCurrent ? decl.location.file : "internal",
-      };
-    };
-
-    const visitStatement = (stmt: AST.Statement, isCurrent: boolean) => {
-      if (stmt.kind === "FunctionDecl") {
-        visitFunction(stmt as AST.FunctionDecl, isCurrent);
-        return;
-      }
-
-      if (stmt.kind === "StructDecl") {
-        for (const member of (stmt as AST.StructDecl).members) {
-          if (member.kind === "FunctionDecl") {
-            visitFunction(member as AST.FunctionDecl, isCurrent);
-          }
-        }
-        return;
-      }
-
-      if (stmt.kind === "EnumDecl") {
-        for (const method of (stmt as AST.EnumDecl).methods) {
-          visitFunction(method, isCurrent);
-        }
-      }
-    };
-
-    for (const module of modules) {
-      const isCurrent = module.path === currentModule.path;
-      for (const stmt of module.ast.statements) {
-        visitStatement(stmt, isCurrent);
-      }
+  private compilerErrorResult(error: unknown): CompilationResult {
+    if (error instanceof CompilerError) {
+      return { success: false, errors: [error] };
     }
-
-    return () => {
-      for (const { decl, file } of originals) {
-        decl.location = {
-          ...decl.location,
-          file,
-        };
-      }
-    };
-  }
-
-  private getCodegenStatementKey(stmt: AST.Statement): string | undefined {
-    switch (stmt.kind) {
-      case "StructDecl":
-        return `struct:${(stmt as AST.StructDecl).name}`;
-      case "EnumDecl":
-        return `enum:${(stmt as AST.EnumDecl).name}`;
-      case "SpecDecl":
-        return `spec:${(stmt as AST.SpecDecl).name}`;
-      case "TypeAlias":
-        return `type:${(stmt as AST.TypeAliasDecl).name}`;
-      case "VariableDecl": {
-        const name = (stmt as AST.VariableDecl).name;
-        return typeof name === "string" ? `global:${name}` : undefined;
-      }
-      case "Extern":
-        return `extern:${(stmt as AST.ExternDecl).name}`;
-      case "FunctionDecl":
-        return undefined;
-      default:
-        return undefined;
-    }
+    throw error;
   }
 
   private normalizeJobs(jobs: number | undefined): number {

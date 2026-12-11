@@ -54,6 +54,7 @@ export interface CacheManifest {
 
 export interface ModuleCompileInput {
   modulePath: string;
+  /** What the object is keyed on: everything that decides its code. */
   content: string;
   llvmIR: string;
   target?: string;

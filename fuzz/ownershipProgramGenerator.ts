@@ -225,16 +225,26 @@ function generateProgram(
   ): void => {
     const scope: (() => void)[] = [];
     frame.scopes.push(scope);
-    try {
+    let leaving: { signal: unknown } | undefined;
+    const attempt = (run: () => void) => {
+      try {
+        run();
+      } catch (signal) {
+        if (signal instanceof TooLong) throw signal;
+        leaving = { signal };
+      }
+    };
+    attempt(() => {
       enter?.();
       for (const statement of body) {
         if (++steps > 4000) throw new TooLong();
         statement.run(frame);
       }
-    } finally {
-      for (const cleanup of scope.reverse()) cleanup();
-      frame.scopes.pop();
-    }
+    });
+    // A `defer` that throws replaces the pending exit; the rest still runs.
+    for (const cleanup of scope.reverse()) attempt(cleanup);
+    frame.scopes.pop();
+    if (leaving) throw leaving.signal;
   };
 
   // ---- Declarations ------------------------------------------------------

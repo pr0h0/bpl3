@@ -509,6 +509,10 @@ Each campaign iteration picks one input lane:
   and half C (`fuzz/ffiProgramGenerator.ts`): either side calls the other with
   scalars, enums, structs, struct pointers, exports and callbacks, and the
   receiver prints every field it got. It needs `clang`.
+- **cached builds**: `bun run fuzz:cached-build [from] [to] [directory]` builds
+  two random multi-module programs in one directory as A, A, B, A with `--cache`,
+  with and without `--jobs` and `--debug`. Each build must print what its own
+  source says, and building an unchanged program again must compile nothing.
 - **language server**: `bun run fuzz:language-server [from] [to] [renames]`
   sends hover, definition, completion, signature help and the other requests
   to generated programs and damaged copies of them. No request may throw, and

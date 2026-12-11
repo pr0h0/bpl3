@@ -555,6 +555,9 @@ function normalizeCompileOptions(options: CompileOptions): void {
     ];
   }
 
+  // The cache links objects for a native program; wasm has its own linker step.
+  if (isWasmTarget(options.target)) options.cache = false;
+
   if (options.emit !== undefined) {
     options.emit = parseEmitType(String(options.emit));
   }
@@ -877,7 +880,8 @@ function finishModuleCompilation(
       return;
     }
 
-    if (result.output) {
+    // `run` leaves stdout to the program.
+    if (result.output && (!options.run || options.verbose)) {
       console.log(result.output);
     }
     printCacheStatsIfRequested(result, options);

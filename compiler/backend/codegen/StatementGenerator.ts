@@ -3854,6 +3854,7 @@ export abstract class StatementGenerator extends AsmGenerator {
         return;
       }
       this.definedFunctions.add(name);
+      this.definitionFiles.set(name, decl.location.file);
 
       // DWARF: Create subprogram
       if (this.generateDwarf) {
@@ -3945,18 +3946,6 @@ export abstract class StatementGenerator extends AsmGenerator {
         } else {
           params = userParams;
         }
-      }
-
-      // Internal external functions need declarations only; BPL runtime
-      // helpers and Type methods retain their generated bodies.
-      if (
-        decl.location &&
-        decl.location.file === "internal" &&
-        !isRuntimeHelperName(name) &&
-        !name.startsWith("Type_")
-      ) {
-        this.emitDeclaration(`declare ${retType} @${name}(${params})`);
-        return;
       }
 
       let linkage = "";

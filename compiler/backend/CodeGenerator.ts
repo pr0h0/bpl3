@@ -570,8 +570,6 @@ export class CodeGenerator extends StatementGenerator {
         );
       }
       cExportNames.add(publicName);
-      // Cached module builds only define aliases in the owning object.
-      if (decl.location.file === "internal") continue;
       const signature = decl.resolvedType as AST.FunctionTypeNode;
       const implementation = this.getMangledName(decl.name, signature);
       const returnType = this.resolveType(signature.returnType);
