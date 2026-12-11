@@ -422,6 +422,9 @@ Each campaign iteration picks one input lane:
   globals, structs with methods and copies, by-value struct parameters,
   struct-returning functions (assigned to struct locals and thrown as
   exceptions),
+  functions with statement bodies (early returns out of loops, `switch` and
+  `try`, `defer`, writes to globals, parameters and a pointer argument, and
+  exceptions that escape to the caller),
   inheritance with virtual dispatch (direct, through `*Parent`, and on a sliced
   copy), tuples returned and destructured, pointers and pointer-writing
   helpers, arrays (copied when passed by value, written through slices,

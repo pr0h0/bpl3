@@ -303,16 +303,39 @@ describe("ModuleResolver", () => {
     }
   });
 
-  it("loads primitive wrappers for interpolated method results and fields (BUG-860)", () => {
+  it("loads primitive wrappers for whatever may be a primitive (BUG-860, BUG-871)", () => {
     const sources = [
+      "type Count = int;",
       "struct Box { n: int, frame size(this: *Box) ret int { return this.n; } }",
       "frame main() ret int {",
       "  local box: Box = Box { n: 1 };",
+      "  local count: Count = 1;",
+      "  local pointer: *int = &box.n;",
+      '  local name: string = "a";',
+      "  local owned: String = String.new(name);",
       "  local text: String = `${box.size()}`;",
       "  return 0;",
       "}",
     ];
-    for (const part of ["box.size()", "box.n", "numbers[0]", "strlen(name)"]) {
+    const cases: [string, boolean][] = [
+      ["box.size()", true],
+      ["box.n", true],
+      ["numbers[0]", true],
+      ["strlen(name)", true],
+      ["*pointer", true],
+      ["count", true],
+      ["match (name) { _ => 1 }", true],
+      ['name == "a"', true],
+      ["box is Box", true],
+      ["!imported", true],
+      ["name", false],
+      ["owned", false],
+      ["owned + name", false],
+      ["pointer", false],
+      ["&box", false],
+      ["name as *char", false],
+    ];
+    for (const [part, loads] of cases) {
       const scopedStdLib = fs.mkdtempSync(
         path.join(os.tmpdir(), "bpl-module-primitive-interpolation-"),
       );
@@ -338,7 +361,7 @@ describe("ModuleResolver", () => {
           stdLibPath: stdDir,
         }).resolveModules(mainPath);
         const moduleNames = modules.map((module) => path.basename(module.path));
-        expect(moduleNames, part).toContain("primitives.bpl");
+        expect(moduleNames.includes("primitives.bpl"), part).toBe(loads);
       } finally {
         fs.rmSync(scopedStdLib, { recursive: true, force: true });
       }

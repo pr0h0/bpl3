@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-871: Interpolating `*p`, an alias, a comparison or a `match` did not compile
+
+**Status**: Fixed
+
+The primitive wrappers that provide `toString` are loaded only when a module
+may need them, which a scan of the syntax decides. It missed `${*p}` with a
+`*int`, values whose type is an alias of a primitive, `match` expressions,
+`is`, and comparisons of strings or pointers. Unless something else in the
+program loaded the wrappers, these failed with "Cannot access member 'toString'
+on type 'i32'". BUG-860 had fixed the same scan for fields and method results
+only. The scan now rules out just what cannot be a primitive: pointers, arrays,
+string and aggregate literals, `String`, the module's own structs, enums and
+specs, and sums of those. Found by the fuzzer's new functions with pointer
+parameters.
+
 ### BUG-870: `bpl lint --fix` deleted imports used in interpolated strings
 
 **Status**: Fixed

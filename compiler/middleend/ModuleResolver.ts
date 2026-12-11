@@ -75,7 +75,6 @@ export interface ModuleInfo {
 const PRIMITIVE_WRAPPER_TYPE_NAMES = new Set(
   Object.values(PRIMITIVE_STRUCT_MAP),
 );
-const PRIMITIVE_BASIC_TYPE_NAMES = new Set(Object.keys(PRIMITIVE_STRUCT_MAP));
 const PRIMITIVE_WRAPPER_METHOD_NAMES = new Set([
   "toString",
   "popCount",
@@ -842,6 +841,8 @@ interface PrimitiveFacts {
   readonly primitiveFunctions: Set<string>;
   /** Every function declared in the module. */
   readonly declaredFunctions: Set<string>;
+  /** The module's structs, enums and specs, `String`, `string` and `void`. */
+  readonly nonPrimitiveTypes: Set<string>;
 }
 
 function collectPrimitiveFacts(program: AST.Program): PrimitiveFacts {
@@ -850,7 +851,22 @@ function collectPrimitiveFacts(program: AST.Program): PrimitiveFacts {
     declaredValues: new Set<string>(),
     primitiveFunctions: new Set<string>(),
     declaredFunctions: new Set<string>(),
+    nonPrimitiveTypes: new Set<string>(["String", "string", "void"]),
   };
+  for (const statement of program.statements) {
+    if (
+      statement.kind === "StructDecl" ||
+      statement.kind === "EnumDecl" ||
+      statement.kind === "SpecDecl"
+    ) {
+      facts.nonPrimitiveTypes.add(statement.name);
+    }
+  }
+  for (const statement of program.statements) {
+    if (statement.kind === "TypeAlias") {
+      facts.nonPrimitiveTypes.delete(statement.name);
+    }
+  }
 
   walkAST(
     program,
@@ -860,7 +876,7 @@ function collectPrimitiveFacts(program: AST.Program): PrimitiveFacts {
       }
       const decl = node as AST.FunctionDecl;
       facts.declaredFunctions.add(decl.name);
-      if (isPrimitiveValueType(decl.returnType)) {
+      if (typeMayBePrimitive(decl.returnType, facts)) {
         facts.primitiveFunctions.add(decl.name);
       }
     },
@@ -874,7 +890,7 @@ function collectPrimitiveFacts(program: AST.Program): PrimitiveFacts {
         const decl = node as AST.FunctionDecl;
         for (const param of decl.params) {
           facts.declaredValues.add(param.name);
-          if (isPrimitiveValueType(param.type)) {
+          if (typeMayBePrimitive(param.type, facts)) {
             facts.primitiveValues.add(param.name);
           }
         }
@@ -892,7 +908,8 @@ function collectPrimitiveFacts(program: AST.Program): PrimitiveFacts {
 
       facts.declaredValues.add(decl.name);
       if (
-        (decl.typeAnnotation && isPrimitiveValueType(decl.typeAnnotation)) ||
+        (decl.typeAnnotation &&
+          typeMayBePrimitive(decl.typeAnnotation, facts)) ||
         (!decl.typeAnnotation &&
           decl.initializer &&
           expressionMayBePrimitiveValue(decl.initializer, facts))
@@ -926,7 +943,9 @@ function expressionMayBePrimitiveValue(
       return facts.primitiveValues.has(name) || !facts.declaredValues.has(name);
     }
     case "Cast":
-      return isPrimitiveValueType((expr as AST.CastExpr).targetType);
+      return typeMayBePrimitive((expr as AST.CastExpr).targetType, facts);
+    case "As":
+      return typeMayBePrimitive((expr as AST.AsExpr).type, facts);
     case "Call": {
       // Only a call to a function declared here has a known result type.
       // Method calls (`items.len()`) and imported functions might return
@@ -941,23 +960,20 @@ function expressionMayBePrimitiveValue(
       }
       return true;
     }
-    // Field and element types are not known before type checking.
-    case "Member":
-    case "Index":
-      return true;
     case "Group":
       return expressionMayBePrimitiveValue(
         (expr as AST.GroupExpr).expression,
         facts,
       );
     case "Unary":
-      return expressionMayBePrimitiveValue(
-        (expr as AST.UnaryExpr).operand,
-        facts,
-      );
+      // `*p` of a `*int` is a primitive, although `p` is not; `!x` is a bool.
+      return (expr as AST.UnaryExpr).operator.lexeme !== "&";
     case "Binary": {
+      // Comparisons are `bool` whatever they compare; `a + b` of two values
+      // that are not primitives may be string concatenation.
       const binary = expr as AST.BinaryExpr;
       return (
+        binary.operator.lexeme !== "+" ||
         expressionMayBePrimitiveValue(binary.left, facts) ||
         expressionMayBePrimitiveValue(binary.right, facts)
       );
@@ -969,19 +985,32 @@ function expressionMayBePrimitiveValue(
         expressionMayBePrimitiveValue(ternary.falseExpr, facts)
       );
     }
-    case "Sizeof":
-      return true;
-    default:
+    case "InterpolatedString":
+    case "StructLiteral":
+    case "ArrayLiteral":
+    case "TupleLiteral":
+    case "EnumStructVariant":
+    case "LambdaExpression":
       return false;
+    // Field, element and `match` types are not known before type checking.
+    default:
+      return true;
   }
 }
 
-function isPrimitiveValueType(type: AST.TypeNode | undefined): boolean {
+/**
+ * Whether a value of the type might be a primitive. Aliases, type parameters
+ * and imported names might stand for one.
+ */
+function typeMayBePrimitive(
+  type: AST.TypeNode | undefined,
+  facts: PrimitiveFacts,
+): boolean {
   return (
     type?.kind === "BasicType" &&
     type.pointerDepth === 0 &&
     type.arrayDimensions.length === 0 &&
-    PRIMITIVE_BASIC_TYPE_NAMES.has(type.name)
+    !facts.nonPrimitiveTypes.has(type.name)
   );
 }
 
