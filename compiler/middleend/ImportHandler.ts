@@ -392,8 +392,7 @@ export class ImportHandler {
         moduleAst,
         moduleScope,
         (error) => this.ctx.addError(error),
-        (name, location) =>
-          this.ctx.shouldSuppressUndefinedIdentifier(name, location),
+        (name, at) => this.ctx.shouldSuppressUndefinedIdentifier(name, at),
       );
       return moduleScope;
     } catch (error) {

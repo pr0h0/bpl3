@@ -1,4 +1,8 @@
 import * as path from "path";
+import {
+  findWasmLinker,
+  formatRequiredWasmLinkerError,
+} from "../cli/WasmToolchain";
 import { runFuzzCampaign, type FuzzCampaignOptions } from "./compilerFuzz";
 
 interface CliOptions {
@@ -256,6 +260,10 @@ function formatSeed(seed: number): string {
 
 async function main(): Promise<void> {
   const options = parseCliOptions(process.argv.slice(2), process.env);
+  // Without a linker every WebAssembly run would be skipped without a word.
+  if (options.wasm && !findWasmLinker()) {
+    throw new Error(`--wasm: ${formatRequiredWasmLinkerError()}`);
+  }
   const startedAt = Date.now();
 
   console.log("Starting compiler fuzz campaign...");

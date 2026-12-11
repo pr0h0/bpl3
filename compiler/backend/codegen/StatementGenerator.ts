@@ -2720,13 +2720,13 @@ export abstract class StatementGenerator extends AsmGenerator {
       const restoreName = (
         isLocal: boolean,
         pointer: string | undefined,
-        type: AST.TypeNode | undefined,
+        varType: AST.TypeNode | undefined,
       ) => {
         if (isLocal) this.locals.add(name);
         else this.locals.delete(name);
         if (pointer !== undefined) this.localPointers.set(name, pointer);
         else this.localPointers.delete(name);
-        if (type !== undefined) this.localTypes.set(name, type);
+        if (varType !== undefined) this.localTypes.set(name, varType);
         else this.localTypes.delete(name);
       };
       const declared = {
