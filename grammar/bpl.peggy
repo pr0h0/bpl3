@@ -233,10 +233,11 @@
   }
 
   // Operands are found with the pattern the checker and code generator use:
-  // (name), (&name), (=name), optionally followed by `: "constraint"`.
+  // (name), (&name), (=name), optionally followed by `: "constraint"`; the
+  // name may go through a module namespace (`ns.name`).
   function asmOperands(content, start) {
     const operands = [];
-    const pattern = /\((=?)(&?)(\w+)(?::\s*"([^"]+)")?\)/g;
+    const pattern = /\((=?)(&?)(\w+(?:\.\w+)*)(?::\s*"([^"]+)")?\)/g;
     let match;
     let line = start.startLine;
     let column = start.startColumn;

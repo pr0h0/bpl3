@@ -337,6 +337,54 @@ frame main() ret int {
     120000,
   );
 
+  // BUG-940: `(ns.name)` was not recognized as an operand and reached the
+  // assembler as text.
+  // spec: R-ASM-6
+  test("operands name globals through a module namespace", () => {
+    for (const level of [0, 3] as const) {
+      const result = runSpecModules(
+        {
+          "lib.bpl":
+            "global counter: int = 5;\nglobal big: long = 7;\nexport counter;\nexport big;\n",
+          "main.bpl": `
+extern printf(fmt: string, ...);
+import * as lib from "./lib.bpl";
+frame main() ret int {
+    local x: int = 0;
+    asm("intel") {
+        mov eax, (lib.counter)
+        add eax, 10
+        mov (=lib.counter), eax
+        mov (=x), eax
+    }
+    asm("att") {
+        addq $3, ((&lib.big))
+    }
+    asm {
+        "%bplasm_1 = load i32, i32* (lib.counter)"
+        "%bplasm_2 = add i32 %bplasm_1, 1"
+        "store i32 %bplasm_2, i32* (lib.counter)"
+    }
+    printf("%d %d %ld\\n", x, lib.counter, lib.big);
+    return 0;
+}`,
+        },
+        "main.bpl",
+        level,
+      );
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toBe("15 16 10\n");
+    }
+    expectCheckDiagnostics([
+      {
+        name: "undefined-namespaced-operand",
+        source:
+          'import * as lib from "std/math.bpl";\nframe main() ret int { asm("intel") { mov eax, (lib.missing) } return 0; }\n',
+        message: "Undefined variable 'lib.missing' in asm block",
+      },
+    ]);
+  }, 120000);
+
   // spec: R-ASM-1, R-ASM-6
   test("rejects unknown flavors and undefined operands", () => {
     expectCheckDiagnostics([

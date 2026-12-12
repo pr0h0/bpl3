@@ -42,6 +42,7 @@ import {
   EXCEPTION_TYPE_UNSUPPORTED_CODE,
   VARIABLE_TYPE_ANNOTATION_MISSING_CODE,
   VOID_TYPE_INVALID_CODE,
+  resolveQualifiedTypeSymbol,
 } from "./TypeCheckerBase";
 
 function isUnsafeStackAddressSymbol(symbol: Symbol | undefined): boolean {
@@ -1849,8 +1850,9 @@ export function checkAsm(this: CheckerContext, stmt: AST.AsmBlockStmt): void {
   }
 
   // Match the operand forms accepted by codegen:
-  // (varName), (&varName), (=varName), and optional LLVM constraints.
-  const regex = /\((=?)(&?)(\w+)(?::\s*"([^"]+)")?\)/g;
+  // (varName), (&varName), (=varName), and optional LLVM constraints. A
+  // global may be named through a module namespace (`ns.name`).
+  const regex = /\((=?)(&?)(\w+(?:\.\w+)*)(?::\s*"([^"]+)")?\)/g;
   let match;
   let operandIndex = 0;
   while ((match = regex.exec(stmt.content)) !== null) {
@@ -1858,7 +1860,9 @@ export function checkAsm(this: CheckerContext, stmt: AST.AsmBlockStmt): void {
     const operand = stmt.operands?.[operandIndex++];
     const operandLocation =
       operand?.name === varName ? operand.location : stmt.location;
-    const symbol = this.currentScope.resolve(varName);
+    const symbol = varName.includes(".")
+      ? resolveQualifiedTypeSymbol(this.currentScope, varName)
+      : this.currentScope.resolve(varName);
     if (!symbol) {
       throw new CompilerError(
         `Undefined variable '${varName}' in asm block`,

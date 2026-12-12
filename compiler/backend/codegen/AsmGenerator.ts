@@ -75,9 +75,9 @@ export abstract class AsmGenerator extends ExceptionGenerator {
 
       // 1. Find all matches and collect unique operands
       // Replace (=variable), (variable), (&variable), or with constraints
-      // Regex: /\((=?)(&?)(\w+)(?::\s*"([^"]+)")?\)/g
+      // A name may go through a module namespace (`ns.name`).
       const tempString = asmString.replace(
-        /\((=?)(&?)(\w+)(?::\s*"([^"]+)")?\)/g,
+        /\((=?)(&?)(\w+(?:\.\w+)*)(?::\s*"([^"]+)")?\)/g,
         (match, eq, amp, name, constraint) => {
           if (this.locals.has(name)) {
             const ptr = this.localPointers.get(name);
@@ -258,7 +258,7 @@ export abstract class AsmGenerator extends ExceptionGenerator {
         // For pointer locals, (variable) resolves to the pointer value; use (&variable)
         // when raw LLVM needs the pointer variable's own stack slot.
         processedLine = processedLine.replace(
-          /\((&?)(\w+)\)/g,
+          /\((&?)(\w+(?:\.\w+)*)\)/g,
           (match, amp, name) => {
             // Check if it's a local variable
             if (this.locals.has(name)) {

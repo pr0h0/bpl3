@@ -505,7 +505,11 @@ Each campaign iteration picks one input lane:
   method a generic child overrides (called through a parent pointer, on a
   value, and after converting the child to the parent),
   generic functions as `Func` values and bound methods of generic structs,
-  with `sizeof` of instantiations checked against C layout) and from
+  with `sizeof` of instantiations checked against C layout), from
+  `fuzz/asmProgramGenerator.ts` (`intel`, `att` and `llvm` blocks computing on
+  locals, parameters, globals, captured variables and `catch` and `match`
+  bindings through inputs, outputs and addresses, with pinned registers and
+  with and without clobber lists; WebAssembly rounds skip it) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

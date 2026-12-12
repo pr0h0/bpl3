@@ -4,6 +4,7 @@ import { generateMatchProgram } from "../fuzz/matchProgramGenerator";
 import { generateClosureProgram } from "../fuzz/closureProgramGenerator";
 import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
 import { generateGenericProgram } from "../fuzz/genericProgramGenerator";
+import { generateAsmProgram } from "../fuzz/asmProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -221,6 +222,44 @@ describe("generated generic programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `generic-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated inline assembly programs", () => {
+  test("compute through asm blocks and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateAsmProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /asm\("(intel|x86)"\) \{/,
+      /asm\("att"\) \{/,
+      /asm(\("(llvm|raw)"\))? \{\n\s+"%bplasm_\d+ = load/,
+      /\[\(&\w+\)\]/,
+      /\(\(&\w+\)\)/,
+      /\(\w+: "\{\w+\}"\)/,
+      /\(=\w+: "=\{\w+\}"\)/,
+      /\[ "\w+" \]/,
+      /\|k: int\| ret int \{/,
+      /\} catch \(e\d+: int\) \{\n\s+asm/,
+      /m\d+ if m\d+ > -?\d+ => \{/,
+      /\(=?gInt\)|\(=?gLong\)/,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateAsmProgram(createSeededRandom(3), { modules: true });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `asm-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

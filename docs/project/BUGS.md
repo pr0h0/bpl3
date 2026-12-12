@@ -4,6 +4,20 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-940: An asm operand naming a global through a module namespace reached the assembler as text
+
+**Status**: Fixed
+
+Operands were recognized only as `(name)`, so `(lib.counter)`,
+`(=lib.counter)` and `(&lib.counter)` were neither checked nor replaced: the
+text went to the assembler or LLVM unchanged and failed there
+(`unknown token in expression`, or a link error for the undefined symbol
+`lib.counter`). The checker, both code generation paths and the parser's
+operand list now accept a name through a namespace and resolve it to the
+module's global, and a namespaced name that does not exist is reported as
+an undefined variable at the operand. Found by the inline assembly program
+generator split into modules.
+
 ### BUG-939: A generic alias inside a type argument named a second LLVM type
 
 **Status**: Fixed

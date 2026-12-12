@@ -1110,7 +1110,8 @@ import * as std from "std";
   the assembly text.
 - **[R-ASM-6]** Every `(name)`, `(=name)`, and `(&name)` operand must name a
   local or global variable in scope, which includes parameters, variables bound
-  by a pattern or a `catch` clause, and variables captured by a lambda. An
+  by a pattern or a `catch` clause, variables captured by a lambda, and a
+  global exported by a module named through its namespace (`(=ns.counter)`). An
   output operand cannot name a constant (`BPL_ASSIGNMENT_TARGET_CONSTANT`) or a
   captured variable (`BPL_CAPTURED_VALUE_ASSIGNED`).
 
