@@ -330,6 +330,8 @@ describe("generated numeric programs", () => {
       /^ {4}\S+ [-+*\/%&|^]= /m,
       /(\+\+|--)\S*\)\);$/m,
       /^global g\d/m,
+      /^global h\d/m,
+      /^ {4}switch \(.*case -?\d+: /m,
     ]) {
       expect({
         feature,

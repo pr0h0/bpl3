@@ -12,7 +12,8 @@
  * ternaries and comparisons including NaN and infinities. Statements add
  * implicit conversions in initialization, arguments, returns and chained
  * assignments (R-CONV-1, R-EXPR-5), compound assignments, `++`/`--` in both
- * forms (R-EXPR-6), and lvalues that are locals, struct fields, array
+ * forms (R-EXPR-6), `switch` on every integer type with labels anywhere
+ * in its range, and lvalues that are locals, struct fields, array
  * elements, pointer targets and globals. Global initializers are constant
  * expressions (literals, `-`, `~`, integer arithmetic, shifts and casts)
  * that the compiler folds, which must agree with run time (R-DECL-2). The model computes every value with
@@ -682,6 +683,25 @@ export function generateNumericProgram(
         statements.push(`${target.text} ${op}= ${right.text};`);
         target.cell.v = round(v);
       }
+    } else if (roll === 17) {
+      // A switch on an integer of any type, with labels in its range.
+      const t = pick(INTS);
+      const e = genInt(t, depth);
+      const labels = new Set<bigint>();
+      if (chance(0.6)) labels.add(e.v);
+      const count = int(1, 4);
+      while (labels.size < count) labels.add(valueOf(t));
+      const cases = [...labels]
+        .filter((v) => v > I64_MIN && v <= I64_MAX)
+        .sort(() => (chance(0.5) ? 1 : -1));
+      const lines = cases.map(
+        (v, index) =>
+          `case ${v < 0n ? v : chance(0.2) ? `0x${v.toString(16)}` : v}: printf("%d\\n", ${index}); break;`,
+      );
+      statements.push(
+        `switch (${e.text}) { ${lines.join(" ")} default: printf("%d\\n", -1); break; }`,
+      );
+      output.push(`${cases.indexOf(e.v)}`);
     } else {
       // Plain assignment from any integer type.
       if (intLvalues.length === 0) continue;
