@@ -44,6 +44,7 @@ import {
   VOID_TYPE_INVALID_CODE,
   resolveQualifiedTypeSymbol,
 } from "./TypeCheckerBase";
+import { formatDiagnosticTypePair } from "./DiagnosticTypeFormatter";
 
 function isUnsafeStackAddressSymbol(symbol: Symbol | undefined): boolean {
   if (!symbol || (symbol.kind !== "Variable" && symbol.kind !== "Parameter")) {
@@ -885,10 +886,12 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
     }
 
     if (!this.areTypesCompatible(resolvedExpected, resolvedActual)) {
+      const [expected, actual] = formatDiagnosticTypePair(
+        resolvedExpected,
+        resolvedActual,
+      );
       throw new CompilerError(
-        `Return type mismatch: expected ${this.formatDiagnosticType(
-          resolvedExpected,
-        )}, got ${this.formatDiagnosticType(resolvedActual)}`,
+        `Return type mismatch: expected ${expected}, got ${actual}`,
         "Ensure the returned value matches the function's return type.",
         stmt.location,
         RETURN_TYPE_MISMATCH_CODE,
@@ -1475,10 +1478,12 @@ export function checkVariableDecl(
             const resolvedTarget = this.resolveType(target.type);
             const resolvedInferred = this.resolveType(inferredType);
             if (!this.areTypesCompatible(resolvedTarget, resolvedInferred)) {
+              const [from, to] = formatDiagnosticTypePair(
+                resolvedInferred,
+                resolvedTarget,
+              );
               throw new CompilerError(
-                `Type mismatch: cannot assign ${this.formatDiagnosticType(
-                  resolvedInferred,
-                )} to ${this.formatDiagnosticType(resolvedTarget)}`,
+                `Type mismatch: cannot assign ${from} to ${to}`,
                 "Ensure the destructuring target type matches the tuple element type.",
                 decl.location,
                 "E001",
@@ -1642,10 +1647,12 @@ export function checkVariableDecl(
               decl.initializer?.kind === "StructLiteral";
 
             if (!isStructLiteralToPointer) {
+              const [from, to] = formatDiagnosticTypePair(
+                resolvedInit,
+                resolvedDecl,
+              );
               throw new CompilerError(
-                `Type mismatch: cannot assign ${this.formatDiagnosticType(
-                  resolvedInit,
-                )} to ${this.formatDiagnosticType(resolvedDecl)}`,
+                `Type mismatch: cannot assign ${from} to ${to}`,
                 "Ensure the initializer type matches the declared type.",
                 decl.location,
                 "E001",
@@ -1663,10 +1670,12 @@ export function checkVariableDecl(
             decl.initializer?.kind === "StructLiteral";
 
           if (!isStructLiteralToPointer) {
+            const [from, to] = formatDiagnosticTypePair(
+              resolvedInit,
+              resolvedDecl,
+            );
             throw new CompilerError(
-              `Type mismatch: cannot assign ${this.formatDiagnosticType(
-                resolvedInit,
-              )} to ${this.formatDiagnosticType(resolvedDecl)}`,
+              `Type mismatch: cannot assign ${from} to ${to}`,
               "Ensure the initializer type matches the declared type.",
               decl.location,
               "E001",

@@ -44,6 +44,7 @@ import {
   STATIC_MEMBER_NOT_FOUND_CODE,
   TUPLE_INDEX_INVALID_CODE,
 } from "./TypeCheckerBase";
+import { formatDiagnosticTypePair } from "./DiagnosticTypeFormatter";
 
 function withoutAliasShape(type: AST.BasicTypeNode): AST.BasicTypeNode {
   const result = { ...type };
@@ -947,10 +948,9 @@ function validateFunctionCall(
       );
     }
     if (argType && !this.areTypesCompatible(paramType, argType)) {
+      const [expected, actual] = formatDiagnosticTypePair(paramType, argType);
       throw new CompilerError(
-        `Argument ${i + 1} type mismatch: expected ${this.formatDiagnosticType(
-          paramType,
-        )}, got ${this.formatDiagnosticType(argType)}`,
+        `Argument ${i + 1} type mismatch: expected ${expected}, got ${actual}`,
         "Ensure argument types match.",
         expr.args[i]!.location,
         CALL_ARGUMENT_TYPE_MISMATCH_CODE,

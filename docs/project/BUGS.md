@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-952: Type mismatch diagnostics printed two different types identically
+
+**Status**: Fixed
+
+Passing a `*C0<T>` declared in one module where another module's `*C0<T>`
+was expected reported "Argument 1 type mismatch: expected \*C0<T>, got
+\*C0<T>", and returning or assigning a local `Box` where an imported
+`a.Box` was expected read "cannot assign Box to Box". Diagnostics spell
+types by name, so same-named structs from different modules looked
+identical. Argument, return, assignment and declaration mismatches now
+use `formatDiagnosticTypePair`: when the two spellings agree, each gets
+the declaration site of the first named type that differs, as in
+"expected Box (declared at a.bpl:1:1), got Box (declared at main.bpl:2:1)".
+Found when a generator bug produced such a call in a split fuzz program.
+
 ### BUG-951: Writes to a captured value through its address are accepted and discarded
 
 **Status**: Open (needs a language decision)

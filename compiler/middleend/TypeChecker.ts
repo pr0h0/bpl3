@@ -85,6 +85,7 @@ import {
 import * as ExprChecker from "./ExpressionChecker";
 import * as StmtChecker from "./StatementChecker";
 import * as CallChecker from "./CallChecker";
+import { formatDiagnosticTypePair } from "./DiagnosticTypeFormatter";
 
 const PRIMITIVE_WRAPPER_TYPE_NAMES = new Set(
   Object.values(PRIMITIVE_STRUCT_MAP),
@@ -3082,10 +3083,9 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
         }
 
         if (!compatible) {
+          const [from, to] = formatDiagnosticTypePair(valueType, targetType);
           throw new CompilerError(
-            `Type mismatch in assignment: cannot assign ${this.formatDiagnosticType(
-              valueType,
-            )} to ${this.formatDiagnosticType(targetType)}`,
+            `Type mismatch in assignment: cannot assign ${from} to ${to}`,
             "The assigned value is not compatible with the target variable's type.",
             expr.location,
             ASSIGNMENT_TYPE_MISMATCH_CODE,
