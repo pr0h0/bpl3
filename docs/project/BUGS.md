@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-939: A generic alias inside a type argument named a second LLVM type
+
+**Status**: Fixed
+
+Code generation mangled a generic alias by its own name (`Twin<int>`), while
+non-generic aliases were mangled as the type they stand for. So
+`Pair<Twin<int>, long>` and `Pair<Pair<int, int>, long>` became two LLVM
+struct types with one layout, and a function instantiated with one and
+returning a value built with the other was rejected by clang: a generic
+function constrained by a generic spec (`viaSpec<Pair<Twin<int>, long>,
+Box<Pair<Pair<int, int>, long>>>`) returned `%struct.Pair_Pair_i32_i32_i64`
+where `%struct.Pair_Twin_i32_i64` was declared. A generic alias is now
+mangled as its target with the arguments substituted. Found by the generic
+program generator.
+
 ### BUG-938: A type parameter named like an imported type in the using module became that type
 
 **Status**: Fixed

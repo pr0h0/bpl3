@@ -204,6 +204,8 @@ describe("generated generic programs", () => {
       /\bTwin<|\bIntBox\b.*=/,
       /sizeof<Pair</,
       /\bOpt<[^>]+>\.Some\(/,
+      /\bviaSpec<[^>]+>, Derived</,
+      /\bviaBase<[^>]+>\(&x\d+\)/,
     ]) {
       expect({
         feature,

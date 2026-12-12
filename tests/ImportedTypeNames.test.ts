@@ -105,3 +105,51 @@ frame main() ret int {
     expect(result.stdout).toBe("1 2 4 5 6\n");
   }
 }, 120_000);
+
+// BUG-939: a generic alias inside a type argument was mangled by its own name,
+// so `Pair<Twin<int>, long>` and `Pair<Pair<int, int>, long>` became two LLVM
+// types for one type, and the spec call below returned the wrong one.
+// spec: R-DECL-4
+test("a generic alias and the type it names are one type in instantiations", () => {
+  for (const level of [0, 3] as const) {
+    const result = runSpecModules(
+      {
+        "main.bpl": `
+extern printf(fmt: string, ...);
+spec Getter<T> {
+    frame fetch(this: *Self) ret T;
+}
+struct Box<T> : Getter<T> {
+    v: T,
+    frame fetch(this: *Box<T>) ret T {
+        return this.v;
+    }
+}
+struct Pair<A, B> {
+    a: A,
+    b: B,
+}
+type Twin<T> = Pair<T, T>;
+frame viaSpec<T, G: Getter<T>>(g: G) ret T {
+    local h: G = g;
+    return h.fetch();
+}
+frame id<T>(x: T) ret T {
+    return x;
+}
+frame main() ret int {
+    local b: Box<Pair<Pair<int, int>, long>> = Box<Pair<Pair<int, int>, long>> { v: Pair<Pair<int, int>, long> { a: Pair<int, int> { a: 1, b: 2 }, b: 3 } };
+    local p: Pair<Twin<int>, long> = viaSpec<Pair<Twin<int>, long>, Box<Pair<Pair<int, int>, long>>>(b);
+    local f: Func<Twin<int>>(Twin<int>) = id<Twin<int>>;
+    local g: Func<Pair<int, int>>(Pair<int, int>) = id<Pair<int, int>>;
+    printf("%d %ld %d %d\\n", p.a.b, p.b, f(p.a).a, g(p.a).b);
+    return 0;
+}`,
+      },
+      "main.bpl",
+      level,
+    );
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe("2 3 1 2\n");
+  }
+}, 120_000);

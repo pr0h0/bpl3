@@ -501,6 +501,9 @@ Each campaign iteration picks one input lane:
   and aliases instantiated with each other, passed through generic functions
   that call generic functions, generic static and instance methods, a method
   with its own type parameter, spec-constrained functions and structs,
+  a generic spec implemented by two generic structs, a generic parent whose
+  method a generic child overrides (called through a parent pointer, on a
+  value, and after converting the child to the parent),
   generic functions as `Func` values and bound methods of generic structs,
   with `sizeof` of instantiations checked against C layout) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with

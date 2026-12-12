@@ -677,9 +677,23 @@ export abstract class TypeGenerator extends StructEnumGenerator {
       // Check for type aliases
       if (this.typeAliasMap.has(type.name)) {
         const aliasDecl = this.typeAliasMap.get(type.name)!;
-        // Only resolve non-generic aliases here to avoid complexity with generic args substitution in mangling
-        if (!aliasDecl.genericParams || aliasDecl.genericParams.length === 0) {
-          const aliasedMangled = this.mangleType(aliasDecl.type);
+        const parameters = aliasDecl.genericParams ?? [];
+        // A generic alias is mangled as the type it stands for with its
+        // arguments, so `Twin<int>` and `Pair<int, int>` name one LLVM type.
+        if (parameters.length === type.genericArgs.length) {
+          const aliased =
+            parameters.length === 0
+              ? aliasDecl.type
+              : this.substituteType(
+                  aliasDecl.type,
+                  new Map(
+                    parameters.map((parameter, index) => [
+                      parameter.name,
+                      type.genericArgs[index]!,
+                    ]),
+                  ),
+                );
+          const aliasedMangled = this.mangleType(aliased);
 
           // Add pointers and arrays from the current usage
           let suffix = "";

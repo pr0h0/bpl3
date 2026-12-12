@@ -21,7 +21,7 @@ import {
 
 type Ty =
   | { readonly k: "int" | "long" | "short" | "bool" | "iw" | "lw" }
-  | { readonly k: "box" | "opt"; readonly t: Ty }
+  | { readonly k: "box" | "opt" | "base" | "der"; readonly t: Ty }
   | { readonly k: "pair"; readonly a: Ty; readonly b: Ty };
 
 type Val =
@@ -29,6 +29,7 @@ type Val =
   | boolean
   | { v: Val }
   | { a: Val; b: Val }
+  | { v: Val; w: Val }
   | { some: boolean; v: Val };
 
 interface Expr {
@@ -49,6 +50,10 @@ function spell(ty: Ty): string {
   switch (ty.k) {
     case "box":
       return `Box<${spell(ty.t)}>`;
+    case "base":
+      return `Base<${spell(ty.t)}>`;
+    case "der":
+      return `Derived<${spell(ty.t)}>`;
     case "opt":
       return `Opt<${spell(ty.t)}>`;
     case "pair":
@@ -70,6 +75,7 @@ function clone(value: Val): Val {
   if (typeof value !== "object") return value;
   if ("some" in value) return { some: value.some, v: clone(value.v) };
   if ("a" in value) return { a: clone(value.a), b: clone(value.b) };
+  if ("w" in value) return { v: clone(value.v), w: clone(value.w) };
   return { v: clone(value.v) };
 }
 
@@ -78,7 +84,10 @@ function zeroValue(ty: Ty): Val {
     case "bool":
       return false;
     case "box":
+    case "base":
       return { v: zeroValue(ty.t) };
+    case "der":
+      return { v: zeroValue(ty.t), w: zeroValue(ty.t) };
     case "opt":
       return { some: false, v: zeroValue(ty.t) };
     case "pair":
@@ -131,15 +140,28 @@ function layout(ty: Ty, pointer: number): [number, number] | undefined {
       const b = layout(ty.b, pointer);
       return a && b && struct([a, b]);
     }
+    case "base":
+    case "der": {
+      const inner = layout(ty.t, pointer);
+      const fields: [number, number][] = [[pointer, pointer]];
+      if (inner) fields.push(...(ty.k === "der" ? [inner, inner] : [inner]));
+      return inner && struct(fields);
+    }
     case "opt":
       return undefined;
   }
 }
 
 const DECLARATIONS: readonly string[] = [
-  `struct Box<T> {
+  `spec Getter<T> {
+    frame fetch(this: *Self) ret T;
+}`,
+  `struct Box<T> : Getter<T> {
     v: T,
     frame get(this: *Box<T>) ret T {
+        return this.v;
+    }
+    frame fetch(this: *Box<T>) ret T {
         return this.v;
     }
     frame make(v: T) ret Box<T> {
@@ -148,6 +170,28 @@ const DECLARATIONS: readonly string[] = [
     frame with<U>(this: *Box<T>, u: U) ret Pair<T, U> {
         return Pair<T, U> { a: this.v, b: u };
     }
+}`,
+  `struct Base<T> {
+    v: T,
+    frame show(this: *Base<T>) ret T {
+        return this.v;
+    }
+}`,
+  `struct Derived<T> : Base<T>, Getter<T> {
+    w: T,
+    frame show(this: *Derived<T>) ret T {
+        return this.w;
+    }
+    frame fetch(this: *Derived<T>) ret T {
+        return this.v;
+    }
+}`,
+  `frame viaBase<T>(b: *Base<T>) ret T {
+    return b.show();
+}`,
+  `frame viaSpec<T, G: Getter<T>>(g: G) ret T {
+    local h: G = g;
+    return h.fetch();
 }`,
   `struct Pair<A, B> {
     a: A,
@@ -297,7 +341,9 @@ export function generateGenericProgram(
     if (depth <= 0 || chance(0.4)) {
       return chance(0.12) ? { k: pick(["iw", "lw"] as const) } : pick(SCALARS);
     }
-    const shape = int(0, 2);
+    const shape = int(0, 3);
+    if (shape === 3)
+      return { k: chance(0.5) ? "base" : "der", t: randomType(depth - 1) };
     if (shape === 0) return { k: "box", t: randomType(depth - 1) };
     if (shape === 1) return { k: "opt", t: randomType(depth - 1) };
     return { k: "pair", a: randomType(depth - 1), b: randomType(depth - 1) };
@@ -311,6 +357,10 @@ export function generateGenericProgram(
     switch (ty.k) {
       case "box":
         return `Box<${write(ty.t)}>`;
+      case "base":
+        return `Base<${write(ty.t)}>`;
+      case "der":
+        return `Derived<${write(ty.t)}>`;
       case "opt":
         return `Opt<${write(ty.t)}>`;
       case "pair":
@@ -361,6 +411,10 @@ export function generateGenericProgram(
         return "false";
       case "box":
         return `Box<${write(ty.t)}> { v: ${zero(ty.t)} }`;
+      case "base":
+        return `Base<${write(ty.t)}> { v: ${zero(ty.t)} }`;
+      case "der":
+        return `Derived<${write(ty.t)}> { v: ${zero(ty.t)}, w: ${zero(ty.t)} }`;
       case "opt":
         return `Opt<${write(ty.t)}>.None`;
       case "pair":
@@ -388,6 +442,43 @@ export function generateGenericProgram(
       options.push(() => {
         const [name, variable] = pick(candidates);
         return { text: name, run: () => clone(variable.value) };
+      });
+    }
+    // Through the parent's method, which dispatches on the object, and
+    // through the generic spec both Box and Derived implement.
+    const holders = [
+      ...variablesOf({ k: "der", t: ty }),
+      ...variablesOf({ k: "base", t: ty }),
+    ];
+    if (holders.length > 0) {
+      options.push(() => {
+        const [name, variable] = pick(holders);
+        const derived = variable.ty.k === "der";
+        const read = () =>
+          clone(
+            derived
+              ? (variable.value as { w: Val }).w
+              : (variable.value as { v: Val }).v,
+          );
+        const form = int(0, 2);
+        if (form === 0)
+          return { text: `viaBase<${write(ty)}>(&${name})`, run: read };
+        if (form === 1) return { text: `${name}.show()`, run: read };
+        if (!derived) return { text: `${name}.v`, run: read };
+        return {
+          text: `${name}.fetch()`,
+          run: () => clone((variable.value as { v: Val }).v),
+        };
+      });
+    }
+    if (depth > 0) {
+      options.push(() => {
+        const holder: Ty = { k: chance(0.5) ? "box" : "der", t: ty };
+        const g = expr(holder, depth - 1);
+        return {
+          text: `viaSpec<${write(ty)}, ${write(holder)}>(${g.text})`,
+          run: () => (g.run() as { v: Val }).v,
+        };
       });
     }
     const boxesOf = variablesOf({ k: "box", t: ty });
@@ -631,6 +722,43 @@ export function generateGenericProgram(
         }
         break;
       }
+      case "base": {
+        const inner = ty.t;
+        options.push(() => {
+          const v = expr(inner, Math.max(0, depth - 1));
+          return {
+            text: `Base<${write(inner)}> { v: ${v.text} }`,
+            run: () => ({ v: v.run() }),
+          };
+        });
+        if (depth > 0) {
+          // A Derived value converted to its parent keeps the parent part.
+          options.push(() => {
+            const d = expr({ k: "der", t: inner }, depth - 1);
+            return {
+              text: `id<${write(ty)}>(${d.text})`,
+              run: () => ({ v: (d.run() as { v: Val }).v }),
+            };
+          });
+        }
+        break;
+      }
+      case "der": {
+        const inner = ty.t;
+        options.push(() => {
+          const v = expr(inner, Math.max(0, depth - 1));
+          const w = expr(inner, Math.max(0, depth - 1));
+          return {
+            text: `Derived<${write(inner)}> { v: ${v.text}, w: ${w.text} }`,
+            run: () => {
+              const vv = v.run();
+              const wv = w.run();
+              return { v: vv, w: wv };
+            },
+          };
+        });
+        break;
+      }
       case "opt": {
         const inner = ty.t;
         options.push(() => ({
@@ -754,7 +882,14 @@ export function generateGenericProgram(
       case "int":
         return [{ format: "%d", arg: text, value: () => render(ty, value()) }];
       case "long":
-        return [{ format: "%ld", arg: text, value: () => render(ty, value()) }];
+        // A bare literal is an `int`, which `%ld` would read wrongly.
+        return [
+          {
+            format: "%ld",
+            arg: /^-?\d+$/.test(text) ? `cast<long>(${text})` : text,
+            value: () => render(ty, value()),
+          },
+        ];
       case "short":
       case "bool":
         return [
@@ -769,7 +904,13 @@ export function generateGenericProgram(
       case "lw":
         return leaves(LONG, `${text}.v`, () => (value() as { v: Val }).v);
       case "box":
+      case "base":
         return leaves(ty.t, `${text}.v`, () => (value() as { v: Val }).v);
+      case "der":
+        return [
+          ...leaves(ty.t, `${text}.v`, () => (value() as { v: Val }).v),
+          ...leaves(ty.t, `${text}.w`, () => (value() as { w: Val }).w),
+        ];
       case "pair":
         return [
           ...leaves(ty.a, `${text}.a`, () => (value() as { a: Val }).a),
@@ -805,7 +946,13 @@ export function generateGenericProgram(
   /** Paths through boxes and pairs to a part that can be assigned. */
   const parts = (ty: Ty, path: string[]): { ty: Ty; path: string[] }[] => {
     const found = path.length > 0 ? [{ ty, path }] : [];
-    if (ty.k === "box") found.push(...parts(ty.t, [...path, "v"]));
+    if (ty.k === "box" || ty.k === "base")
+      found.push(...parts(ty.t, [...path, "v"]));
+    if (ty.k === "der")
+      found.push(
+        ...parts(ty.t, [...path, "v"]),
+        ...parts(ty.t, [...path, "w"]),
+      );
     if (ty.k === "pair")
       found.push(
         ...parts(ty.a, [...path, "a"]),
@@ -926,7 +1073,10 @@ export function generateGenericProgram(
       const ty = randomType(2);
       const size = layout(ty, options.wasm ? 4 : 8);
       // Wasm-marked programs also run natively, where pointers are wider.
-      if (!size || (options.wasm && spell(ty).match(/Box|IntW|LongW/)))
+      if (
+        !size ||
+        (options.wasm && spell(ty).match(/Box|IntW|LongW|Base|Derived/))
+      )
         continue;
       statements.push(`printf("%d\\n", cast<int>(sizeof<${write(ty)}>()));`);
       output.push(`${size[0]}`);
