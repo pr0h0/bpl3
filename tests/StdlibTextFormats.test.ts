@@ -162,3 +162,25 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-953: wildcard comparators and parts after a wildcard follow npm.
+it("semver ranges treat wildcards as npm does", () => {
+  expectCorrectnessSuite([
+    {
+      name: "semver-wildcards",
+      expectedStdout:
+        "any T T T T T T\nnone F F\nhyphen T T T\nafter T F T T T\n",
+      source: `extern printf(fmt: string, ...);
+import [SemVer] from "std/semver.bpl";
+frame b(v: bool) ret string { if (v) { return "T"; } return "F"; }
+frame main() ret int {
+    printf("any %s %s %s %s %s %s\\n", b(SemVer.satisfiesString("2.1.0", "<=*")), b(SemVer.satisfiesString("3.0.1", ">=x")), b(SemVer.satisfiesString("1.0.0", "~*")), b(SemVer.satisfiesString("4.5.6", "^*")), b(SemVer.satisfiesString("4.5.6", "=X")), b(SemVer.satisfiesString("0.1.2", "<=x.x")));
+    printf("none %s %s\\n", b(SemVer.satisfiesString("3.1.10", ">X")), b(SemVer.satisfiesString("0.0.1", "<*")));
+    printf("hyphen %s %s %s\\n", b(SemVer.satisfiesString("1.2.3", "0 - x")), b(SemVer.satisfiesString("3.0.1", "1.x - x")), b(SemVer.satisfiesString("10.10.0", "1.10.3 - X")));
+    printf("after %s %s %s %s %s\\n", b(SemVer.satisfiesString("1.0.0", "~1.*.3")), b(SemVer.satisfiesString("0.1.0", "^1.X.3")), b(SemVer.satisfiesString("10.0.0", "X.3 - *.1")), b(SemVer.satisfiesString("1.1.0", "x.1 - 1.2")), b(SemVer.satisfiesString("1.10.0", "^X.X.0")));
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

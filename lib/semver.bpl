@@ -463,7 +463,15 @@ struct SemVer {
                 break;
             }
             if ((range[i] == 'x') || (range[i] == 'X') || (range[i] == '*')) {
+                # Every part after a wildcard is a wildcard too, as in npm:
+                # "1.x.3" means "1.x" and "x.2" means "*".
                 i = i + 1;
+                loop ((i < end) && (range[i] == '.')) {
+                    i = i + 1;
+                    loop ((i < end) && (_semverDigit(range[i]) || (range[i] == 'x') || (range[i] == 'X') || (range[i] == '*'))) {
+                        i = i + 1;
+                    }
+                }
                 break;
             }
             local digitsStart: long = i;
@@ -550,6 +558,11 @@ struct SemVer {
         local major: long = parts[0];
         local minor: long = parts[1];
         local patch: long = parts[2];
+        # A wildcard alone ("*", "x") allows every version, except after
+        # "<" or ">", which then allow none (npm's x-range rule).
+        if (given == 0) {
+            return (strcmp(op, "<") != 0) && (strcmp(op, ">") != 0);
+        }
         # Lower bound "major.minor.patch-0" covers prereleases of a partial
         # version's first release only when explicitly named.
         if ((strcmp(op, "") == 0) || (strcmp(op, "=") == 0)) {

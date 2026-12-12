@@ -4,6 +4,24 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-953: SemVer ranges mishandled bare wildcards and parts after a wildcard
+
+**Status**: Fixed
+
+`std/semver.bpl` promises npm-style ranges, but a differential audit
+against npm's `semver` package found two departures. A comparator whose
+version was only a wildcard used `0.0.0` instead: `<=*`, `<=x`, `~*` and
+`^*` matched almost nothing although npm lets them match every version,
+`>X` matched almost everything although npm matches nothing, and hyphen
+ranges with a wildcard bound (`1.x - x`, `2.2.2 - *`) rejected versions
+above the low bound. A wildcard followed by more parts (`1.X.3`, `~X.0`,
+`x.1 - 2`) threw "SemVer range: malformed version" where npm treats every
+part after a wildcard as a wildcard. A bare wildcard now allows every
+version except after `<` or `>`, which allow none, and the parts after a
+wildcard are skipped. Over about 1,300 random versions and ranges the
+results now match npm; the remaining difference is that npm trims
+leading whitespace from versions, which `SemVer.parse` does not promise.
+
 ### BUG-952: Type mismatch diagnostics printed two different types identically
 
 **Status**: Fixed
