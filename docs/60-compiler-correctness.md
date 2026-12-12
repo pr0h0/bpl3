@@ -548,7 +548,8 @@ Each campaign iteration picks one input lane:
   inherited fields, call through `this` and call ancestors by name, reached
   on values, through pointers of every
   ancestor type, helpers, arrays of parent pointers and bound methods taken
-  from pointers or values and called again after the object changes, with
+  from pointers or values and called again after the object changes,
+  lambdas capturing a parent pointer or a copy of a value, with
   slicing, inherited static methods, `is`/`as`, `sizeof` and `offsetof`
   checked) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with

@@ -40,7 +40,9 @@ all related enhancements or platform support are complete.
 - [x] `loop`, C-style loops, switch, block scope, const checking, try/catch/throw,
       and scope-bound LIFO `defer` cleanup.
 - [x] Closures/lambdas with captures and bound methods. `Func` is a raw function
-      pointer; `Lambda` carries a function and capture context.
+      pointer; `Lambda` carries a function and capture context. Writes to a
+      captured value through its address or a mutating pointer-receiver
+      method are accepted and lost when the call returns (BUG-951, open).
 - [x] Homogeneous `...T` variadics packed as `T*` plus count, and heterogeneous
       `...Any` arguments.
 - [x] Backtick string interpolation with `${expression}`, lowered to `String`

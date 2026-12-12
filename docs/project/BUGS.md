@@ -4,6 +4,25 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-951: Writes to a captured value through its address are accepted and discarded
+
+**Status**: Open (needs a language decision)
+
+R-LAMBDA-4 rejects assigning to a captured variable (`c.x += 5` inside a
+lambda reports `BPL_CAPTURED_VALUE_ASSIGNED`) because the lambda works on
+a copy and the write would be lost. The same write made through the
+variable's address is accepted: `local p: *P = &c; p.x += 5;` and a call
+of a pointer-receiver method that changes the object (`c.bump(1)`) both
+compile. Each call of the lambda copies its captures into fresh locals, so
+the change lasts only until that call returns: a lambda returning
+`c.bump(1)` gives the same result on every call, and the outer `c` never
+changes. Rejecting every pointer-receiver call on a captured value would
+also reject the many methods that take `this: *S` only to read, so a fix
+needs a rule for which uses count as writes (or captures that persist
+between calls). Until then, capture a pointer to change the original, as
+R-LAMBDA-4 advises. Found while extending the inheritance fuzz generator
+to lambdas.
+
 ### BUG-950: An inherited static method called through a generic child did not link
 
 **Status**: Fixed

@@ -7,8 +7,8 @@
  * through `this` (dispatched on the object's dynamic type, R-STRUCT-7) and
  * call an ancestor's implementation by name (`Parent.m(this, a)`). Programs
  * call methods on values, through pointers of every ancestor type, through
- * helper functions, arrays of parent pointers and bound methods taken from a
- * parent pointer; copy a child into a parent value (slicing, R-CONV-7) and
+ * helper functions, arrays of parent pointers, bound methods taken from a
+ * parent pointer or a value, and lambdas capturing a pointer or a copy; copy a child into a parent value (slicing, R-CONV-7) and
  * call on the copy; build values with literals that omit inherited fields
  * (zero-initialized, R-STRUCT-3) and with static methods inherited from a
  * parent; test and convert dynamic types with `is` and `as` (R-EXPR-12);
@@ -241,15 +241,19 @@ export function generateInheritanceProgram(
 
   /**
    * How struct `c` is written: in `main` with its type argument, and inside
-   * the body of struct `inside` through `T` when that struct is itself or a
-   * generic ancestor used with the same argument.
+   * the body of struct `inside` through `T` when it is that struct or an
+   * ancestor reached through generic structs that all pass `T` on.
    */
   const ref = (c: number, inside?: number): string => {
     const cls = classes[c]!;
     if (!cls.generic) return cls.name;
+    // `T` reaches an ancestor only when every struct from `inside` up to
+    // it is generic with the same argument and so passes `T` on.
+    const chain = inside === undefined ? [] : ancestors(inside);
+    const at = chain.indexOf(c);
     const throughT =
-      inside !== undefined &&
-      (inside === c || classes[inside]!.generic === cls.generic);
+      at >= 0 &&
+      chain.slice(0, at + 1).every((x) => classes[x]!.generic === cls.generic);
     return `${cls.name}<${throughT ? "T" : cls.generic}>`;
   };
 
@@ -461,6 +465,30 @@ export function generateInheritanceProgram(
         fields.set(field.name, value.obj.fields.get(field.name)!);
       }
       values.push({ name, cls: target, obj: { cls: target, fields } });
+    } else if (roll === 9 && chance(0.35)) {
+      // A lambda capturing a pointer calls through it: the call dispatches
+      // on the object's dynamic type and changes it. One capturing a value
+      // holds a copy made now (R-LAMBDA-2) and calls value-receiver methods
+      // on it, which do not depend on how writes to captures behave.
+      const byPointer = pointers.length > 0 && chance(0.6);
+      const source: Pointer | Value = byPointer ? pick(pointers) : value;
+      const methods = methodsOf(source.cls).filter(
+        (m) => byPointer || byValue[m],
+      );
+      if (methods.length === 0) continue;
+      const m = pick(methods);
+      const name = `l${counter++}`;
+      statements.push(
+        `local ${name}: Lambda<int>(int) = |a: int| ret int { return ${source.name}.m${m}(a); };`,
+      );
+      const obj: Obj = byPointer
+        ? source.obj
+        : { cls: source.obj.cls, fields: new Map(source.obj.fields) };
+      bounds.push({ name, obj, m });
+      if (chance(0.5)) {
+        const a = BigInt(int(-20, 20));
+        show(`${name}(${lit(a)})`, call(obj, m, a));
+      }
     } else if (roll === 9) {
       // A bound method taken through a parent pointer keeps the override;
       // one taken from a value uses its type. Both borrow the object, so
