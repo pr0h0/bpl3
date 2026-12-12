@@ -750,7 +750,7 @@ describe("TypeChecker", () => {
     expect(methodSource).toContain(
       "genericMap = new Map<string, AST.TypeNode>();",
     );
-    expect(methodSource).toContain("if (genericMap) {");
+    expect(methodSource).toContain("memberResult.type && genericMap");
     expect(methodSource).not.toContain(
       "const genericMap = new Map<string, AST.TypeNode>();",
     );
@@ -1286,9 +1286,10 @@ describe("TypeChecker", () => {
     const nextMethod = source.indexOf("\n  protected", resolveType);
     const resolveTypeSource = source.slice(resolveType, nextMethod);
     // The lookup now prefers a declaration the node already recorded, so a
-    // qualified name keeps its module (see recordedDeclarationSymbol).
+    // qualified name keeps its module (see recordedDeclarationSymbol and,
+    // for aliases, recordedAliasSymbol).
     const initialLookup = resolveTypeSource.indexOf(
-      "recordedDeclarationSymbol(type) ?? this.currentScope.resolve(name);",
+      "recordedAliasSymbol(type) ??\n        this.currentScope.resolve(name);",
     );
     const initialMissBranch = resolveTypeSource.indexOf(
       "if (!resolvedSymbol) {",
