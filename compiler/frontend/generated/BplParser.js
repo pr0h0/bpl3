@@ -1122,7 +1122,12 @@ function peg$parse(input, options) {
         ? match
         : (match.length > 1 ? "\\\\" : "") + (newline === "\n" ? "\\n" : "\\r"),
     );
-    return literal(decodeString('"' + unescaped + '"'), raw, "string", location());
+    // Marked as text, so it is told apart from a string literal hole
+    // (`${"x"}`), whose raw spelling keeps its quotes.
+    return {
+      ...literal(decodeString('"' + unescaped + '"'), raw, "string", location()),
+      interpolationText: true,
+    };
   }
   let peg$currPos = options.peg$currPos | 0;
   let peg$savedPos = peg$currPos;

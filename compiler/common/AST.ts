@@ -144,6 +144,11 @@ export interface LiteralExpr extends ASTNode {
   value: string | number | boolean | bigint | null;
   raw: string;
   type: "string" | "number" | "bool" | "char" | "null" | "nullptr" | "unit";
+  /**
+   * Set on the text between the holes of an interpolated string, whose raw
+   * spelling has no quotes; a string literal inside a hole lacks it.
+   */
+  interpolationText?: boolean;
 }
 
 export interface InterpolatedStringExpr extends ASTNode {

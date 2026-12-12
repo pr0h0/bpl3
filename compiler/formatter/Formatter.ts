@@ -1004,11 +1004,10 @@ export class Formatter {
   private formatInterpolatedString(expr: AST.InterpolatedStringExpr): string {
     let output = "`";
     for (const part of expr.parts) {
-      if (
-        part.kind === "Literal" &&
-        (part as AST.LiteralExpr).type === "string"
-      ) {
-        output += (part as AST.LiteralExpr).raw;
+      // Text keeps its spelling; a string literal in a hole (`${"x"}`) stays
+      // a hole, since its raw spelling includes the quotes.
+      if (part.kind === "Literal" && part.interpolationText) {
+        output += part.raw;
       } else {
         // It's an expression
         output += `\${${this.formatExpression(part)}}`;

@@ -8,6 +8,7 @@ import { generateAsmProgram } from "../fuzz/asmProgramGenerator";
 import { generateVariadicProgram } from "../fuzz/variadicProgramGenerator";
 import { generateNumericProgram } from "../fuzz/numericProgramGenerator";
 import { generateTupleProgram } from "../fuzz/tupleProgramGenerator";
+import { generateInterpolationProgram } from "../fuzz/interpolationProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -388,6 +389,49 @@ describe("generated tuple programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `tuple-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated interpolation programs", () => {
+  test("interpolate every kind with escapes and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) =>
+        generateInterpolationProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /\$\{"[^"]*"\}/,
+      /\$\{cast<ulong>\(/,
+      /\$\{\(-9223372036854775807 - 1\)\}/,
+      /\$\{\(1\.0 \/ 0\.0\)\}/,
+      /\$\{'.'\}/,
+      /\$\{`/,
+      /\\\$\{/,
+      /\\`/,
+      /\$\{label\(/,
+      /\$\{Pt \{ x: -?\d+, y: -?\d+ \}\.toString\(\)\}/,
+      /\$\{g\d+\}/,
+      /^ {4}defer s\d+\.destroy\(\);$/m,
+      /^ {4}loop \(local i\d+: int = 0;/m,
+      /^frame make\d+\(x: /m,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateInterpolationProgram(createSeededRandom(3), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `interpolation-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

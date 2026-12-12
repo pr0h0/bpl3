@@ -4,6 +4,19 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-946: The formatter turned a string literal hole of an interpolation into quoted text
+
+**Status**: Fixed
+
+The parser stores the text between the holes of an interpolated string as
+string literals, and the formatter wrote every string literal part back as
+text. A hole holding a string literal, `` `${"plain"} tail` ``, was
+therefore formatted as `` `"plain" tail` ``, which shows the quotes and
+changes the program's output. Text parts are now marked
+(`interpolationText`) in the grammar, and the formatter keeps any other
+part, including a string literal, as a hole. Found by the formatter
+round-trip check on programs from the new interpolation fuzz generator.
+
 ### BUG-945: Each `_` in a destructuring pattern got a debug variable named `_`
 
 **Status**: Fixed

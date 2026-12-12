@@ -528,7 +528,12 @@ Each campaign iteration picks one input lane:
   or through aliases, stored in locals, struct fields and arrays, read and
   assigned through element paths, destructured with nested patterns and `_`,
   swapped by tuple assignment, chosen by ternaries and passed by value to
-  functions that change their copy) and from
+  functions that change their copy), from
+  `fuzz/interpolationProgramGenerator.ts` (interpolated strings with
+  escapes and printf-like text, holes of every primitive kind at their
+  extremes, `-0.0` and infinities, owned and borrowed strings, structs with
+  owning and borrowed `toString`, calls, nested interpolations, made in
+  loops and helpers and destroyed directly or by `defer`) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

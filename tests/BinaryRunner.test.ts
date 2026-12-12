@@ -908,7 +908,9 @@ describe("BinaryRunner", () => {
           'const fs = require("fs");',
           "const args = process.argv.slice(2);",
           `fs.writeFileSync(${JSON.stringify(argsLogPath)}, args.join("\\n"));`,
-          'fs.writeFileSync(args[args.lastIndexOf("-o") + 1], "object\\n");',
+          // The driver is also asked for `--version`, without `-o`.
+          'const output = args.lastIndexOf("-o");',
+          'if (output >= 0) fs.writeFileSync(args[output + 1], "object\\n");',
         ],
       );
       console.warn = (...parts: unknown[]) => {
