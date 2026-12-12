@@ -334,6 +334,17 @@ export function generateInheritanceProgram(
     }
     return ((offset + alignment - 1n) / alignment) * alignment;
   };
+  /** The offset of `name` in `cls` behind a vtable pointer of `ptrSize`. */
+  const offsetFor = (cls: number, name: string, ptrSize: bigint): bigint => {
+    let offset = ptrSize;
+    for (const field of allFields(cls)) {
+      const size = field.type === "int" ? 4n : 8n;
+      offset = ((offset + size - 1n) / size) * size;
+      if (field.name === name) return offset;
+      offset += size;
+    }
+    throw new Error(`no field ${name}`);
+  };
   /** Checks `sizeof` for 64-bit and 32-bit targets alike: prints 1. */
   const showSize = (text: string, cls: number) => {
     statements.push(
@@ -469,7 +480,19 @@ export function generateInheritanceProgram(
         obj: { cls: owner.index, fields },
       });
     } else if (roll === 13) {
-      showSize(classes[value.cls]!.name, value.cls);
+      const fields = allFields(value.cls);
+      if (fields.length > 0 && chance(0.5)) {
+        // `offsetof` names the declaring struct; a descendant keeps the
+        // offset, so it is computed in the value's layout.
+        const field = pick(fields);
+        const owner = classes.find((c) => c.fields.includes(field))!.name;
+        statements.push(
+          `printf("%d\\n", cast<int>(offsetof(${owner}, ${field.name})) == (__TARGET_POINTER_BITS__ == 64 ? ${offsetFor(value.cls, field.name, 8n)} : ${offsetFor(value.cls, field.name, 4n)}) ? 1 : 0);`,
+        );
+        output.push("1");
+      } else {
+        showSize(classes[value.cls]!.name, value.cls);
+      }
     } else if (roll === 14 && pointers.length > 0) {
       // A field written through a pointer of an ancestor type.
       const pointer = pick(pointers);
