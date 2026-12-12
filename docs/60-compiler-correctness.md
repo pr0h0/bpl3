@@ -471,7 +471,9 @@ Each campaign iteration picks one input lane:
   diamond of modules sharing globals, with private names repeated across
   modules. Its companion files are `# fuzz-module:` comments in the main source,
   so a saved failure stays one replayable file. Another sixth comes from
-  `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections, `BigInt`,
+  `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections
+  (including the ordered `TreeMap` with floor, ceiling and range queries and
+  the `LruCache` eviction order), `BigInt`,
   `Rational`, `Parse`, dates, paths, URLs, UTF-8, regular expressions, JSON
   (including `JSON.stringify<T>`, `JSON.parse<T>` and `TypeInfo` on random
   structs), the codecs, the SHA-2 and HMAC hashes, the `std/hash` checksums

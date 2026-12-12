@@ -2071,6 +2071,214 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     };
   };
 
+  /** Prints the length and an order-sensitive sum of an `Array<int>`. */
+  const reportKeys = (
+    code: string[],
+    output: string[],
+    label: string,
+    expr: string,
+    keys: readonly number[],
+  ) => {
+    const list = fresh("keys");
+    code.push(
+      `local ${list}: Array<int> = ${expr};`,
+      `local sum${list}: int = 0;`,
+      `loop (local i: int = 0; i < ${list}.length; i = i + 1) { sum${list} = sum${list} + (i + 1) * ${list}.get(i); }`,
+      `printf("${label}=%d %d\\n", ${list}.length, sum${list});`,
+      `${list}.destroy();`,
+    );
+    output.push(
+      `${label}=${keys.length} ${keys.reduce((sum, key, i) => sum + (i + 1) * key, 0)}`,
+    );
+  };
+
+  const treeMapBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const name = fresh("tm");
+    code.push(
+      `local ${name}: TreeMap<int, int> = TreeMap<int, int>.new(compareInts);`,
+    );
+    const model = new Map<number, number>();
+    const sorted = () => [...model.keys()].sort((a, b) => a - b);
+    const option = (label: string, expr: string, value: number | undefined) => {
+      code.push(`printf("${label}=%d\\n", ${optionValue(expr)});`);
+      output.push(`${label}=${value ?? NONE}`);
+    };
+    for (let index = int(20, 70); index > 0; index--) {
+      const key = int(-30, 60);
+      switch (int(0, 9)) {
+        case 0:
+        case 1:
+        case 2: {
+          const value = int(-99, 99);
+          code.push(
+            `printf("put=%d\\n", cast<int>(${name}.put(${key}, ${value})));`,
+          );
+          output.push(`put=${Number(!model.has(key))}`);
+          model.set(key, value);
+          break;
+        }
+        case 3:
+          option("get", `${name}.get(${key})`, model.get(key));
+          break;
+        case 4:
+          code.push(`printf("rm=%d\\n", cast<int>(${name}.remove(${key})));`);
+          output.push(`rm=${Number(model.delete(key))}`);
+          break;
+        case 5:
+          option(
+            "floor",
+            `${name}.floorKey(${key})`,
+            sorted()
+              .filter((k) => k <= key)
+              .at(-1),
+          );
+          break;
+        case 6:
+          option(
+            "ceil",
+            `${name}.ceilingKey(${key})`,
+            sorted().find((k) => k >= key),
+          );
+          break;
+        case 7:
+          option("min", `${name}.minKey()`, sorted()[0]);
+          option("max", `${name}.maxKey()`, sorted().at(-1));
+          break;
+        case 8: {
+          const high = key + int(0, 40);
+          reportKeys(
+            code,
+            output,
+            "range",
+            `${name}.keysInRange(${key}, ${high})`,
+            sorted().filter((k) => k >= key && k < high),
+          );
+          break;
+        }
+        default:
+          code.push(
+            `printf("len=%d %d\\n", ${name}.len(), cast<int>(${name}.getOr(${key}, 777)));`,
+          );
+          output.push(`len=${model.size} ${model.get(key) ?? 777}`);
+          break;
+      }
+    }
+    reportKeys(code, output, "keys", `${name}.keys()`, sorted());
+    reportKeys(
+      code,
+      output,
+      "values",
+      `${name}.values()`,
+      sorted().map((k) => model.get(k)!),
+    );
+    // An AVL tree of n nodes is at most about 1.44 log2(n + 2) high.
+    code.push(
+      `printf("height=%d\\n", ${name}.height() <= ${Math.floor(1.45 * Math.log2(model.size + 2)) + 1} ? 1 : 0);`,
+      `${name}.destroy();`,
+    );
+    output.push("height=1");
+    return {
+      imports: [
+        'import [TreeMap], compareInts from "std/tree_map.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [Option] from "std/option.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  const lruBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const name = fresh("lru");
+    const capacity = int(1, 6);
+    code.push(
+      `local ${name}: LruCache<int, int> = LruCache<int, int>.new(${capacity});`,
+    );
+    // A JavaScript Map keeps insertion order: its first key is the oldest.
+    const model = new Map<number, number>();
+    const touch = (key: number) => {
+      const value = model.get(key)!;
+      model.delete(key);
+      model.set(key, value);
+    };
+    for (let index = int(20, 60); index > 0; index--) {
+      const key = int(0, 12);
+      switch (int(0, 7)) {
+        case 0:
+        case 1:
+        case 2: {
+          const value = int(-99, 99);
+          let evicted = false;
+          if (model.has(key)) {
+            model.set(key, value);
+            touch(key);
+          } else {
+            if (model.size === capacity) {
+              model.delete(model.keys().next().value!);
+              evicted = true;
+            }
+            model.set(key, value);
+          }
+          code.push(
+            `printf("put=%d\\n", cast<int>(${name}.put(${key}, ${value})));`,
+          );
+          output.push(`put=${Number(evicted)}`);
+          break;
+        }
+        case 3:
+          code.push(
+            `printf("get=%d\\n", ${optionValue(`${name}.get(${key})`)});`,
+          );
+          output.push(`get=${model.get(key) ?? NONE}`);
+          if (model.has(key)) touch(key);
+          break;
+        case 4:
+          code.push(
+            `printf("peek=%d\\n", ${optionValue(`${name}.peek(${key})`)});`,
+          );
+          output.push(`peek=${model.get(key) ?? NONE}`);
+          break;
+        case 5:
+          code.push(`printf("rm=%d\\n", cast<int>(${name}.remove(${key})));`);
+          output.push(`rm=${Number(model.delete(key))}`);
+          break;
+        case 6:
+          code.push(
+            `printf("old=%d\\n", ${optionValue(`${name}.oldestKey()`)});`,
+          );
+          output.push(`old=${model.keys().next().value ?? NONE}`);
+          break;
+        default:
+          code.push(
+            `printf("len=%d %d\\n", ${name}.len(), cast<int>(${name}.has(${key})));`,
+          );
+          output.push(`len=${model.size} ${Number(model.has(key))}`);
+          break;
+      }
+    }
+    reportKeys(
+      code,
+      output,
+      "recency",
+      `${name}.keysByRecency()`,
+      [...model.keys()].reverse(),
+    );
+    code.push(`${name}.destroy();`);
+    return {
+      imports: [
+        'import [LruCache] from "std/lru_cache.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [Option] from "std/option.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks = [
     stringBlock,
     arrayBlock,
@@ -2095,6 +2303,8 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     algorithmBlock,
     textToolsBlock,
     reflectionBlock,
+    treeMapBlock,
+    lruBlock,
   ];
   const chosen = Array.from({ length: int(2, 5) }, () => pick(blocks)());
   const lines = [

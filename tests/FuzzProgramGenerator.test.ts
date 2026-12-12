@@ -592,9 +592,11 @@ describe("generated standard library programs", () => {
       "Queue",
       "BitSet",
       "Parse",
+      "LruCache",
     ]) {
       expect(sources).toContain(`import [${library}] from "std/`);
     }
+    expect(sources).toContain('import [TreeMap], compareInts from "std/');
     for (let seed = 0; seed < 4; seed++) {
       const { source } = generateStdlibProgram(createSeededRandom(seed));
       const outcome = runBplOraclePipeline(source, `stdlib-${seed}.bpl`);
