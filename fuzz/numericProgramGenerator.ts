@@ -17,7 +17,9 @@
  * loop (R-CTRL-8), and lvalues that are locals, struct fields, array
  * elements, pointer targets and globals, read beside `local const` and
  * `global const` values, and updated in pairs through `@[noalias]`
- * pointer parameters (R-FN-13). Global initializers are constant expressions
+ * pointer parameters (R-FN-13). Helpers carry random valid attribute lists
+ * (R-FN-12), and `if` statements on target constants (R-DECL-11) put a call
+ * to a function that exists nowhere in the branch no target compiles. Global initializers are constant expressions
  * (literals, `-`, `~`, integer arithmetic, shifts
  * and casts) that the compiler folds, which must agree with run time
  * (R-DECL-2). The model computes every value with
@@ -278,6 +280,20 @@ export function generateNumericProgram(
   const helperNames = new Map<string, string>();
   const helpers: string[] = [];
   /** `frame name(x: from) ret to { return x; }`: two implicit conversions. */
+  /** A valid, random function attribute list, or nothing (R-FN-12). */
+  const attributes = (): string => {
+    const list: string[] = [];
+    const inlining = pick(["", "", "inline", "always_inline", "noinline"]);
+    const heat = pick(["", "", "hot", "cold"]);
+    const size = pick(["", "", "", "optsize", "minsize"]);
+    if (inlining === "" && size === "" && chance(0.5)) list.push("optnone");
+    list.push(...[inlining, heat, size].filter((a) => a !== ""));
+    if (chance(0.3)) list.push("nounwind");
+    if (chance(0.2)) list.push("unchecked");
+    list.sort(() => (chance(0.5) ? 1 : -1));
+    return list.length > 0 && chance(0.6) ? `@[${list.join(", ")}]\n` : "";
+  };
+
   const helper = (from: IntType, to: IntType): string => {
     const key = `${INTS.indexOf(from)},${INTS.indexOf(to)}`;
     let helperName = helperNames.get(key);
@@ -285,7 +301,7 @@ export function generateNumericProgram(
       helperName = `conv${helperNames.size}`;
       helperNames.set(key, helperName);
       helpers.push(
-        `frame ${helperName}(x: ${name(from)}) ret ${name(to)} {\n    return x;\n}`,
+        `${attributes()}frame ${helperName}(x: ${name(from)}) ret ${name(to)} {\n    return x;\n}`,
       );
     }
     return helperName;
@@ -303,7 +319,7 @@ export function generateNumericProgram(
       helperName = `upd${noaliasNames.size}`;
       noaliasNames.set(key, helperName);
       helpers.push(
-        `frame ${helperName}(@[noalias] p: *${name(a)}, @[noalias] q: *${name(b)}) ret ${name(a)} {\n    *p += *q;\n    *q ^= *p;\n    *p -= *q;\n    return *p;\n}`,
+        `${attributes()}frame ${helperName}(@[noalias] p: *${name(a)}, @[noalias] q: *${name(b)}) ret ${name(a)} {\n    *p += *q;\n    *q ^= *p;\n    *p -= *q;\n    return *p;\n}`,
       );
     }
     return helperName;
@@ -314,6 +330,55 @@ export function generateNumericProgram(
     const q1 = norm(b, q ^ p1);
     return { p: norm(a, p1 - q1), q: q1 };
   };
+
+  /**
+   * A condition over target constants (R-DECL-11) with its value on a 64-bit
+   * native target and on wasm32. Only `__TARGET_WASM__` and the pointer width
+   * are used, which agree on every 64-bit native operating system.
+   */
+  interface TargetCondition {
+    readonly text: string;
+    readonly native: boolean;
+    readonly wasm: boolean;
+  }
+  const targetCondition = (depth: number): TargetCondition => {
+    const roll = depth <= 0 ? int(0, 2) : int(0, 6);
+    if (roll === 0) {
+      return { text: "__TARGET_WASM__", native: false, wasm: true };
+    }
+    if (roll === 1) {
+      const literal = pick([-1, 0, 16, 32, 48, 64, 128]);
+      const op = pick(["==", "!=", "<", "<=", ">", ">="] as const);
+      const at = (bits: number) => compare(op, BigInt(bits), BigInt(literal));
+      return {
+        text: `__TARGET_POINTER_BITS__ ${op} ${literal < 0 ? `(${literal})` : literal}`,
+        native: at(64),
+        wasm: at(32),
+      };
+    }
+    if (roll === 2) {
+      const value = chance(0.5);
+      return { text: `${value}`, native: value, wasm: value };
+    }
+    if (roll === 3) {
+      const inner = targetCondition(depth - 1);
+      return {
+        text: `!(${inner.text})`,
+        native: !inner.native,
+        wasm: !inner.wasm,
+      };
+    }
+    const left = targetCondition(depth - 1);
+    const right = targetCondition(depth - 1);
+    const and = roll <= 4;
+    return {
+      text: `(${left.text}) ${and ? "&&" : "||"} (${right.text})`,
+      native: and ? left.native && right.native : left.native || right.native,
+      wasm: and ? left.wasm && right.wasm : left.wasm || right.wasm,
+    };
+  };
+  /** Called only from branches that no supported target compiles. */
+  let usesAbsent = false;
 
   const genCondition = (depth: number): { text: string; v: boolean } => {
     const roll = int(0, 9);
@@ -624,6 +689,33 @@ export function generateNumericProgram(
         statements.push(`local ${local}: ${name(t)} = ${init.text};`);
         intLvalues.push({ text: local, t, cell: { v: init.v } });
       }
+    } else if (roll === 4 && intLvalues.length > 0 && chance(0.3)) {
+      // An `if` on target constants compiles only the branch that runs, so
+      // a branch no target takes may call a function that does not exist.
+      let condition = targetCondition(int(0, 3));
+      if (!condition.text.includes("__TARGET_")) {
+        condition = {
+          text: `(${condition.text}) && __TARGET_POINTER_BITS__ > 0`,
+          native: condition.native,
+          wasm: condition.wasm,
+        };
+      }
+      const target = pick(intLvalues);
+      const right = rightOf(target.t, int(0, 2));
+      const live = `${target.text} += ${right.text};`;
+      const absent = `${target.text} = cast<${name(target.t)}>(bpl_fuzz_absent(${int(0, 9)}));`;
+      const same = condition.native === condition.wasm;
+      const thenText = !same || condition.native ? live : absent;
+      const elseText = !same || !condition.native ? live : absent;
+      if (thenText === absent || elseText === absent) usesAbsent = true;
+      // Without `else` a false condition does nothing.
+      const withElse = !same || chance(0.7);
+      statements.push(
+        `if (${condition.text}) { ${thenText} }${withElse ? ` else { ${elseText} }` : ""}`,
+      );
+      if (withElse || condition.native) {
+        target.cell.v = norm(target.t, (target.cell.v as bigint) + right.v);
+      }
     } else if (roll === 4) {
       const f = pick<FloatType>(["f64", "f32"]);
       const init = genFloat(f, depth);
@@ -840,6 +932,7 @@ export function generateNumericProgram(
   const header = [
     ...(options.wasm ? [WASM_MARKER] : []),
     "extern printf(fmt: string, ...);",
+    ...(usesAbsent ? ["extern bpl_fuzz_absent(x: int) ret int;"] : []),
   ];
   const texts = [
     ...declarations,

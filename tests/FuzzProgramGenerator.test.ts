@@ -340,6 +340,9 @@ describe("generated numeric programs", () => {
       /^ {4}local const c\d+: /m,
       /^global const k\d/m,
       /@\[noalias\] p: \*\w+, @\[noalias\] q: /,
+      /^@\[[a-z_, ]+\]\nframe (conv|upd)\d+/m,
+      /\bbpl_fuzz_absent\(\d\)/,
+      /^ {4}if \(.*__TARGET_.* else \{/m,
     ]) {
       expect({
         feature,

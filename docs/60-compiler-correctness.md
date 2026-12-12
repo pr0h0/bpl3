@@ -523,7 +523,9 @@ Each campaign iteration picks one input lane:
   compound assignments and `++`/`--` on locals, fields, array elements,
   pointer targets and globals whose constant initializers the compiler
   folds, `local const` and `global const` values, helpers updating two
-  distinct locations through `@[noalias]` pointers, `switch` statements whose
+  distinct locations through `@[noalias]` pointers, helpers carrying random
+  valid function attributes, `if` statements on target constants whose
+  branch no target takes calls a function that does not exist, `switch` statements whose
   bodies fall through, break or continue a loop, with floats printed by
   their bits), from
   `fuzz/tupleProgramGenerator.ts` (tuples nested two levels deep holding

@@ -21,7 +21,7 @@ interface Declaration {
 }
 
 const DECLARED_NAME =
-  /^(?:spec|struct|frame|enum|type|global(?: const)?) (\w+)/;
+  /^(?:@\[[^\]]*\]\s*)?(?:spec|struct|frame|enum|type|global(?: const)?) (\w+)/;
 
 export function splitIntoModules(
   /** `main` included; every name is unique and used for nothing else. */
