@@ -16,7 +16,8 @@
  * in its range, bodies that fall through, break or continue an enclosing
  * loop (R-CTRL-8), and lvalues that are locals, struct fields, array
  * elements, pointer targets and globals, read beside `local const` and
- * `global const` values. Global initializers are constant expressions
+ * `global const` values, and updated in pairs through `@[noalias]`
+ * pointer parameters (R-FN-13). Global initializers are constant expressions
  * (literals, `-`, `~`, integer arithmetic, shifts
  * and casts) that the compiler folds, which must agree with run time
  * (R-DECL-2). The model computes every value with
@@ -288,6 +289,30 @@ export function generateNumericProgram(
       );
     }
     return helperName;
+  };
+
+  /**
+   * `upd<N>(p, q)` through two `@[noalias]` pointers (R-FN-13): each
+   * compound assignment converts its right side to the target's type.
+   */
+  const noaliasNames = new Map<string, string>();
+  const noaliasHelper = (a: IntType, b: IntType): string => {
+    const key = `${INTS.indexOf(a)},${INTS.indexOf(b)}`;
+    let helperName = noaliasNames.get(key);
+    if (helperName === undefined) {
+      helperName = `upd${noaliasNames.size}`;
+      noaliasNames.set(key, helperName);
+      helpers.push(
+        `frame ${helperName}(@[noalias] p: *${name(a)}, @[noalias] q: *${name(b)}) ret ${name(a)} {\n    *p += *q;\n    *q ^= *p;\n    *p -= *q;\n    return *p;\n}`,
+      );
+    }
+    return helperName;
+  };
+  /** The model of `upd<N>`: new values of both targets. */
+  const runNoalias = (a: IntType, b: IntType, p: bigint, q: bigint) => {
+    const p1 = norm(a, p + q);
+    const q1 = norm(b, q ^ p1);
+    return { p: norm(a, p1 - q1), q: q1 };
   };
 
   const genCondition = (depth: number): { text: string; v: boolean } => {
@@ -670,6 +695,26 @@ export function generateNumericProgram(
       statements.push(`${a.text} = ${b.text} = ${e.text};`);
       b.cell.v = norm(b.t, e.v);
       a.cell.v = norm(a.t, b.cell.v);
+    } else if (roll === 15 && intLvalues.length > 1 && chance(0.3)) {
+      // Two distinct locations through `@[noalias]` pointers.
+      const addressable = intLvalues.filter((lv) => !lv.text.startsWith("(*"));
+      const first = pick(addressable);
+      const others = addressable.filter((lv) => lv.cell !== first.cell);
+      if (others.length === 0) continue;
+      const second = pick(others);
+      const next = runNoalias(
+        first.t,
+        second.t,
+        first.cell.v as bigint,
+        second.cell.v as bigint,
+      );
+      printInt(
+        first.t,
+        `${noaliasHelper(first.t, second.t)}(&${first.text}, &${second.text})`,
+        next.p,
+      );
+      first.cell.v = next.p;
+      second.cell.v = next.q;
     } else if (roll === 15 && intLvalues.length > 0) {
       // A pointer aliases an existing location.
       const target = pick(intLvalues.filter((lv) => !lv.text.startsWith("(*")));

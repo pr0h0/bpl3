@@ -339,6 +339,7 @@ describe("generated numeric programs", () => {
       /switch \(j\d+\) \{.* continue; /,
       /^ {4}local const c\d+: /m,
       /^global const k\d/m,
+      /@\[noalias\] p: \*\w+, @\[noalias\] q: /,
     ]) {
       expect({
         feature,
