@@ -53,6 +53,12 @@ import {
 import { generateSpecProgram } from "./specProgramGenerator";
 import { generateEnumProgram } from "./enumProgramGenerator";
 import { generateOwnershipProgram } from "./ownershipProgramGenerator";
+import { generateMatchProgram } from "./matchProgramGenerator";
+import { generateClosureProgram } from "./closureProgramGenerator";
+import { generateAnyProgram } from "./anyProgramGenerator";
+import { generateGenericProgram } from "./genericProgramGenerator";
+import { generateAsmProgram } from "./asmProgramGenerator";
+import { generateVariadicProgram } from "./variadicProgramGenerator";
 import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
@@ -434,7 +440,13 @@ function checkModuleRenames(rng: () => number): void {
     () => generateEnumProgram(rng, { modules: true }),
     () => generateOwnershipProgram(rng, { modules: true }),
     () => generateModuleProgram(rng),
-  ][int(3)]!();
+    () => generateMatchProgram(rng, { modules: true }),
+    () => generateClosureProgram(rng, { modules: true }),
+    () => generateAnyProgram(rng, { modules: true }),
+    () => generateGenericProgram(rng, { modules: true }),
+    () => generateAsmProgram(rng, { modules: true }),
+    () => generateVariadicProgram(rng, { modules: true }),
+  ][int(9)]!();
   current.source = source;
   const directory = mkdtempSync(join(workDir, "modules-"));
   const main = source.slice(0, source.indexOf(MODULE_MARKER));
