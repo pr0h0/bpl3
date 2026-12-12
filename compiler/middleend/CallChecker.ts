@@ -1255,14 +1255,15 @@ export function checkMember(
         member.kind === "StructField" &&
         effectiveObjectType === objectType
       ) {
-        const fieldType = this.resolveType(
-          member.resolvedType ?? (member as AST.StructField).type,
+        // Type parameters are replaced before resolving: here their names
+        // may mean another type of this scope (BUG-938).
+        const declaredType =
+          member.resolvedType ?? (member as AST.StructField).type;
+        let resultType = this.resolveType(
+          genericMap && genericMap.size > 0
+            ? this.substituteType(declaredType, genericMap)
+            : declaredType,
         );
-        let resultType = fieldType;
-
-        if (genericMap && genericMap.size > 0) {
-          resultType = this.substituteType(fieldType, genericMap);
-        }
 
         // Propagate constness from parent object to field
         if (

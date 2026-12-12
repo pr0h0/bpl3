@@ -4,6 +4,34 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-938: A type parameter named like an imported type in the using module became that type
+
+**Status**: Fixed
+
+A struct literal and a field read of a generic struct resolved the field's
+declared type in the module that used the struct, and only then replaced the
+struct's type parameters. When that module imported a type under the
+parameter's name (`import Box as B` beside `struct Pair<A, B>` from another
+module), the field `b: B` resolved to `Box`, and recording that renamed the
+field's type in `Pair` itself: `Pair<long, short> { a: 1, b: 2 }` was
+rejected with `Generic type 'Box' expects 1 type arguments`. The type
+parameters are now replaced before the field type is resolved. Found by the
+generic program generator split into modules.
+
+### BUG-937: A type alias imported under another name failed as a type argument and in `sizeof`
+
+**Status**: Fixed
+
+`import IntBox as IB` or `import * as lib` followed by `id<IB>(...)`,
+`Box<IB>`, `sizeof<IB>()` or `sizeof<lib.IntBox>()` emitted LLVM IR naming
+`%struct.IB` or `%struct.lib.IntBox`, which clang rejected (and the debug
+information pass crashed on). Structs and enums are recorded under their
+declared name when resolved, so instantiations and code generation find them
+whatever name reached them; aliases were not. A resolved alias reference is
+now recorded the same way, and resolving such a node again uses the alias as
+its own module defined it. Found by the generic program generator split into
+modules.
+
 ### BUG-936: WebAssembly code size grows with try statements times calls in one function
 
 **Status**: Open

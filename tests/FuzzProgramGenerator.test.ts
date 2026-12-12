@@ -3,6 +3,7 @@ import { generateEnumProgram } from "../fuzz/enumProgramGenerator";
 import { generateMatchProgram } from "../fuzz/matchProgramGenerator";
 import { generateClosureProgram } from "../fuzz/closureProgramGenerator";
 import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
+import { generateGenericProgram } from "../fuzz/genericProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -180,6 +181,44 @@ describe("generated Any programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `any-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated generic programs", () => {
+  test("instantiate generics with each other and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateGenericProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /\bfold3<(IntW|LongW)>\(/,
+      /\.push\(/,
+      /: Lambda<[^>]+>\(\) = x\d+\.get;/,
+      /\bx\d+\.with(<[^>]+>)?\(/,
+      /\bapply<[^>]+>\(id</,
+      /\b(apply|twice)<[^>]+>\((incInt|dblLong|negShort|notBool|bumpBox),/,
+      /\bwrap2<|\bnest</,
+      /\bTwin<|\bIntBox\b.*=/,
+      /sizeof<Pair</,
+      /\bOpt<[^>]+>\.Some\(/,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateGenericProgram(createSeededRandom(3), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `generic-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

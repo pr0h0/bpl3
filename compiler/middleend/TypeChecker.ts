@@ -46,6 +46,7 @@ import {
   TYPE_NOT_FOUND_CODE,
   TYPE_RECURSION_CYCLE_CODE,
   TypeCheckerBase,
+  recordAliasSymbol,
   resolveQualifiedTypeSymbol,
   VOID_TYPE_INVALID_CODE,
   VARIADIC_METHOD_UNSUPPORTED_CODE,
@@ -2781,6 +2782,8 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     if (!this.currentScope.getInCurrentScope(decl.name)) {
       this.defineSymbol(decl.name, "TypeAlias", resolved, decl);
     }
+    const symbol = this.currentScope.getInCurrentScope(decl.name);
+    if (symbol?.declaration === decl) recordAliasSymbol(decl, symbol);
   }
 
   // ========== Import Handling ==========

@@ -588,6 +588,23 @@ function recordedDeclarationSymbol(
   return { name: declaredName, kind, declaration: decl } as Symbol;
 }
 
+/**
+ * Alias symbols by declaration, as their own module defines them. A node
+ * renamed to an alias's declared name is resolved through this wherever it is
+ * read again, as `recordedDeclarationSymbol` does for structs.
+ */
+const aliasSymbols = new WeakMap<AST.TypeAliasDecl, Symbol>();
+
+export function recordAliasSymbol(decl: AST.TypeAliasDecl, symbol: Symbol) {
+  aliasSymbols.set(decl, symbol);
+}
+
+function recordedAliasSymbol(type: AST.BasicTypeNode): Symbol | undefined {
+  const decl = type.resolvedDeclaration;
+  if (decl?.kind !== "TypeAlias" || decl.name !== type.name) return undefined;
+  return aliasSymbols.get(decl);
+}
+
 function canReuseResolvedBasicType(type: AST.BasicTypeNode): boolean {
   const decl = type.resolvedDeclaration;
   if (!decl) {
@@ -1130,7 +1147,9 @@ export abstract class TypeCheckerBase {
       // bare name can find another module's type of the same name, which is
       // how `ns.Type` lost its module after the qualifier was dropped.
       let resolvedSymbol =
-        recordedDeclarationSymbol(type) ?? this.currentScope.resolve(name);
+        recordedDeclarationSymbol(type) ??
+        recordedAliasSymbol(type) ??
+        this.currentScope.resolve(name);
 
       let isQualifiedTypeName = false;
       let constraintResolvedArgs: AST.TypeNode[] | undefined;
@@ -1296,6 +1315,14 @@ export abstract class TypeCheckerBase {
         }
 
         const decl = resolvedSymbol.declaration as AST.TypeAliasDecl;
+        // Like a struct, an alias imported under another name or through a
+        // namespace is recorded under its declared name: a generic
+        // instantiation and code generation look it up by that name.
+        if (decl?.kind === "TypeAlias" && decl.name !== name) {
+          if (!aliasSymbols.has(decl)) recordAliasSymbol(decl, resolvedSymbol);
+          type.name = decl.name;
+          type.resolvedDeclaration = decl;
+        }
         const isGenericAlias = !!(
           decl &&
           decl.genericParams &&
@@ -2426,7 +2453,11 @@ export abstract class TypeCheckerBase {
    * `module.Type`, which need not be visible in the current scope.
    */
   public typeSymbol(type: AST.BasicTypeNode): Symbol | undefined {
-    return recordedDeclarationSymbol(type) ?? this.resolveTypeSymbol(type.name);
+    return (
+      recordedDeclarationSymbol(type) ??
+      recordedAliasSymbol(type) ??
+      this.resolveTypeSymbol(type.name)
+    );
   }
 
   private namesUnseenType(type: AST.TypeNode): boolean {

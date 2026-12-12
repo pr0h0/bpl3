@@ -1401,7 +1401,13 @@ export function checkStructLiteral(
       );
     }
 
-    const { type: memberType } = memberResult;
+    // The field's type names the struct's own type parameters, which mean
+    // something else, or nothing, in the scope of the literal: they are
+    // replaced before the type is resolved here (BUG-938).
+    const memberType =
+      memberResult.type && genericMap
+        ? this.substituteType(memberResult.type, genericMap)
+        : memberResult.type;
 
     if (memberType) this.noteValueTarget(field.value, memberType);
     const valueType = this.checkExpression(field.value);
@@ -1412,13 +1418,7 @@ export function checkStructLiteral(
       field.value.location,
     );
     if (valueType) {
-      let resolvedMemberType = this.resolveType(memberType);
-      if (genericMap) {
-        resolvedMemberType = this.substituteType(
-          resolvedMemberType,
-          genericMap,
-        );
-      }
+      const resolvedMemberType = this.resolveType(memberType);
       const resolvedValueType =
         this.contextualizeArrayLiteral(field.value, resolvedMemberType) ??
         this.resolveType(valueType);

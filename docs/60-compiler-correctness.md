@@ -497,13 +497,18 @@ Each campaign iteration picks one input lane:
   `fuzz/anyProgramGenerator.ts` (values of every kind passed as `Any`, told
   apart by type-pattern arms with guards, `is`, `match<T>` and read back with
   `as` and `cast`, with types named through primitive, user and import
-  aliases) and from
+  aliases), from `fuzz/genericProgramGenerator.ts` (generic structs, enums
+  and aliases instantiated with each other, passed through generic functions
+  that call generic functions, generic static and instance methods, a method
+  with its own type parameter, spec-constrained functions and structs,
+  generic functions as `Func` values and bound methods of generic structs,
+  with `sizeof` of instantiations checked against C layout) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by
   lambdas, between loops, branches, `defer` blocks and early exits. Every value
   prints when it is made and when it is destroyed, so a missing, repeated or
-  misplaced destructor changes the output. Every other round of these programs
+  misplaced destructor changes the output. One round in three of these programs
   also has `fuzz/attributeMutation.ts` mark random functions `@[inline]`,
   `@[noinline]`, `@[always_inline]`, `@[hot]`, `@[cold]`, `@[optsize]`,
   `@[minsize]`, `@[optnone]` or `@[unchecked]`, which must not change their
