@@ -324,6 +324,12 @@ export function generateInheritanceProgram(
   }
   const values: Value[] = [];
   const pointers: Pointer[] = [];
+  /** Bound methods: each calls `m` on the object it was taken from. */
+  const bounds: {
+    readonly name: string;
+    readonly obj: Obj;
+    readonly m: number;
+  }[] = [];
 
   const methodsOf = (index: number) =>
     Array.from({ length: METHODS }, (_, m) => m).filter(
@@ -455,19 +461,23 @@ export function generateInheritanceProgram(
         fields.set(field.name, value.obj.fields.get(field.name)!);
       }
       values.push({ name, cls: target, obj: { cls: target, fields } });
-    } else if (roll === 9 && pointers.length > 0) {
-      // A bound method taken through a parent pointer keeps the override.
-      const pointer = pick(pointers);
-      const methods = methodsOf(pointer.cls);
+    } else if (roll === 9) {
+      // A bound method taken through a parent pointer keeps the override;
+      // one taken from a value uses its type. Both borrow the object, so
+      // later calls see its changes.
+      const source: Pointer | Value =
+        pointers.length > 0 && chance(0.6) ? pick(pointers) : value;
+      const methods = methodsOf(source.cls);
       if (methods.length === 0) continue;
       const m = pick(methods);
       const name = `b${counter++}`;
       statements.push(
-        `local ${name}: Lambda<int>(int) = ${pointer.name}.m${m};`,
+        `local ${name}: Lambda<int>(int) = ${source.name}.m${m};`,
       );
-      for (let k = 0, n = int(1, 2); k < n; k++) {
+      bounds.push({ name, obj: source.obj, m });
+      for (let k = 0, n = int(0, 2); k < n; k++) {
         const a = BigInt(int(-20, 20));
-        show(`${name}(${lit(a)})`, call(pointer.obj, m, a));
+        show(`${name}(${lit(a)})`, call(source.obj, m, a));
       }
     } else if (roll === 10 && pointers.length > 0) {
       // `is` tests the exact dynamic type, except for the static type and
@@ -567,6 +577,11 @@ export function generateInheritanceProgram(
         `loop (local ${index}: int = 0; ${index} < ${chosen.length}; ${index} += 1) { printf("%d\\n", ${name}[${index}].m${m}(${index})); }`,
       );
       chosen.forEach((v, k) => output.push(`${call(v.obj, m, BigInt(k))}`));
+    } else if (bounds.length > 0 && chance(0.3)) {
+      // A bound method made earlier, after the object may have changed.
+      const bound = pick(bounds);
+      const a = BigInt(int(-20, 20));
+      show(`${bound.name}(${lit(a)})`, call(bound.obj, bound.m, a));
     } else {
       // Read a field of a value.
       const fields = allFields(value.cls);
@@ -596,6 +611,11 @@ export function generateInheritanceProgram(
     if (allFields(value.cls).length === 0) {
       showSize(value.name, value.cls);
     }
+  }
+  // Every bound method is used at least once.
+  for (const bound of bounds) {
+    const a = BigInt(int(-20, 20));
+    show(`${bound.name}(${lit(a)})`, call(bound.obj, bound.m, a));
   }
   for (const pointer of pointers) {
     statements.push(`printf("%d\\n", ${pointer.name} == nullptr ? 1 : 0);`);

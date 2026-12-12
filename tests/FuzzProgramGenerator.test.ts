@@ -473,6 +473,7 @@ describe("generated inheritance programs", () => {
       /^struct C\d+<T> : C\d+<T> \{/m,
       /^ {4}f\d+: T,$/m,
       /= C\d+<(int|long)>\.make\(/,
+      /: Lambda<int>\(int\) = [os]\d+\.m\d;/,
     ]) {
       expect({
         feature,
