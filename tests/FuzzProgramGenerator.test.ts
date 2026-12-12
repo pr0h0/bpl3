@@ -208,6 +208,9 @@ describe("generated generic programs", () => {
       /\bOpt<[^>]+>\.Some\(/,
       /\bviaSpec<[^>]+>, Derived</,
       /\bviaBase<[^>]+>\(&x\d+\)/,
+      /^ +x\d+\[[01]\] = /m,
+      /\bsum3<\w+>\(/,
+      /Vec2<\w+> \{[^}]*\} [+-] /,
     ]) {
       expect({
         feature,

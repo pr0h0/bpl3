@@ -503,7 +503,9 @@ Each campaign iteration picks one input lane:
   with its own type parameter, spec-constrained functions and structs,
   a generic spec implemented by two generic structs, a generic parent whose
   method a generic child overrides (called through a parent pointer, on a
-  value, and after converting the child to the parent),
+  value, and after converting the child to the parent), a generic struct
+  with overloaded `+`, `-`, `==`, `!=`, `[]` and `[]=` operators used on
+  temporaries, variables and inside a generic function,
   generic functions as `Func` values and bound methods of generic structs,
   with `sizeof` of instantiations checked against C layout), from
   `fuzz/asmProgramGenerator.ts` (`intel`, `att` and `llvm` blocks computing on

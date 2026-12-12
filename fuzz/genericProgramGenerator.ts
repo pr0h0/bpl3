@@ -21,7 +21,7 @@ import {
 
 type Ty =
   | { readonly k: "int" | "long" | "short" | "bool" | "iw" | "lw" }
-  | { readonly k: "box" | "opt" | "base" | "der"; readonly t: Ty }
+  | { readonly k: "box" | "opt" | "base" | "der" | "vec"; readonly t: Ty }
   | { readonly k: "pair"; readonly a: Ty; readonly b: Ty };
 
 type Val =
@@ -30,6 +30,7 @@ type Val =
   | { v: Val }
   | { a: Val; b: Val }
   | { v: Val; w: Val }
+  | { x: Val; y: Val }
   | { some: boolean; v: Val };
 
 interface Expr {
@@ -54,6 +55,8 @@ function spell(ty: Ty): string {
       return `Base<${spell(ty.t)}>`;
     case "der":
       return `Derived<${spell(ty.t)}>`;
+    case "vec":
+      return `Vec2<${spell(ty.t)}>`;
     case "opt":
       return `Opt<${spell(ty.t)}>`;
     case "pair":
@@ -76,6 +79,7 @@ function clone(value: Val): Val {
   if ("some" in value) return { some: value.some, v: clone(value.v) };
   if ("a" in value) return { a: clone(value.a), b: clone(value.b) };
   if ("w" in value) return { v: clone(value.v), w: clone(value.w) };
+  if ("x" in value) return { x: clone(value.x), y: clone(value.y) };
   return { v: clone(value.v) };
 }
 
@@ -88,6 +92,8 @@ function zeroValue(ty: Ty): Val {
       return { v: zeroValue(ty.t) };
     case "der":
       return { v: zeroValue(ty.t), w: zeroValue(ty.t) };
+    case "vec":
+      return { x: 0n, y: 0n };
     case "opt":
       return { some: false, v: zeroValue(ty.t) };
     case "pair":
@@ -141,10 +147,11 @@ function layout(ty: Ty, pointer: number): [number, number] | undefined {
       return a && b && struct([a, b]);
     }
     case "base":
-    case "der": {
+    case "der":
+    case "vec": {
       const inner = layout(ty.t, pointer);
       const fields: [number, number][] = [[pointer, pointer]];
-      if (inner) fields.push(...(ty.k === "der" ? [inner, inner] : [inner]));
+      if (inner) fields.push(...(ty.k === "base" ? [inner] : [inner, inner]));
       return inner && struct(fields);
     }
     case "opt":
@@ -192,6 +199,39 @@ const DECLARATIONS: readonly string[] = [
   `frame viaSpec<T, G: Getter<T>>(g: G) ret T {
     local h: G = g;
     return h.fetch();
+}`,
+  `struct Vec2<T> {
+    x: T,
+    y: T,
+    frame __add__(this: *Vec2<T>, o: *Vec2<T>) ret Vec2<T> {
+        return Vec2<T> { x: this.x + o.x, y: this.y + o.y };
+    }
+    frame __sub__(this: Vec2<T>, o: Vec2<T>) ret Vec2<T> {
+        return Vec2<T> { x: this.x - o.x, y: this.y - o.y };
+    }
+    frame __eq__(this: *Vec2<T>, o: *Vec2<T>) ret bool {
+        return this.x == o.x && this.y == o.y;
+    }
+    frame __ne__(this: *Vec2<T>, o: *Vec2<T>) ret bool {
+        return this.x != o.x || this.y != o.y;
+    }
+    frame __get__(this: *Vec2<T>, i: int) ret T {
+        if (i == 0) {
+            return this.x;
+        }
+        return this.y;
+    }
+    frame __set__(this: *Vec2<T>, i: int, v: T) {
+        if (i == 0) {
+            this.x = v;
+        } else {
+            this.y = v;
+        }
+    }
+}`,
+  `frame sum3<T>(a: Vec2<T>, b: Vec2<T>, c: Vec2<T>) ret Vec2<T> {
+    local ab: Vec2<T> = a + b;
+    return ab + c;
 }`,
   `struct Pair<A, B> {
     a: A,
@@ -342,8 +382,10 @@ export function generateGenericProgram(
       return chance(0.12) ? { k: pick(["iw", "lw"] as const) } : pick(SCALARS);
     }
     const shape = int(0, 3);
-    if (shape === 3)
+    if (shape === 3) {
+      if (chance(0.35)) return { k: "vec", t: pick([INT, LONG, SHORT]) };
       return { k: chance(0.5) ? "base" : "der", t: randomType(depth - 1) };
+    }
     if (shape === 0) return { k: "box", t: randomType(depth - 1) };
     if (shape === 1) return { k: "opt", t: randomType(depth - 1) };
     return { k: "pair", a: randomType(depth - 1), b: randomType(depth - 1) };
@@ -361,6 +403,8 @@ export function generateGenericProgram(
         return `Base<${write(ty.t)}>`;
       case "der":
         return `Derived<${write(ty.t)}>`;
+      case "vec":
+        return `Vec2<${write(ty.t)}>`;
       case "opt":
         return `Opt<${write(ty.t)}>`;
       case "pair":
@@ -415,6 +459,8 @@ export function generateGenericProgram(
         return `Base<${write(ty.t)}> { v: ${zero(ty.t)} }`;
       case "der":
         return `Derived<${write(ty.t)}> { v: ${zero(ty.t)}, w: ${zero(ty.t)} }`;
+      case "vec":
+        return `Vec2<${write(ty.t)}> { x: ${zero(ty.t)}, y: ${zero(ty.t)} }`;
       case "opt":
         return `Opt<${write(ty.t)}>.None`;
       case "pair":
@@ -609,6 +655,18 @@ export function generateGenericProgram(
               },
             };
           });
+          options.push(() => {
+            // Through the overloaded index operator, or a field.
+            const v = expr({ k: "vec", t: ty }, depth - 1);
+            const index = int(0, 1);
+            const read = () => {
+              const value = v.run() as { x: Val; y: Val };
+              return index === 0 ? value.x : value.y;
+            };
+            return chance(0.7)
+              ? { text: `${v.text}[${index}]`, run: read }
+              : { text: `${v.text}.${index === 0 ? "x" : "y"}`, run: read };
+          });
           if (ty.k !== "short") {
             options.push(() => {
               const wrapper: Ty = { k: ty.k === "int" ? "iw" : "lw" };
@@ -635,6 +693,21 @@ export function generateGenericProgram(
                 const xv = x.run() as bigint;
                 const yv = y.run() as bigint;
                 return xv < yv;
+              },
+            };
+          });
+          options.push(() => {
+            const vec: Ty = { k: "vec", t: pick([INT, LONG, SHORT]) };
+            const a = expr(vec, depth - 1);
+            const b = expr(vec, depth - 1);
+            const equal = chance(0.5);
+            return {
+              text: `(${a.text} ${equal ? "==" : "!="} ${b.text})`,
+              run: () => {
+                const av = a.run() as { x: bigint; y: bigint };
+                const bv = b.run() as { x: bigint; y: bigint };
+                const same = av.x === bv.x && av.y === bv.y;
+                return equal ? same : !same;
               },
             };
           });
@@ -716,6 +789,62 @@ export function generateGenericProgram(
                 const av = a.run();
                 const bv = b.run();
                 return { v: { a: av, b: bv } };
+              },
+            };
+          });
+        }
+        break;
+      }
+      case "vec": {
+        const inner = ty.t;
+        const bits = BITS[inner.k as keyof typeof BITS];
+        const combine = (
+          a: { x: Val; y: Val },
+          b: { x: Val; y: Val },
+          sign: bigint,
+        ) => ({
+          x: BigInt.asIntN(bits, (a.x as bigint) + sign * (b.x as bigint)),
+          y: BigInt.asIntN(bits, (a.y as bigint) + sign * (b.y as bigint)),
+        });
+        options.push(() => {
+          const x = expr(inner, Math.max(0, depth - 1));
+          const y = expr(inner, Math.max(0, depth - 1));
+          return {
+            text: `Vec2<${write(inner)}> { x: ${x.text}, y: ${y.text} }`,
+            run: () => {
+              const xv = x.run();
+              const yv = y.run();
+              return { x: xv, y: yv };
+            },
+          };
+        });
+        if (depth > 0) {
+          options.push(() => {
+            const a = expr(ty, depth - 1);
+            const b = expr(ty, depth - 1);
+            const plus = chance(0.5);
+            return {
+              text: `(${a.text} ${plus ? "+" : "-"} ${b.text})`,
+              run: () => {
+                const av = a.run() as { x: Val; y: Val };
+                const bv = b.run() as { x: Val; y: Val };
+                return combine(av, bv, plus ? 1n : -1n);
+              },
+            };
+          });
+          options.push(() => {
+            const [a, b, c] = [0, 1, 2].map(() => expr(ty, depth - 1)) as [
+              Expr,
+              Expr,
+              Expr,
+            ];
+            return {
+              text: `sum3<${write(inner)}>(${a.text}, ${b.text}, ${c.text})`,
+              run: () => {
+                const av = a.run() as { x: Val; y: Val };
+                const bv = b.run() as { x: Val; y: Val };
+                const cv = c.run() as { x: Val; y: Val };
+                return combine(combine(av, bv, 1n), cv, 1n);
               },
             };
           });
@@ -911,6 +1040,11 @@ export function generateGenericProgram(
           ...leaves(ty.t, `${text}.v`, () => (value() as { v: Val }).v),
           ...leaves(ty.t, `${text}.w`, () => (value() as { w: Val }).w),
         ];
+      case "vec":
+        return [
+          ...leaves(ty.t, `${text}.x`, () => (value() as { x: Val }).x),
+          ...leaves(ty.t, `${text}.y`, () => (value() as { y: Val }).y),
+        ];
       case "pair":
         return [
           ...leaves(ty.a, `${text}.a`, () => (value() as { a: Val }).a),
@@ -948,6 +1082,11 @@ export function generateGenericProgram(
     const found = path.length > 0 ? [{ ty, path }] : [];
     if (ty.k === "box" || ty.k === "base")
       found.push(...parts(ty.t, [...path, "v"]));
+    if (ty.k === "vec")
+      found.push(
+        { ty: ty.t, path: [...path, "x"] },
+        { ty: ty.t, path: [...path, "y"] },
+      );
     if (ty.k === "der")
       found.push(
         ...parts(ty.t, [...path, "v"]),
@@ -999,6 +1138,22 @@ export function generateGenericProgram(
           () => variables.get(target.name)!.value,
         );
     } else if (roll === 6) {
+      const vectors = [...variables.entries()].filter(
+        ([, variable]) => variable.ty.k === "vec",
+      );
+      if (vectors.length > 0 && chance(0.4)) {
+        // Through the overloaded index assignment.
+        const [name, variable] = pick(vectors);
+        const inner = (variable.ty as { t: Ty }).t;
+        const index = int(0, 1);
+        const value = expr(inner, int(0, 2));
+        statements.push(`${name}[${index}] = ${value.text};`);
+        const computed = value.run();
+        (variable.value as Record<string, Val>)[index === 0 ? "x" : "y"] =
+          computed;
+        print(variable.ty, name, () => variables.get(name)!.value);
+        continue;
+      }
       const ty = randomType(2);
       const e = expr(ty, int(1, 3));
       print(ty, e.text, e.run);
@@ -1075,7 +1230,7 @@ export function generateGenericProgram(
       // Wasm-marked programs also run natively, where pointers are wider.
       if (
         !size ||
-        (options.wasm && spell(ty).match(/Box|IntW|LongW|Base|Derived/))
+        (options.wasm && spell(ty).match(/Box|IntW|LongW|Base|Derived|Vec2/))
       )
         continue;
       statements.push(`printf("%d\\n", cast<int>(sizeof<${write(ty)}>()));`);
