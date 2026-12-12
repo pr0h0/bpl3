@@ -9,6 +9,7 @@ import { generateVariadicProgram } from "../fuzz/variadicProgramGenerator";
 import { generateNumericProgram } from "../fuzz/numericProgramGenerator";
 import { generateTupleProgram } from "../fuzz/tupleProgramGenerator";
 import { generateInterpolationProgram } from "../fuzz/interpolationProgramGenerator";
+import { generateInheritanceProgram } from "../fuzz/inheritanceProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -432,6 +433,46 @@ describe("generated interpolation programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `interpolation-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated inheritance programs", () => {
+  test("dispatch, slice and convert through hierarchies and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateInheritanceProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^struct C\d+ : C\d+ \{/m,
+      /r \+= this\.m\d\(a/,
+      /r \+= C\d+\.m\d\(this, a\);/,
+      /^ {4}local q\d+: \*C\d+ = &o\d+;$/m,
+      /\bvia\d+\(q\d+, /,
+      /^ {4}local s\d+: C\d+ = o\d+;$/m,
+      /: Lambda<int>\(int\) = q\d+\.m\d;/,
+      / is \*C\d+\) \? 1 : 0/,
+      / as \*C\d+;$/m,
+      /= C\d+\.make\(/,
+      /__TARGET_POINTER_BITS__ == 64/,
+      /: \*C\d+\[\d\] = \[&o\d+/,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateInheritanceProgram(createSeededRandom(3), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `inheritance-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

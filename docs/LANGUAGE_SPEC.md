@@ -564,6 +564,9 @@ frame identity<T>(val: T) ret T {
   `*Dog` → `*Animal`). Deeper pointers and arrays need identical element types:
   `**Dog` does not convert to `**Animal`, nor `Dog[2]` to `Animal[2]` or
   `Animal[]`, because an `Animal` could then be stored where a `Dog` lives.
+  An array literal is new storage, so in one stored into a `*Animal` array
+  each element converts on its own: `local pets: *Animal[2] = [&dog, &cat];`
+  need not share one struct type.
 - **[R-STRUCT-9]** A struct or enum that contains itself by value is rejected
   with `BPL_TYPE_RECURSION_CYCLE`. Containment follows fields, the parent
   struct, enum payloads, fixed-size arrays, tuples, type aliases, and generic

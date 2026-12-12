@@ -533,7 +533,12 @@ Each campaign iteration picks one input lane:
   escapes and printf-like text, holes of every primitive kind at their
   extremes, `-0.0` and infinities, owned and borrowed strings, structs with
   owning and borrowed `toString`, calls, nested interpolations, made in
-  loops and helpers and destroyed directly or by `defer`) and from
+  loops and helpers and destroyed directly or by `defer`), from
+  `fuzz/inheritanceProgramGenerator.ts` (struct hierarchies up to four levels
+  deep whose methods override, read inherited fields, call through `this` and
+  call ancestors by name, reached on values, through pointers of every
+  ancestor type, helpers, arrays of parent pointers and bound methods, with
+  slicing, inherited static methods, `is`/`as` and `sizeof` checked) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

@@ -887,7 +887,9 @@ export abstract class TypeCheckerBase {
     if (element.arrayDimensions.length > 0 || element.genericArgs.length > 0)
       for (const inner of value.elements) this.noteValueTarget(inner, element);
     if (element.arrayDimensions.length > 0) return;
-    if (this.isSpecPointerType(element))
+    // Elements of a `*Spec` array, or of a `*Parent` array (R-STRUCT-8),
+    // each convert to the element type, so they need not share one type.
+    if (this.isSpecPointerType(element) || this.isStructPointerType(element))
       this.specArrayLiteralTargets.set(value, element);
   }
   public modules: Map<string, SymbolTable> = new Map();
@@ -2678,6 +2680,17 @@ export abstract class TypeCheckerBase {
   }
 
   /** Whether `type` is `*Spec`, which holds `{ data, vtable }` by value. */
+  /** A single pointer to a struct, which children's pointers convert to. */
+  public isStructPointerType(type: AST.TypeNode | undefined): boolean {
+    if (!type || type.kind !== "BasicType" || type.pointerDepth !== 1) {
+      return false;
+    }
+    const declaration =
+      type.resolvedDeclaration ??
+      this.currentScope.resolve(type.name)?.declaration;
+    return declaration?.kind === "StructDecl";
+  }
+
   public isSpecPointerType(type: AST.TypeNode | undefined): boolean {
     if (!type || type.kind !== "BasicType" || type.pointerDepth < 1) {
       return false;

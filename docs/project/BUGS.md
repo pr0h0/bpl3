@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-947: An array literal of child pointers was rejected for a parent-pointer array
+
+**Status**: Fixed
+
+`local pets: *Animal[2] = [&dog, &cat];` failed with "Array literal has
+inconsistent element types: \*Dog vs \*Cat", and `[&dog]` for a
+`*Animal[1]` with "cannot assign \*Dog[1] to \*Animal[1]", although a
+child pointer converts to its parent's pointer in every other initializer
+(including tuple literal elements) and integer elements of an array literal
+convert to its element type. An array literal is new storage, so its
+elements now convert one by one, as they already did for `*Spec` arrays
+(R-SPEC-4); converting an existing `*Dog` array, or `**Dog` elements, is
+still rejected (R-STRUCT-8). Found while writing the inheritance fuzz
+generator.
+
 ### BUG-946: The formatter turned a string literal hole of an interpolation into quoted text
 
 **Status**: Fixed

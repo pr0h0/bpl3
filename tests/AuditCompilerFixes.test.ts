@@ -400,6 +400,43 @@ frame main() ret int {
   });
 });
 
+// spec: R-STRUCT-8
+describe("BUG-947: array literals of parent pointers", () => {
+  test("convert each child pointer element and keep dynamic dispatch", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct A { n: int, frame get(this: *A) ret int { return this.n; } }
+struct B : A { frame get(this: *B) ret int { return this.n * 10; } }
+struct C : B { frame get(this: *C) ret int { return this.n * 100; } }
+frame main() ret int {
+    local a: A = A { n: 1 };
+    local b: B = B { n: 2 };
+    local c: C = C { n: 3 };
+    local all: *A[3] = [&c, &a, &b];
+    local one: *B[1] = [&c];
+    local sum: int = 0;
+    loop (local i: int = 0; i < 3; i += 1) { sum += all[i].get(); }
+    printf("%d %d\\n", sum, one[0].get());
+    return 0;
+}
+`);
+    expect(output).toBe("321 300\n");
+  });
+
+  test("still reject deeper pointers", () => {
+    const result =
+      check(`struct A { n: int, frame get(this: *A) ret int { return this.n; } }
+struct B : A { }
+frame main() ret int {
+    local b: B = B { n: 2 };
+    local pb: *B = &b;
+    local pp: **A[1] = [&pb];
+    return pp[0].n;
+}
+`);
+    expect(result.status).toBe(1);
+  });
+});
+
 describe("BUG-433: constant global initializers", () => {
   test("folds signed, logical, arithmetic, cast and array initializers", () => {
     const output = compileAndRun(`import printf from "std/c.bpl";

@@ -1,0 +1,537 @@
+/**
+ * Random programs over struct inheritance, with an exact output oracle.
+ *
+ * A forest of structs, up to four levels deep, adds `int` and `long` fields
+ * at each level and declares, overrides and inherits instance methods. A
+ * method body may change a field, read an inherited one, call another method
+ * through `this` (dispatched on the object's dynamic type, R-STRUCT-7) and
+ * call an ancestor's implementation by name (`Parent.m(this, a)`). Programs
+ * call methods on values, through pointers of every ancestor type, through
+ * helper functions, arrays of parent pointers and bound methods taken from a
+ * parent pointer; copy a child into a parent value (slicing, R-CONV-7) and
+ * call on the copy; build values with literals that omit inherited fields
+ * (zero-initialized, R-STRUCT-3) and with static methods inherited from a
+ * parent; test and convert dynamic types with `is` and `as` (R-EXPR-12);
+ * and compare `sizeof` with the C layout behind the hidden vtable pointer
+ * (R-STRUCT-4, R-STRUCT-5). The model dispatches every call the same way.
+ */
+import { splitIntoModules } from "./moduleSplitter";
+import {
+  EXPECT_MARKER,
+  type GeneratedProgram,
+  WASM_MARKER,
+} from "./programGenerator";
+
+interface Field {
+  readonly name: string;
+  readonly type: "int" | "long";
+}
+
+/** What a method implementation does, in order. */
+interface Body {
+  readonly mutate?: { readonly field: Field; readonly delta: bigint };
+  readonly read: Field;
+  readonly mul: bigint;
+  readonly add: bigint;
+  readonly callOther?: { readonly method: number; readonly delta: bigint };
+  /** The ancestor whose implementation is called, and the name used. */
+  readonly superCall?: { readonly owner: number; readonly named: number };
+}
+
+interface Cls {
+  readonly index: number;
+  readonly name: string;
+  readonly parent?: number;
+  readonly fields: readonly Field[];
+  readonly impls: Map<number, Body>;
+  /** A static `make(v: int)` returning this struct. */
+  make?: { readonly add: bigint };
+}
+
+interface Obj {
+  cls: number;
+  readonly fields: Map<string, bigint>;
+}
+
+const wrap32 = (v: bigint) => BigInt.asIntN(32, v);
+const wrapField = (field: Field, v: bigint) =>
+  field.type === "int" ? BigInt.asIntN(32, v) : BigInt.asIntN(64, v);
+
+export function generateInheritanceProgram(
+  rng: () => number,
+  options: { readonly wasm?: boolean; readonly modules?: boolean } = {},
+): GeneratedProgram {
+  const int = (min: number, max: number) =>
+    min + Math.floor(rng() * (max - min + 1));
+  const chance = (probability: number) => rng() < probability;
+  const pick = <T>(items: readonly T[]): T => items[int(0, items.length - 1)]!;
+  const lit = (v: bigint) => (v < 0n ? `(${v})` : `${v}`);
+
+  const METHODS = 4;
+  const classes: Cls[] = [];
+  let fieldCounter = 0;
+
+  const ancestors = (index: number): number[] => {
+    const out: number[] = [];
+    for (let c: number | undefined = index; c !== undefined;) {
+      out.push(c);
+      c = classes[c]!.parent;
+    }
+    return out;
+  };
+  const allFields = (index: number): Field[] =>
+    ancestors(index)
+      .reverse()
+      .flatMap((c) => classes[c]!.fields);
+  /** The implementation a call on `index` reaches, and where it is. */
+  const implOf = (index: number, method: number): number | undefined =>
+    ancestors(index).find((c) => classes[c]!.impls.has(method));
+  const descendants = (index: number): number[] =>
+    classes
+      .filter((c) => ancestors(c.index).includes(index))
+      .map((c) => c.index);
+
+  // The hierarchy: a struct's parent is an earlier struct, at most four
+  // levels deep.
+  const count = int(3, 6);
+  for (let i = 0; i < count; i++) {
+    const candidates = classes.filter((c) => ancestors(c.index).length < 4);
+    const parent =
+      i > 0 && candidates.length > 0 && chance(0.75)
+        ? pick(candidates).index
+        : undefined;
+    const fields = Array.from(
+      { length: int(parent === undefined ? 1 : 0, 2) },
+      () => ({
+        name: `f${fieldCounter++}`,
+        type: chance(0.7) ? ("int" as const) : ("long" as const),
+      }),
+    );
+    const cls: Cls = {
+      index: i,
+      name: `C${i}`,
+      parent,
+      fields,
+      impls: new Map(),
+    };
+    classes.push(cls);
+    const visible = allFields(i);
+    // A root declares at least one method; others override or add some.
+    const methods = Array.from({ length: METHODS }, (_, m) => m).filter(() =>
+      chance(parent === undefined ? 0.6 : 0.45),
+    );
+    if (parent === undefined && methods.length === 0) methods.push(0);
+    for (const m of methods) {
+      const callable = Array.from({ length: m }, (_, j) => j).filter(
+        (j) =>
+          j < m && (cls.impls.has(j) || implOf(parent ?? i, j) !== undefined),
+      );
+      const inherited = parent === undefined ? undefined : implOf(parent, m);
+      const body: Body = {
+        mutate:
+          visible.length > 0 && chance(0.4)
+            ? { field: pick(visible), delta: BigInt(int(-5, 9)) }
+            : undefined,
+        read: visible.length > 0 ? pick(visible) : fields[0]!,
+        mul: BigInt(int(-4, 6)),
+        add: BigInt(int(-50, 50)),
+        callOther:
+          callable.length > 0 && chance(0.45)
+            ? { method: pick(callable), delta: BigInt(int(-3, 3)) }
+            : undefined,
+        superCall:
+          inherited !== undefined && chance(0.5)
+            ? {
+                owner: inherited,
+                // Named by its owner, or by the direct parent inheriting it.
+                named: chance(0.7) ? inherited : parent!,
+              }
+            : undefined,
+      };
+      cls.impls.set(m, body);
+    }
+    // `make(v)` sets the struct's own fields from `v`.
+    if (fields.length > 0 && chance(0.4)) {
+      cls.make = { add: BigInt(int(-20, 20)) };
+    }
+  }
+
+  /** Runs `method` on `obj` starting from the implementation in `owner`. */
+  const run = (obj: Obj, owner: number, method: number, a: bigint): bigint => {
+    const body = classes[owner]!.impls.get(method)!;
+    if (body.mutate) {
+      const { field, delta } = body.mutate;
+      obj.fields.set(
+        field.name,
+        wrapField(field, obj.fields.get(field.name)! + delta),
+      );
+    }
+    let r = wrap32(
+      wrap32(wrap32(a * body.mul) + wrap32(obj.fields.get(body.read.name)!)) +
+        body.add,
+    );
+    if (body.callOther) {
+      const next = implOf(obj.cls, body.callOther.method)!;
+      r = wrap32(
+        r +
+          run(
+            obj,
+            next,
+            body.callOther.method,
+            wrap32(a + body.callOther.delta),
+          ),
+      );
+    }
+    if (body.superCall) {
+      r = wrap32(r + run(obj, body.superCall.owner, method, a));
+    }
+    return r;
+  };
+  /** A virtual call: the implementation of the object's dynamic type. */
+  const call = (obj: Obj, method: number, a: bigint) =>
+    run(obj, implOf(obj.cls, method)!, method, a);
+
+  const declarations: string[] = classes.map((cls) => {
+    const members: string[] = cls.fields.map(
+      (field) => `    ${field.name}: ${field.type},`,
+    );
+    for (const [m, body] of cls.impls) {
+      const lines: string[] = [];
+      if (body.mutate) {
+        lines.push(
+          `this.${body.mutate.field.name} += ${lit(body.mutate.delta)};`,
+        );
+      }
+      const read =
+        body.read.type === "int"
+          ? `this.${body.read.name}`
+          : `cast<int>(this.${body.read.name})`;
+      lines.push(
+        `local r: int = a * ${lit(body.mul)} + ${read} + ${lit(body.add)};`,
+      );
+      if (body.callOther) {
+        lines.push(
+          `r += this.m${body.callOther.method}(a + ${lit(body.callOther.delta)});`,
+        );
+      }
+      if (body.superCall) {
+        lines.push(
+          `r += ${classes[body.superCall.named]!.name}.m${m}(this, a);`,
+        );
+      }
+      lines.push("return r;");
+      members.push(
+        `    frame m${m}(this: *${cls.name}, a: int) ret int {\n${lines
+          .map((line) => `        ${line}\n`)
+          .join("")}    }`,
+      );
+    }
+    if (cls.make) {
+      const init = cls.fields
+        .map((field) =>
+          field.type === "int"
+            ? `${field.name}: v + ${lit(cls.make!.add)}`
+            : `${field.name}: cast<long>(v) * 3`,
+        )
+        .join(", ");
+      members.push(
+        `    frame make(v: int) ret ${cls.name} {\n        return ${cls.name} { ${init} };\n    }`,
+      );
+    }
+    const header =
+      cls.parent === undefined ? "" : ` : ${classes[cls.parent]!.name}`;
+    return `struct ${cls.name}${header} {\n${members.join("\n")}\n}`;
+  });
+
+  const statements: string[] = [];
+  const output: string[] = [];
+  let counter = 0;
+
+  interface Value {
+    readonly name: string;
+    readonly cls: number;
+    readonly obj: Obj;
+  }
+  interface Pointer {
+    readonly name: string;
+    /** The static type. */
+    readonly cls: number;
+    readonly obj: Obj;
+  }
+  const values: Value[] = [];
+  const pointers: Pointer[] = [];
+
+  const methodsOf = (index: number) =>
+    Array.from({ length: METHODS }, (_, m) => m).filter(
+      (m) => implOf(index, m) !== undefined,
+    );
+
+  const makeValue = (cls: number) => {
+    const fields = new Map<string, bigint>();
+    const parts: string[] = [];
+    for (const field of allFields(cls)) {
+      const own = classes[cls]!.fields.includes(field);
+      // Inherited fields may be omitted and are then zero.
+      if (!own && chance(0.4)) {
+        fields.set(field.name, 0n);
+        continue;
+      }
+      const v =
+        BigInt(int(-100, 100)) * (field.type === "long" ? 100000007n : 1n);
+      fields.set(field.name, v);
+      parts.push(
+        `${field.name}: ${field.type === "long" ? `cast<long>(${lit(v)})` : lit(v)}`,
+      );
+    }
+    const name = `o${counter++}`;
+    statements.push(
+      `local ${name}: ${classes[cls]!.name} = ${classes[cls]!.name} { ${parts.join(", ")} };`,
+    );
+    values.push({ name, cls, obj: { cls, fields } });
+  };
+
+  const show = (text: string, v: bigint) => {
+    statements.push(`printf("%d\\n", ${text});`);
+    output.push(`${v}`);
+  };
+
+  // Helpers calling through a parent pointer.
+  const helpers = new Map<string, string>();
+  const helper = (cls: number, method: number): string => {
+    const key = `${cls}:${method}`;
+    if (!helpers.has(key)) {
+      const name = `via${helpers.size}`;
+      helpers.set(key, name);
+      declarations.push(
+        `frame ${name}(p: *${classes[cls]!.name}, a: int) ret int {\n    return p.m${method}(a);\n}`,
+      );
+    }
+    return helpers.get(key)!;
+  };
+
+  /** The C layout size behind a vtable pointer of `ptrSize` bytes. */
+  const sizeFor = (cls: number, ptrSize: bigint): bigint => {
+    let offset = ptrSize;
+    let alignment = ptrSize;
+    for (const field of allFields(cls)) {
+      const size = field.type === "int" ? 4n : 8n;
+      offset = ((offset + size - 1n) / size) * size + size;
+      if (size > alignment) alignment = size;
+    }
+    return ((offset + alignment - 1n) / alignment) * alignment;
+  };
+  /** Checks `sizeof` for 64-bit and 32-bit targets alike: prints 1. */
+  const showSize = (text: string, cls: number) => {
+    statements.push(
+      `printf("%d\\n", cast<int>(sizeof(${text})) == (__TARGET_POINTER_BITS__ == 64 ? ${sizeFor(cls, 8n)} : ${sizeFor(cls, 4n)}) ? 1 : 0);`,
+    );
+    output.push("1");
+  };
+
+  for (let i = 0; i < Math.min(classes.length, 3); i++) makeValue(i);
+
+  const steps = int(10, 24);
+  for (let step = 0; step < steps; step++) {
+    const roll = int(0, 19);
+    const value = pick(values);
+    if (roll <= 1) {
+      makeValue(pick(classes).index);
+    } else if (roll <= 3) {
+      // A call on a value uses its static type, which is its dynamic type.
+      const methods = methodsOf(value.cls);
+      if (methods.length === 0) continue;
+      const m = pick(methods);
+      const a = BigInt(int(-20, 20));
+      show(`${value.name}.m${m}(${lit(a)})`, call(value.obj, m, a));
+    } else if (roll <= 6) {
+      // A pointer of an ancestor type dispatches to the dynamic type.
+      const target = pick(ancestors(value.cls));
+      const name = `q${counter++}`;
+      statements.push(
+        `local ${name}: *${classes[target]!.name} = &${value.name};`,
+      );
+      pointers.push({ name, cls: target, obj: value.obj });
+      const methods = methodsOf(target);
+      if (methods.length > 0) {
+        const m = pick(methods);
+        const a = BigInt(int(-20, 20));
+        show(`${name}.m${m}(${lit(a)})`, call(value.obj, m, a));
+      }
+    } else if (roll === 7 && pointers.length > 0) {
+      // Through a helper taking a parent pointer.
+      const pointer = pick(pointers);
+      const target = pick(ancestors(pointer.cls));
+      const methods = methodsOf(target);
+      if (methods.length === 0) continue;
+      const m = pick(methods);
+      const a = BigInt(int(-20, 20));
+      show(
+        `${helper(target, m)}(${pointer.name}, ${lit(a)})`,
+        call(pointer.obj, m, a),
+      );
+    } else if (roll === 8) {
+      // Slicing: a parent value copies the parent part, and calls on it use
+      // the parent's implementations.
+      const chain = ancestors(value.cls).slice(1);
+      if (chain.length === 0) continue;
+      const target = pick(chain);
+      const name = `s${counter++}`;
+      statements.push(
+        `local ${name}: ${classes[target]!.name} = ${value.name};`,
+      );
+      const fields = new Map<string, bigint>();
+      for (const field of allFields(target)) {
+        fields.set(field.name, value.obj.fields.get(field.name)!);
+      }
+      values.push({ name, cls: target, obj: { cls: target, fields } });
+    } else if (roll === 9 && pointers.length > 0) {
+      // A bound method taken through a parent pointer keeps the override.
+      const pointer = pick(pointers);
+      const methods = methodsOf(pointer.cls);
+      if (methods.length === 0) continue;
+      const m = pick(methods);
+      const name = `b${counter++}`;
+      statements.push(
+        `local ${name}: Lambda<int>(int) = ${pointer.name}.m${m};`,
+      );
+      for (let k = 0, n = int(1, 2); k < n; k++) {
+        const a = BigInt(int(-20, 20));
+        show(`${name}(${lit(a)})`, call(pointer.obj, m, a));
+      }
+    } else if (roll === 10 && pointers.length > 0) {
+      // `is` tests the exact dynamic type, except for the static type and
+      // its ancestors, which always pass.
+      const pointer = pick(pointers);
+      const targets = [...ancestors(pointer.cls), ...descendants(pointer.cls)];
+      const target = pick(targets);
+      const passes =
+        ancestors(pointer.cls).includes(target) || pointer.obj.cls === target;
+      statements.push(
+        `printf("%d\\n", (${pointer.name} is *${classes[target]!.name}) ? 1 : 0);`,
+      );
+      output.push(passes ? "1" : "0");
+    } else if (roll === 11 && pointers.length > 0) {
+      // `as` gives the pointer when `is` holds, and null otherwise.
+      const pointer = pick(pointers);
+      const below = descendants(pointer.cls);
+      const target = pick(below);
+      const passes = pointer.obj.cls === target || target === pointer.cls;
+      const name = `d${counter++}`;
+      statements.push(
+        `local ${name}: *${classes[target]!.name} = ${pointer.name} as *${classes[target]!.name};`,
+      );
+      statements.push(`printf("%d\\n", ${name} == nullptr ? 1 : 0);`);
+      output.push(passes ? "0" : "1");
+      if (passes) pointers.push({ name, cls: target, obj: pointer.obj });
+    } else if (roll === 12) {
+      // A static method, possibly inherited: it builds its owner's type.
+      const owners = classes.filter((c) => c.make);
+      if (owners.length === 0) continue;
+      const owner = pick(owners);
+      const via = pick(
+        descendants(owner.index).filter(
+          (c) => ancestors(c).find((x) => classes[x]!.make) === owner.index,
+        ),
+      );
+      const v = BigInt(int(-50, 50));
+      const fields = new Map<string, bigint>();
+      for (const field of allFields(owner.index)) {
+        fields.set(
+          field.name,
+          owner.fields.includes(field)
+            ? field.type === "int"
+              ? wrap32(v + owner.make!.add)
+              : v * 3n
+            : 0n,
+        );
+      }
+      const name = `o${counter++}`;
+      statements.push(
+        `local ${name}: ${owner.name} = ${classes[via]!.name}.make(${lit(v)});`,
+      );
+      values.push({
+        name,
+        cls: owner.index,
+        obj: { cls: owner.index, fields },
+      });
+    } else if (roll === 13) {
+      showSize(classes[value.cls]!.name, value.cls);
+    } else if (roll === 14 && pointers.length > 0) {
+      // A field written through a pointer of an ancestor type.
+      const pointer = pick(pointers);
+      const fields = allFields(pointer.cls);
+      if (fields.length === 0) continue;
+      const field = pick(fields);
+      const v = BigInt(int(-500, 500));
+      statements.push(
+        `${pointer.name}.${field.name} = ${field.type === "long" ? `cast<long>(${lit(v)})` : lit(v)};`,
+      );
+      pointer.obj.fields.set(field.name, v);
+    } else if (roll === 15) {
+      // An array of root pointers, called in a loop.
+      const root = ancestors(value.cls).at(-1)!;
+      const members = values.filter((v) => ancestors(v.cls).includes(root));
+      const chosen = Array.from({ length: int(1, 3) }, () => pick(members));
+      const methods = methodsOf(root);
+      if (methods.length === 0) continue;
+      const m = pick(methods);
+      const name = `arr${counter++}`;
+      statements.push(
+        `local ${name}: *${classes[root]!.name}[${chosen.length}] = [${chosen.map((v) => `&${v.name}`).join(", ")}];`,
+      );
+      const index = `i${counter++}`;
+      statements.push(
+        `loop (local ${index}: int = 0; ${index} < ${chosen.length}; ${index} += 1) { printf("%d\\n", ${name}[${index}].m${m}(${index})); }`,
+      );
+      chosen.forEach((v, k) => output.push(`${call(v.obj, m, BigInt(k))}`));
+    } else {
+      // Read a field of a value.
+      const fields = allFields(value.cls);
+      if (fields.length === 0) continue;
+      const field = pick(fields);
+      const v = value.obj.fields.get(field.name)!;
+      show(
+        field.type === "int"
+          ? `${value.name}.${field.name}`
+          : `cast<int>(${value.name}.${field.name} % 1000000)`,
+        field.type === "int" ? v : v % 1000000n,
+      );
+    }
+  }
+
+  // The final state of every value; this also uses every local.
+  for (const value of values) {
+    for (const field of allFields(value.cls)) {
+      const v = value.obj.fields.get(field.name)!;
+      statements.push(
+        field.type === "int"
+          ? `printf("%d\\n", ${value.name}.${field.name});`
+          : `printf("%ld\\n", ${value.name}.${field.name});`,
+      );
+      output.push(`${v}`);
+    }
+    if (allFields(value.cls).length === 0) {
+      showSize(value.name, value.cls);
+    }
+  }
+  for (const pointer of pointers) {
+    statements.push(`printf("%d\\n", ${pointer.name} == nullptr ? 1 : 0);`);
+    output.push("0");
+  }
+
+  const header = [
+    ...(options.wasm ? [WASM_MARKER] : []),
+    "extern printf(fmt: string, ...);",
+  ];
+  const texts = [
+    ...declarations,
+    `frame main() ret int {\n${statements.map((line) => `    ${line}\n`).join("")}    return 0;\n}`,
+  ];
+  const expectations = output.map((line) => `${EXPECT_MARKER}${line}`);
+  return {
+    source: options.modules
+      ? splitIntoModules(texts, expectations.join("\n"), rng, header)
+      : `${[...header, ...texts, ...expectations].join("\n")}\n`,
+    expectedStdout: output.map((line) => `${line}\n`).join(""),
+  };
+}
