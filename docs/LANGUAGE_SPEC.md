@@ -296,8 +296,12 @@ codegen.
 - **[R-DECL-2]** A global declared without an initializer is zero-initialized.
   A global initializer must be a compile-time constant: a literal, unary `-`,
   `!` or `~` of a constant, integer arithmetic (`+ - * / % & | ^ << >>`) of
-  constants, a cast of a numeric or `bool` constant, or an array literal of constants.
-  Anything else is rejected with `BPL_GLOBAL_INITIALIZER_NOT_CONSTANT`.
+  constants, a cast (`cast<T>` or `as`) of a numeric or `bool` constant, or an
+  array literal of constants. Anything else is rejected with
+  `BPL_GLOBAL_INITIALIZER_NOT_CONSTANT`. The value is the one the expression
+  would have at run time: operations wrap at their type's width, a shift
+  count that is not a literal is masked (R-TYPE-15), and casts convert as
+  R-CONV-10 describes.
   Folding follows run-time semantics: the right operand takes the left
   operand's type, each operation wraps to its type
   (`global X: int = (2147483647 + 1) / 2;` is `-1073741824`), and each cast

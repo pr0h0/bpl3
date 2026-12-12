@@ -4,6 +4,27 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-943: Folded global initializers differed from run time for shifts, `f32` and `as`
+
+**Status**: Fixed
+
+Global initializers are folded by the compiler, and three cases did not
+match the run-time result of the same expression:
+
+- A shift count that is not a literal is masked to the left operand's width
+  at run time (R-TYPE-15), but the folder shifted by the whole count, so
+  `global A: int = 1 << cast<int>(40);` was 0 instead of 256, and a count
+  below 0 or above 63 made the initializer "not a compile-time constant".
+- An integer cast to `f32` was rounded to a double first and then to `f32`,
+  which can round twice: `cast<f32>(18014399583223809)` gave `0x5a800000`
+  where run time gives `0x5a800001`.
+- `(value as T)` was rejected as not constant, although it is the same
+  conversion as `cast<T>(value)`.
+
+The folder now masks shift counts, rounds integers to `f32` once, and folds
+`as` like `cast`. Found by extending the numeric fuzz generator to global
+initializers.
+
 ### BUG-942: A float array before padding passed in a different x86-64 register shape than Clang
 
 **Status**: Fixed

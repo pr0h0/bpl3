@@ -492,6 +492,28 @@ frame main() ret int {
     expect(output).toBe("-2 2 1\n");
   });
 
+  test("folds shifts, f32 rounding and `as` as at run time (BUG-943)", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+global A: int = 1 << cast<int>(40);
+global B: u8 = cast<u8>(3) << cast<u8>(9);
+global C: long = cast<long>(1) << cast<int>(-1);
+global D: int = cast<int>(-8) >> cast<long>(65);
+global E: f32 = cast<f32>(18014399583223809);
+global F: u64 = (cast<i32>(-1) as u64);
+frame main() ret int {
+    local n: int = 40;
+    local w: long = 18014399583223809;
+    local e: f32 = cast<f32>(w);
+    printf("%d %d %ld %d %d %lu\\n", A, cast<int>(B), C, D, 1 << n, F);
+    printf("%x %x\\n", *cast<*uint>(&E), *cast<*uint>(&e));
+    return 0;
+}
+`);
+    expect(output).toBe(
+      "256 6 -9223372036854775808 -4 256 18446744073709551615\n5a800001 5a800001\n",
+    );
+  });
+
   test("rejects a signed division that overflows", () => {
     const result = check(`global X: int = (-2147483647 - 1) / -1;${MAIN}`);
     expect(result.status).toBe(1);

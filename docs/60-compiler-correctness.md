@@ -521,7 +521,8 @@ Each campaign iteration picks one input lane:
   that truncate, extend, round and saturate, NaN and infinities, implicit
   conversions in initializers, arguments, returns and chained assignments,
   compound assignments and `++`/`--` on locals, fields, array elements,
-  pointer targets and globals, with floats printed by their bits) and from
+  pointer targets and globals whose constant initializers the compiler
+  folds, with floats printed by their bits) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

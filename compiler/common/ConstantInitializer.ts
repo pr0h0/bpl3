@@ -7,8 +7,9 @@
  *
  * Every operation is evaluated at the width of its checked type, so
  * `(2147483647 + 1) / 2` as `int` wraps before dividing; the right operand
- * takes the left operand's type; and every cast converts its operand
- * (`cast<int>(1.75)` is 1, float-to-integer saturates), as at run time.
+ * takes the left operand's type; shift counts are masked to its width; and
+ * every cast converts its operand (`cast<int>(1.75)` is 1, float-to-integer
+ * saturates, integer-to-`f32` rounds once), as at run time.
  */
 
 import type * as AST from "./AST";
@@ -92,7 +93,17 @@ export function evaluateConstantInitializer(
       // signedness decides division, remainder and right shifts.
       const operandType = numericType(expr.left.resolvedType, resolveType);
       const a = wrapInteger(left.value, operandType).value;
-      const b = wrapInteger(right.value, operandType).value;
+      let b = wrapInteger(right.value, operandType).value;
+      // A shift count that is not a literal is masked to the left operand's
+      // width, as at run time (R-TYPE-15); literal counts out of range were
+      // already rejected by the checker.
+      if (
+        operandType?.kind === "integer" &&
+        (expr.operator.type === TokenType.LessLess ||
+          expr.operator.type === TokenType.GreaterGreater)
+      ) {
+        b &= BigInt(operandType.bits - 1);
+      }
       // MIN / -1 overflows (it traps at run time), so it is not a constant.
       if (
         operandType?.kind === "integer" &&
@@ -107,7 +118,9 @@ export function evaluateConstantInitializer(
       const value = operation(a, b);
       return value === undefined ? undefined : wrap(value, expr.resolvedType);
     }
-    case "Cast": {
+    // `(value as T)` is the same conversion as `cast<T>(value)` (R-CONV-10).
+    case "Cast":
+    case "As": {
       let operand = evaluate(expr.expression);
       // `bool` converts as 0 or 1 (`cast<int>(true)` is 1).
       if (operand?.kind === "bool") {
@@ -115,7 +128,10 @@ export function evaluateConstantInitializer(
       }
       if (operand?.kind !== "int" && operand?.kind !== "float")
         return undefined;
-      return convertNumeric(operand, resolveType(expr.targetType));
+      return convertNumeric(
+        operand,
+        resolveType(expr.kind === "Cast" ? expr.targetType : expr.type),
+      );
     }
     case "ArrayLiteral": {
       const elements: ConstantValue[] = [];
@@ -203,11 +219,40 @@ function convertNumeric(
     if (truncated > max) return { kind: "int", value: max };
     return { kind: "int", value: truncated };
   }
-  const number = value.kind === "int" ? Number(value.value) : value.value;
+  if (value.kind === "int") {
+    return {
+      kind: "float",
+      value:
+        info.bits === 32 ? integerToFloat32(value.value) : Number(value.value),
+    };
+  }
   return {
     kind: "float",
-    value: info.bits === 32 ? Math.fround(number) : number,
+    value: info.bits === 32 ? Math.fround(value.value) : value.value,
   };
+}
+
+/**
+ * An integer rounded once to the nearest `f32`, ties to even, as `sitofp`
+ * and `uitofp` do. Rounding through a double first can land on a tie and
+ * round again (`2^54 + 2^30 + 1` would become `2^54`).
+ */
+function integerToFloat32(value: bigint): number {
+  const negative = value < 0n;
+  let magnitude = negative ? -value : value;
+  const length = magnitude.toString(2).length;
+  if (length > 24) {
+    const shift = BigInt(length - 24);
+    let kept = magnitude >> shift;
+    const rest = magnitude - (kept << shift);
+    const half = 1n << (shift - 1n);
+    if (rest > half || (rest === half && (kept & 1n) === 1n)) kept += 1n;
+    magnitude = kept << shift;
+  }
+  // At most 25 significant bits: exact as a double, and in f32 range
+  // because 64-bit integers are far below f32's maximum.
+  const result = Number(magnitude);
+  return negative ? -result : result;
 }
 
 function evaluateLiteral(expr: AST.LiteralExpr): ConstantValue | undefined {

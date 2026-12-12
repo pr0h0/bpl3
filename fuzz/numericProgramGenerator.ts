@@ -13,7 +13,9 @@
  * implicit conversions in initialization, arguments, returns and chained
  * assignments (R-CONV-1, R-EXPR-5), compound assignments, `++`/`--` in both
  * forms (R-EXPR-6), and lvalues that are locals, struct fields, array
- * elements, pointer targets and globals. The model computes every value with
+ * elements, pointer targets and globals. Global initializers are constant
+ * expressions (literals, `-`, `~`, integer arithmetic, shifts and casts)
+ * that the compiler folds, which must agree with run time (R-DECL-2). The model computes every value with
  * BigInt (or IEEE doubles, rounded to `f32` where needed); floats are printed
  * by their bit patterns, so a wrong rounding, sign of zero or saturation
  * changes the output.
@@ -209,8 +211,14 @@ export function generateNumericProgram(
     v,
   });
 
+  /**
+   * While set, expressions are global initializers: literals, unary `-` and
+   * `~`, integer arithmetic and numeric casts, folded at compile time.
+   */
+  let constantOnly = false;
+
   const floatLeaf = (f: FloatType): FloatExpr => {
-    const lvalues = floatLvalues.filter((lv) => lv.f === f);
+    const lvalues = constantOnly ? [] : floatLvalues.filter((lv) => lv.f === f);
     if (lvalues.length > 0 && chance(0.6)) {
       const lv = pick(lvalues);
       return { text: lv.text, v: lv.cell.v as number };
@@ -226,7 +234,7 @@ export function generateNumericProgram(
   };
 
   const intLeaf = (t: IntType): IntExpr => {
-    const lvalues = intLvalues.filter((lv) => lv.t === t);
+    const lvalues = constantOnly ? [] : intLvalues.filter((lv) => lv.t === t);
     if (lvalues.length > 0 && chance(0.7)) {
       const lv = pick(lvalues);
       return { text: lv.text, v: lv.cell.v as bigint };
@@ -400,7 +408,7 @@ export function generateNumericProgram(
         v: norm(t, inner.v),
       };
     }
-    if (roll <= 15) {
+    if (roll <= 15 || constantOnly) {
       const inner = genFloat(pick<FloatType>(["f64", "f32"]), depth - 1);
       return {
         text: `cast<${name(t)}>(${inner.text})`,
@@ -428,7 +436,8 @@ export function generateNumericProgram(
   function genFloat(f: FloatType, depth: number): FloatExpr {
     const round = (x: number) => (f === "f32" ? Math.fround(x) : x);
     if (depth <= 0 || chance(0.25)) return floatLeaf(f);
-    const roll = int(0, 9);
+    // Float arithmetic and comparisons are not constant initializers.
+    const roll = constantOnly ? int(4, 7) : int(0, 9);
     if (roll <= 3) {
       const left = genFloat(f, depth - 1);
       const right = genFloat(f, depth - 1);
@@ -521,14 +530,33 @@ export function generateNumericProgram(
   );
 
   // Drawn after the setup: a fresh seed's first draws are small.
-  const globalCount = int(0, 2);
+  // Initializers are bare literals or constant expressions folded by the
+  // compiler, converted to the global's type.
+  const globalCount = int(0, 4);
+  constantOnly = true;
   for (let i = 0; i < globalCount; i++) {
     const t = pick(INTS);
-    const v = norm(t, BigInt(int(-200, 200)));
+    let init: IntExpr;
+    if (chance(0.3)) {
+      const v = norm(t, BigInt(int(-200, 200)));
+      init = { text: `${v}`, v };
+    } else {
+      const source = genInt(chance(0.6) ? t : pick(INTS), int(1, 3));
+      init = { text: source.text, v: norm(t, source.v) };
+    }
     const global = `g${i}`;
-    declarations.push(`global ${global}: ${name(t)} = ${v};`);
-    intLvalues.push({ text: global, t, cell: { v } });
+    declarations.push(`global ${global}: ${name(t)} = ${init.text};`);
+    intLvalues.push({ text: global, t, cell: { v: init.v } });
   }
+  const floatGlobalCount = int(0, 2);
+  for (let i = 0; i < floatGlobalCount; i++) {
+    const f = pick<FloatType>(["f64", "f32"]);
+    const init = genFloat(f, int(1, 3));
+    const global = `h${i}`;
+    declarations.push(`global ${global}: ${fname(f)} = ${init.text};`);
+    floatLvalues.push({ text: global, f, cell: { v: init.v } });
+  }
+  constantOnly = false;
   const steps = int(12, 30);
   for (let step = 0; step < steps; step++) {
     const roll = int(0, 19);
