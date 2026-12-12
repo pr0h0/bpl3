@@ -34,6 +34,7 @@ import {
 import {
   findWasmLinker,
   formatRequiredWasmLinkerError,
+  formatUnlinkedWasmWarning,
   getWasmLinkerCandidates,
   getWasmLinkerProbeTimeoutMs,
   supportsWasmExceptions,
@@ -215,6 +216,7 @@ export function compileToBinary(
       options,
       hostDefaults,
       parallel ? parallel.objects : [compileIR],
+      execPath,
     );
   } catch (error) {
     if (sanitizedIR) removeBestEffort(sanitizedIR);
@@ -523,6 +525,8 @@ function buildClangArgs(
   options: CompileOptions,
   hostDefaults: HostDefaults,
   inputs: string[] = [irPath],
+  /** Where the output ends up; `execPath` may be a temporary name. */
+  outputPath = execPath,
 ): string[] {
   const args: string[] = ["-Wno-override-module"];
   const target = options.target ?? hostDefaults.target;
@@ -544,6 +548,11 @@ function buildClangArgs(
     isEnvFlagEnabled(process.env.BPL_REQUIRE_WASM_LD)
   ) {
     throw new Error(formatRequiredWasmLinkerError(wasmLinkerCandidates));
+  }
+  if (wasmTarget && !wasmLinker) {
+    // Without a linker the driver can only compile (`-c`); say so, since the
+    // output is an object that imports its memory and cannot be instantiated.
+    log.warn(formatUnlinkedWasmWarning(outputPath, wasmLinkerCandidates));
   }
 
   // Debug info

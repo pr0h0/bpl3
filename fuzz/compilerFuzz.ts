@@ -2159,7 +2159,18 @@ function runBplHostedWasm(
       "-o",
       wasmPath,
     ],
-    { cwd, encoding: "utf8", timeout: COMMAND_TIMEOUT_MS },
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: COMMAND_TIMEOUT_MS,
+      // The linker was found above; a probe that times out under load must
+      // fail the build rather than leave an unlinked object (round 40).
+      env: {
+        ...process.env,
+        BPL_REQUIRE_WASM_LD: "1",
+        BPL_WASM_LINKER_PROBE_TIMEOUT_MS: "60000",
+      },
+    },
   );
   if (build.status !== 0) {
     return {

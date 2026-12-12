@@ -4,6 +4,20 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-944: A wasm build without a usable linker silently wrote an unlinked object
+
+**Status**: Fixed
+
+When no wasm linker answered the `--version` probe, `bpl build` for a wasm
+target compiled with `-c` and wrote a relocatable object under the requested
+`.wasm` name, exiting 0 without a word. Running it failed far from the cause
+(`Memory import env:__linear_memory is not an instance of WebAssembly.Memory`). The probe has a 5 s timeout, so on a heavily loaded
+machine a working `wasm-ld` could miss it: fuzz round 40 failed this way
+once, and replaying the program passed. The build now warns that the output
+is an unlinked object and lists the checked candidates; the fuzz harness
+builds its hosted wasm programs with `BPL_REQUIRE_WASM_LD=1` and a 60 s
+probe timeout, as it has already found the linker.
+
 ### BUG-943: Folded global initializers differed from run time for shifts, `f32` and `as`
 
 **Status**: Fixed

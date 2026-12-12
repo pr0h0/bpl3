@@ -128,6 +128,19 @@ export function formatRequiredWasmLinkerError(
   ].join("\n");
 }
 
+/** Warning for a wasm build that falls back to an unlinked object. */
+export function formatUnlinkedWasmWarning(
+  outputPath: string,
+  candidates = getWasmLinkerCandidates(),
+): string {
+  return [
+    `No usable wasm linker found; ${outputPath} is an unlinked WebAssembly object, not a module that can be instantiated.`,
+    `Checked candidates: ${candidates.join(", ")}`,
+    "Install LLVM lld or set WASM_LD to a working wasm-ld binary; a slow machine may need a larger BPL_WASM_LINKER_PROBE_TIMEOUT_MS.",
+    "Set BPL_REQUIRE_WASM_LD=1 to fail instead.",
+  ].join("\n");
+}
+
 export function formatOptionalWasmRuntimeSkipMessage(
   candidates = getWasmLinkerCandidates(),
 ): string {

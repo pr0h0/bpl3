@@ -888,6 +888,53 @@ describe("BinaryRunner", () => {
     }
   });
 
+  test("warns that a wasm build without a linker writes an unlinked object", () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "bpl-binary-unlinked-wasm-"),
+    );
+    const irPath = path.join(tempDir, "program.ll");
+    const outputPath = path.join(tempDir, "program.wasm");
+    const argsLogPath = path.join(tempDir, "wasm-cc-args.log");
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+
+    try {
+      fs.writeFileSync(irPath, "define i32 @main() { ret i32 0 }\n");
+      delete process.env.BPL_REQUIRE_WASM_LD;
+      process.env.WASM_LD = path.join(tempDir, "missing-wasm-ld");
+      process.env.BPL_WASM_CC = writeNodeCommandShim(
+        path.join(tempDir, "fake-wasm-cc"),
+        [
+          'const fs = require("fs");',
+          "const args = process.argv.slice(2);",
+          `fs.writeFileSync(${JSON.stringify(argsLogPath)}, args.join("\\n"));`,
+          'fs.writeFileSync(args[args.lastIndexOf("-o") + 1], "object\\n");',
+        ],
+      );
+      console.warn = (...parts: unknown[]) => {
+        warnings.push(parts.join(" "));
+      };
+
+      const result = compileToBinary(irPath, {
+        output: outputPath,
+        skipRuntime: true,
+        target: "wasm32-unknown-unknown",
+      });
+
+      expect(result.success).toBe(true);
+      expect(fs.readFileSync(argsLogPath, "utf-8").split("\n")).toContain("-c");
+      const warning = warnings.join("\n");
+      expect(warning).toContain(
+        `${outputPath} is an unlinked WebAssembly object`,
+      );
+      expect(warning).toContain(`Checked candidates: ${process.env.WASM_LD}`);
+      expect(warning).toContain("BPL_REQUIRE_WASM_LD=1");
+    } finally {
+      console.warn = originalWarn;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   test("times out hanging wasm linker probes before invoking the compiler", () => {
     const tempDir = fs.mkdtempSync(
       path.join(os.tmpdir(), "bpl-binary-wasm-link-timeout-"),

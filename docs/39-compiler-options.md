@@ -1745,7 +1745,9 @@ linker path instead of native Linux/macOS linker flags. If `wasm-ld`/`ld.lld`
 is available, BPL links a standalone no-entry module and includes the
 freestanding `runtime_wasm.ll` shim. If the linker is unavailable, BPL still
 emits a relocatable wasm object so CI and cross-toolchains can consume the
-artifact without requiring a host-native wasm linker.
+artifact without requiring a host-native wasm linker, and warns that the
+output is an unlinked object (it imports its memory, so it cannot be
+instantiated) and which linker candidates it checked.
 Set `BPL_REQUIRE_WASM_LD=1` to make a missing wasm linker a hard error; CI uses
 this mode so wasm runtime execution cannot silently downgrade to object-only
 coverage.
