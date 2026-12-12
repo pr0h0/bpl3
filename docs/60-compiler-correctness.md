@@ -509,7 +509,10 @@ Each campaign iteration picks one input lane:
   `fuzz/asmProgramGenerator.ts` (`intel`, `att` and `llvm` blocks computing on
   locals, parameters, globals, captured variables and `catch` and `match`
   bindings through inputs, outputs and addresses, with pinned registers and
-  with and without clobber lists; WebAssembly rounds skip it) and from
+  with and without clobber lists; WebAssembly rounds skip it), from
+  `fuzz/variadicProgramGenerator.ts` (native `...T` parameters of every
+  element kind called with none to several arguments, forwarded between
+  variadic functions and through generic variadics) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

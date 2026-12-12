@@ -507,7 +507,9 @@ frame main() ret int {
   on any generic declaration.
 - **[R-FN-10]** A native variadic parameter `xs: ...T` must be followed by one
   `int` count parameter and is allowed on free functions only; a method with
-  one is rejected with `BPL_VARIADIC_METHOD_UNSUPPORTED`. A variadic function
+  one is rejected with `BPL_VARIADIC_METHOD_UNSUPPORTED`. The body reads the
+  arguments through a pointer, so `T` cannot be a tuple, `Func` or `Lambda`
+  type, or an alias of one (`BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED`). A variadic function
   is not interchangeable with a `Func`/`Lambda` of its lowered signature.
 
 ```bpl

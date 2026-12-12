@@ -134,6 +134,50 @@ frame main() ret int {
   });
 });
 
+// spec: R-FN-10
+describe("BUG-941: native variadic element types", () => {
+  for (const [kind, parameter] of Object.entries({
+    tuple: "xs: ...(int, bool)",
+    "tuple alias": "xs: ...Duo",
+    function: "xs: ...Func<int>(int)",
+    lambda: "xs: ...Lambda<int>(int)",
+  })) {
+    test(`rejects ${kind} elements`, () => {
+      const result = check(`type Duo = (int, bool);
+frame f(${parameter}, n: int) ret int { return n; }
+${MAIN}`);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED");
+    });
+  }
+
+  test("passes scalars, structs and doubles", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct Pt { x: int, y: long, }
+frame pts(xs: ...Pt, count: int) ret long {
+    local t: long = 0;
+    loop (local i: int = 0; i < count; i = i + 1) { t = t + cast<long>(xs[i].x) * xs[i].y; }
+    return t;
+}
+frame sumS(base: int, xs: ...short, count: int) ret int {
+    local t: int = base;
+    loop (local i: int = 0; i < count; i = i + 1) { t = t * 3 + cast<int>(xs[i]); }
+    return t;
+}
+frame dbl(xs: ...double, count: int) ret double {
+    local t: double = 0.0;
+    loop (local i: int = 0; i < count; i = i + 1) { t = t + xs[i]; }
+    return t;
+}
+frame main() ret int {
+    printf("%ld %d %.2f\\n", pts(Pt { x: 2, y: 5 }, Pt { x: 3, y: 4 }), sumS(1, cast<short>(2), cast<short>(3)), dbl(1.5, 2.25));
+    return 0;
+}
+`);
+    expect(output).toBe("22 18 3.75\n");
+  });
+});
+
 // spec: R-FN-9
 describe("BUG-435: generic spec methods on a constrained type parameter", () => {
   test("binds Self to the parameter, including Self-returning methods", () => {

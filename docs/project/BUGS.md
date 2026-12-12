@@ -4,6 +4,20 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-941: Tuple, function and lambda variadic parameters were accepted but unusable
+
+**Status**: Fixed (now rejected)
+
+`xs: ...(int, bool)`, `xs: ...Func<int>(int)` and `xs: ...Lambda<int>(int)`
+were accepted, but the body saw `xs` as a single tuple or function rather
+than a pointer to the arguments (`Type '(i32, bool)' is not indexable`), and
+a call to a function or lambda variadic crashed code generation
+(`basicType.name.includes`). The arguments are read through a pointer, and
+tuple and function types have no pointer type, so such parameters are now
+rejected where they are declared with
+`BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED`; a struct wraps the element. Found
+while preparing a variadic program generator.
+
 ### BUG-940: An asm operand naming a global through a module namespace reached the assembler as text
 
 **Status**: Fixed

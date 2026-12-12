@@ -5,6 +5,7 @@ import { generateClosureProgram } from "../fuzz/closureProgramGenerator";
 import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
 import { generateGenericProgram } from "../fuzz/genericProgramGenerator";
 import { generateAsmProgram } from "../fuzz/asmProgramGenerator";
+import { generateVariadicProgram } from "../fuzz/variadicProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -260,6 +261,43 @@ describe("generated inline assembly programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `asm-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated variadic programs", () => {
+  test("pass every kind of argument and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateVariadicProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /\bfold_pt\(-?\d+, Pt \{/,
+      /\bfold_ptr\(-?\d+, &cells\[/,
+      /\bfold_str\(-?\d+, "/,
+      /\bfold_double\(-?\d+, -?\d+\.\d/,
+      /\bfold_\w+\(-?\d+\)\)/,
+      /\bfwd_\w+\(\)\)/,
+      /\blastOf<Box<long>>\(/,
+      /\bcountOf<int>\(/,
+      /\bfold_\w+\(-?\d+, v\d+/,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateVariadicProgram(createSeededRandom(3), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `variadic-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

@@ -50,6 +50,7 @@ import {
   resolveQualifiedTypeSymbol,
   VOID_TYPE_INVALID_CODE,
   VARIADIC_METHOD_UNSUPPORTED_CODE,
+  VARIADIC_ELEMENT_TYPE_UNSUPPORTED_CODE,
   METHOD_RECEIVER_TYPE_MISMATCH_CODE,
   UNUSED_VARIABLE_CODE,
 } from "./TypeCheckerBase";
@@ -1368,14 +1369,20 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
           );
         }
 
-        // Variadic param is a pointer to array of Any
-        // We treat it as *Any in the body
-        if (paramType.kind === "BasicType") {
-          paramType = {
-            ...paramType,
-            pointerDepth: paramType.pointerDepth + 1,
-          };
+        // The body reads the arguments through a pointer to the first one,
+        // and a tuple or function type has no pointer type (BUG-941).
+        if (paramType.kind !== "BasicType") {
+          throw new CompilerError(
+            `Variadic parameter '${param.name}' cannot take ${paramType.kind === "TupleType" ? "tuples" : "functions or lambdas"}`,
+            "Wrap the element in a struct, or pass an array or slice.",
+            param.location,
+            VARIADIC_ELEMENT_TYPE_UNSUPPORTED_CODE,
+          );
         }
+        paramType = {
+          ...paramType,
+          pointerDepth: paramType.pointerDepth + 1,
+        };
       }
 
       this.defineSymbol(

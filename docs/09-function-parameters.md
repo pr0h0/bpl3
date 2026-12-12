@@ -68,6 +68,9 @@ To accept multiple arguments of the same type, use the `...Type` syntax.
     slice (`xs: T[]`) instead. A variadic function cannot be stored in a
     `Func`/`Lambda` value (diagnostics show it as `Func<R>(*T, int, ...)`); call
     it directly.
+4.  The element type cannot be a tuple, `Func` or `Lambda` type (or an alias
+    of one); such a parameter is rejected with
+    `BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED`. Wrap the element in a struct.
 
 ```bpl
 # 'nums' receives a pointer to an array of ints
