@@ -384,6 +384,8 @@ describe("generated tuple programs", () => {
       /\ba\d+\[1\]\.\d/,
       /\? \(.*\) : /,
       /\.\d+\[[01]\] = /,
+      /: Lambda<.*>\(\) = \|\| ret .* \{ return [tbha]\d+/,
+      /\bf\d+\(\)\.\d/,
     ]) {
       expect({
         feature,

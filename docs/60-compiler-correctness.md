@@ -534,8 +534,9 @@ Each campaign iteration picks one input lane:
   integers, `bool`, `double`, strings, a struct and an array, named directly
   or through aliases, stored in locals, struct fields and arrays, read and
   assigned through element paths, destructured with nested patterns and `_`,
-  swapped by tuple assignment, chosen by ternaries and passed by value to
-  functions that change their copy), from
+  swapped by tuple assignment, chosen by ternaries, passed by value to
+  functions that change their copy and captured by lambdas that return
+  them after the original changed), from
   `fuzz/interpolationProgramGenerator.ts` (interpolated strings with
   escapes and printf-like text, holes of every primitive kind at their
   extremes, `-0.0` and infinities, owned and borrowed strings, structs with

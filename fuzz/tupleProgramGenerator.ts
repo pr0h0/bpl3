@@ -9,7 +9,9 @@
  * paths such as `t3.1.0`, `h2.t.0.x` and `a1[1].2[0]`, destructure tuples
  * with nested patterns and `_`, swap elements with tuple assignment
  * (R-DECL-5, R-DECL-6), and pass tuples by value to functions that change
- * their copy before returning elements in a new order. A tuple is a value,
+ * their copy before returning elements in a new order. Lambdas capture a
+ * tuple, or the struct or array holding it, by value when they are made
+ * (R-LAMBDA-2) and return it later, after the original changed. A tuple is a value,
  * so the model copies it on every assignment, argument and return; a lost
  * copy, misplaced element or wrong layout changes the output.
  */
@@ -343,6 +345,20 @@ export function generateTupleProgram(
     }
   }
   const holders: { readonly name: string; readonly ty: Ty }[] = [];
+  /** Lambdas returning a root as it was when they captured it. */
+  const lambdas: {
+    readonly name: string;
+    readonly ty: Ty;
+    readonly value: Value;
+  }[] = [];
+  const callLambda = (lambda: (typeof lambdas)[number]) => {
+    const [path, ty] = pick(paths(lambda.ty));
+    show(
+      `${lambda.name}()${path.map(stepText).join("")}`,
+      ty,
+      getAt(lambda.value, path),
+    );
+  };
 
   const declareLocal = (ty: Ty, init: { text: string; value: Value }) => {
     const name = `t${counter++}`;
@@ -517,6 +533,19 @@ export function generateTupleProgram(
         ty: tupleRoot.ty,
         value: clone(second.value),
       });
+    } else if (roll === 17 && chance(0.6)) {
+      // A lambda captures by value now; a later call sees this state.
+      if (lambdas.length > 0 && chance(0.5)) {
+        callLambda(pick(lambdas));
+        continue;
+      }
+      const name = `f${counter++}`;
+      statements.push(
+        `local ${name}: Lambda<${typeText(root.ty)}>() = || ret ${typeText(root.ty)} { return ${root.text}; };`,
+      );
+      const lambda = { name, ty: root.ty, value: clone(root.value) };
+      lambdas.push(lambda);
+      if (chance(0.4)) callLambda(lambda);
     } else {
       // Copy a whole root; the copy is independent.
       const name = `t${counter++}`;
@@ -533,6 +562,7 @@ export function generateTupleProgram(
 
   // The final state of every place; this also uses every local.
   for (const root of roots) show(root.text, root.ty, root.value);
+  for (const lambda of lambdas) callLambda(lambda);
 
   const header = [
     ...(options.wasm ? [WASM_MARKER] : []),
