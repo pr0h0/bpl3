@@ -4,6 +4,17 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-945: Each `_` in a destructuring pattern got a debug variable named `_`
+
+**Status**: Fixed
+
+`local (_, b: int, _) = t;` built with `--dwarf` described both discarded
+elements as local variables named `_` in the same scope, so the debug
+information declared one name twice and a debugger listed meaningless
+`_` entries. A `_` target still holds its element until the scope ends, and
+is cleaned up then, but it no longer gets a debug variable. Found by the
+debug-information check on programs from the new tuple fuzz generator.
+
 ### BUG-944: A wasm build without a usable linker silently wrote an unlinked object
 
 **Status**: Fixed

@@ -2686,7 +2686,10 @@ export abstract class StatementGenerator extends AsmGenerator {
               `  store ${targetType} ${storeVal}, ${targetType}* ${addr}`,
             );
 
-            if (targetTypeNode) {
+            // `_` discards its element: it still holds the value until the
+            // scope ends (and is cleaned up then), but it names nothing a
+            // debugger could show, and several may share one scope.
+            if (targetTypeNode && target.name !== "_") {
               this.describeLocal({
                 name: target.name,
                 llvmType: targetType,

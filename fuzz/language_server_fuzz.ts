@@ -60,6 +60,7 @@ import { generateGenericProgram } from "./genericProgramGenerator";
 import { generateAsmProgram } from "./asmProgramGenerator";
 import { generateVariadicProgram } from "./variadicProgramGenerator";
 import { generateNumericProgram } from "./numericProgramGenerator";
+import { generateTupleProgram } from "./tupleProgramGenerator";
 import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
@@ -448,7 +449,8 @@ function checkModuleRenames(rng: () => number): void {
     () => generateAsmProgram(rng, { modules: true }),
     () => generateVariadicProgram(rng, { modules: true }),
     () => generateNumericProgram(rng, { modules: true }),
-  ][int(10)]!();
+    () => generateTupleProgram(rng, { modules: true }),
+  ][int(11)]!();
   current.source = source;
   const directory = mkdtempSync(join(workDir, "modules-"));
   const main = source.slice(0, source.indexOf(MODULE_MARKER));

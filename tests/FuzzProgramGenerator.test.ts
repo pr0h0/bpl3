@@ -7,6 +7,7 @@ import { generateGenericProgram } from "../fuzz/genericProgramGenerator";
 import { generateAsmProgram } from "../fuzz/asmProgramGenerator";
 import { generateVariadicProgram } from "../fuzz/variadicProgramGenerator";
 import { generateNumericProgram } from "../fuzz/numericProgramGenerator";
+import { generateTupleProgram } from "../fuzz/tupleProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -347,6 +348,46 @@ describe("generated numeric programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `numeric-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated tuple programs", () => {
+  test("nest, copy, destructure and pass tuples and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateTupleProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /^type Tup\d+ = \(/m,
+      /: \(\w+, \(/,
+      /\bt\d+\.\d+\.\d+/,
+      /^ {4}local \(.*\b_\b.*\) = /m,
+      /^ {4}local \(\(/m,
+      /^ {4}\(\S+, \S+\) = \(\S+, \S+\);$/m,
+      /^frame fn\d+\(p: /m,
+      /\bfn\d+\(.*\)\.\d/,
+      /^struct Holder\d+ \{\n {4}t: /m,
+      /\ba\d+\[1\]\.\d/,
+      /\? \(.*\) : /,
+      /\.\d+\[[01]\] = /,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateTupleProgram(createSeededRandom(3), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `tuple-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

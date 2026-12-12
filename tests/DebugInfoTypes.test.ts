@@ -183,6 +183,19 @@ describe("debug scopes", () => {
     expect(checkDebugInfo(ir)).toEqual([]);
   });
 
+  test("a destructuring `_` discards without a debug variable (BUG-945)", () => {
+    const discards = debugIr(`extern printf(fmt: string, ...);
+frame main() ret int {
+    local t: (int, (bool, int), int) = (1, (true, 2), 3);
+    local (_, (_, b: int), _) = t;
+    printf("%d\\n", b);
+    return 0;
+}
+`);
+    expect(new Metadata(discards).locals(4)).toEqual(["b: int"]);
+    expect(checkDebugInfo(discards)).toEqual([]);
+  });
+
   test("the check notices two variables in one scope", () => {
     const twice = ir.replace(
       /(name: "second", scope: )/,
