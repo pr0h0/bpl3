@@ -530,7 +530,9 @@ frame identity<T>(val: T) ret T {
   There are no visibility modifiers; all members are accessible.
 - **[R-STRUCT-2]** A method whose first parameter is `this: *S` or `this: S`
   is an instance method called as `value.method(...)`. A method without `this`
-  is static and is called as `S.method(...)`. A `this` parameter of any other
+  is static and is called as `S.method(...)`. A static method is inherited:
+  `Child.make(...)` runs the parent's, also when the child or the parent is
+  generic (`Child<int>.make(...)`). A `this` parameter of any other
   type is rejected (`BPL_METHOD_RECEIVER_TYPE_MISMATCH`).
 - **[R-STRUCT-3]** A struct literal sets each field at most once
   (`BPL_STRUCT_LITERAL_FIELD_DUPLICATE`). `S { field: value, ... }` must initialize

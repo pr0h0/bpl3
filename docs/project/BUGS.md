@@ -4,6 +4,24 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-950: An inherited static method called through a generic child did not link
+
+**Status**: Fixed
+
+`C<long>.make(4)`, where `make` is a static method of `C`'s parent `P`,
+emitted a call to `@C_i64_make_i32`, which does not exist, unless the
+program had used `C<long>` before that call: the owner lookup read the
+child's specialization by name, and only an earlier use produced it. With
+the specialization in place, `H<int>.make(7)` for a static of a generic
+parent (`struct H<U> : G<U>`) then instantiated a bogus `G<U>`, because
+the walk that recovers the owner's type arguments used each parent's
+arguments as written instead of substituting the child's. The static call
+now instantiates the named specialization first, and the walk substitutes
+type arguments level by level, so chains such as `K<V> : M<V> : G<V>`,
+non-generic children of generic parents and calls inside generic functions
+resolve to the declaring struct's specialization. Found by the inheritance
+fuzz generator once it used generic structs.
+
 ### BUG-949: A value receiver kept the vtable of the child object it was copied from
 
 **Status**: Fixed

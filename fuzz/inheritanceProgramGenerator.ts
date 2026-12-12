@@ -12,8 +12,11 @@
  * call on the copy; build values with literals that omit inherited fields
  * (zero-initialized, R-STRUCT-3) and with static methods inherited from a
  * parent; test and convert dynamic types with `is` and `as` (R-EXPR-12);
- * and compare `sizeof` with the C layout behind the hidden vtable pointer
- * (R-STRUCT-4, R-STRUCT-5). The model dispatches every call the same way.
+ * and compare `sizeof` and `offsetof` with the C layout behind the hidden
+ * vtable pointer (R-STRUCT-4, R-STRUCT-5). Some structs are generic over
+ * `T`, with fields of type `T`, and are always used with one type argument;
+ * inside their bodies they name themselves, and ancestors with the same
+ * argument, through `T`. The model dispatches every call the same way.
  */
 import { splitIntoModules } from "./moduleSplitter";
 import {
@@ -25,12 +28,15 @@ import {
 interface Field {
   readonly name: string;
   readonly type: "int" | "long";
+  /** Declared as the struct's type parameter `T`. */
+  readonly generic?: boolean;
 }
 
 /** What a method implementation does, in order. */
 interface Body {
   readonly mutate?: { readonly field: Field; readonly delta: bigint };
-  readonly read: Field;
+  /** Absent when the body sees only fields of an opaque type `T`. */
+  readonly read?: Field;
   readonly mul: bigint;
   readonly add: bigint;
   readonly callOther?: { readonly method: number; readonly delta: bigint };
@@ -44,6 +50,8 @@ interface Cls {
   readonly parent?: number;
   readonly fields: readonly Field[];
   readonly impls: Map<number, Body>;
+  /** The one type argument a generic struct `C<i><T>` is used with. */
+  readonly generic?: "int" | "long";
   /** A static `make(v: int)` returning this struct. */
   make?: { readonly add: bigint };
 }
@@ -104,12 +112,21 @@ export function generateInheritanceProgram(
       i > 0 && candidates.length > 0 && chance(0.75)
         ? pick(candidates).index
         : undefined;
+    const generic = chance(0.3)
+      ? chance(0.6)
+        ? ("int" as const)
+        : ("long" as const)
+      : undefined;
     const fields = Array.from(
       { length: int(parent === undefined ? 1 : 0, 2) },
-      () => ({
-        name: `f${fieldCounter++}`,
-        type: chance(0.7) ? ("int" as const) : ("long" as const),
-      }),
+      () => {
+        const type = chance(0.7) ? ("int" as const) : ("long" as const);
+        return {
+          name: `f${fieldCounter++}`,
+          type,
+          generic: type === generic && chance(0.7),
+        };
+      },
     );
     const cls: Cls = {
       index: i,
@@ -117,9 +134,19 @@ export function generateInheritanceProgram(
       parent,
       fields,
       impls: new Map(),
+      generic,
     };
     classes.push(cls);
-    const visible = allFields(i);
+    // Inside a generic body, `T` fields of this struct and of ancestors
+    // named through `T` have an opaque type and support no arithmetic.
+    const visible = allFields(i).filter(
+      (field) =>
+        !(
+          field.generic &&
+          generic !== undefined &&
+          classes.find((c) => c.fields.includes(field))!.generic === generic
+        ),
+    );
     // A root declares at least one method; others override or add some.
     const methods = Array.from({ length: METHODS }, (_, m) => m).filter(() =>
       chance(parent === undefined ? 0.6 : 0.45),
@@ -136,7 +163,7 @@ export function generateInheritanceProgram(
           visible.length > 0 && chance(0.4)
             ? { field: pick(visible), delta: BigInt(int(-5, 9)) }
             : undefined,
-        read: visible.length > 0 ? pick(visible) : fields[0]!,
+        read: visible.length > 0 ? pick(visible) : undefined,
         mul: BigInt(int(-4, 6)),
         add: BigInt(int(-50, 50)),
         callOther:
@@ -155,7 +182,12 @@ export function generateInheritanceProgram(
       cls.impls.set(m, body);
     }
     // `make(v)` sets the struct's own fields from `v`.
-    if (fields.length > 0 && chance(0.4)) {
+    // Not for `T` fields, which `v` cannot initialize in a generic body.
+    if (
+      fields.length > 0 &&
+      !fields.some((field) => field.generic) &&
+      chance(0.4)
+    ) {
       cls.make = { add: BigInt(int(-20, 20)) };
     }
   }
@@ -181,8 +213,10 @@ export function generateInheritanceProgram(
       );
     }
     let r = wrap32(
-      wrap32(wrap32(a * body.mul) + wrap32(obj.fields.get(body.read.name)!)) +
-        body.add,
+      wrap32(
+        wrap32(a * body.mul) +
+          (body.read ? wrap32(obj.fields.get(body.read.name)!) : 0n),
+      ) + body.add,
     );
     if (body.callOther) {
       const next = implOf(obj.cls, body.callOther.method)!;
@@ -205,9 +239,24 @@ export function generateInheritanceProgram(
   const call = (obj: Obj, method: number, a: bigint) =>
     run(obj, implOf(obj.cls, method)!, method, a);
 
+  /**
+   * How struct `c` is written: in `main` with its type argument, and inside
+   * the body of struct `inside` through `T` when that struct is itself or a
+   * generic ancestor used with the same argument.
+   */
+  const ref = (c: number, inside?: number): string => {
+    const cls = classes[c]!;
+    if (!cls.generic) return cls.name;
+    const throughT =
+      inside !== undefined &&
+      (inside === c || classes[inside]!.generic === cls.generic);
+    return `${cls.name}<${throughT ? "T" : cls.generic}>`;
+  };
+
   const declarations: string[] = classes.map((cls) => {
+    const self = ref(cls.index, cls.index);
     const members: string[] = cls.fields.map(
-      (field) => `    ${field.name}: ${field.type},`,
+      (field) => `    ${field.name}: ${field.generic ? "T" : field.type},`,
     );
     for (const [m, body] of cls.impls) {
       const lines: string[] = [];
@@ -216,12 +265,13 @@ export function generateInheritanceProgram(
           `this.${body.mutate.field.name} += ${lit(body.mutate.delta)};`,
         );
       }
-      const read =
-        body.read.type === "int"
-          ? `this.${body.read.name}`
-          : `cast<int>(this.${body.read.name})`;
+      const read = !body.read
+        ? ""
+        : body.read.type === "int"
+          ? ` + this.${body.read.name}`
+          : ` + cast<int>(this.${body.read.name})`;
       lines.push(
-        `local r: int = a * ${lit(body.mul)} + ${read} + ${lit(body.add)};`,
+        `local r: int = a * ${lit(body.mul)}${read} + ${lit(body.add)};`,
       );
       if (body.callOther) {
         lines.push(
@@ -230,12 +280,12 @@ export function generateInheritanceProgram(
       }
       if (body.superCall) {
         lines.push(
-          `r += ${classes[body.superCall.named]!.name}.m${m}(this, a);`,
+          `r += ${ref(body.superCall.named, cls.index)}.m${m}(this, a);`,
         );
       }
       lines.push("return r;");
       members.push(
-        `    frame m${m}(this: ${byValue[m] ? "" : "*"}${cls.name}, a: int) ret int {\n${lines
+        `    frame m${m}(this: ${byValue[m] ? "" : "*"}${self}, a: int) ret int {\n${lines
           .map((line) => `        ${line}\n`)
           .join("")}    }`,
       );
@@ -249,12 +299,12 @@ export function generateInheritanceProgram(
         )
         .join(", ");
       members.push(
-        `    frame make(v: int) ret ${cls.name} {\n        return ${cls.name} { ${init} };\n    }`,
+        `    frame make(v: int) ret ${self} {\n        return ${self} { ${init} };\n    }`,
       );
     }
     const header =
-      cls.parent === undefined ? "" : ` : ${classes[cls.parent]!.name}`;
-    return `struct ${cls.name}${header} {\n${members.join("\n")}\n}`;
+      cls.parent === undefined ? "" : ` : ${ref(cls.parent, cls.index)}`;
+    return `struct ${cls.name}${cls.generic ? "<T>" : ""}${header} {\n${members.join("\n")}\n}`;
   });
 
   const statements: string[] = [];
@@ -299,7 +349,7 @@ export function generateInheritanceProgram(
     }
     const name = `o${counter++}`;
     statements.push(
-      `local ${name}: ${classes[cls]!.name} = ${classes[cls]!.name} { ${parts.join(", ")} };`,
+      `local ${name}: ${ref(cls)} = ${ref(cls)} { ${parts.join(", ")} };`,
     );
     values.push({ name, cls, obj: { cls, fields } });
   };
@@ -317,7 +367,7 @@ export function generateInheritanceProgram(
       const name = `via${helpers.size}`;
       helpers.set(key, name);
       declarations.push(
-        `frame ${name}(p: *${classes[cls]!.name}, a: int) ret int {\n    return p.m${method}(a);\n}`,
+        `frame ${name}(p: *${ref(cls)}, a: int) ret int {\n    return p.m${method}(a);\n}`,
       );
     }
     return helpers.get(key)!;
@@ -372,9 +422,7 @@ export function generateInheritanceProgram(
       // A pointer of an ancestor type dispatches to the dynamic type.
       const target = pick(ancestors(value.cls));
       const name = `q${counter++}`;
-      statements.push(
-        `local ${name}: *${classes[target]!.name} = &${value.name};`,
-      );
+      statements.push(`local ${name}: *${ref(target)} = &${value.name};`);
       pointers.push({ name, cls: target, obj: value.obj });
       const methods = methodsOf(target);
       if (methods.length > 0) {
@@ -401,9 +449,7 @@ export function generateInheritanceProgram(
       if (chain.length === 0) continue;
       const target = pick(chain);
       const name = `s${counter++}`;
-      statements.push(
-        `local ${name}: ${classes[target]!.name} = ${value.name};`,
-      );
+      statements.push(`local ${name}: ${ref(target)} = ${value.name};`);
       const fields = new Map<string, bigint>();
       for (const field of allFields(target)) {
         fields.set(field.name, value.obj.fields.get(field.name)!);
@@ -432,7 +478,7 @@ export function generateInheritanceProgram(
       const passes =
         ancestors(pointer.cls).includes(target) || pointer.obj.cls === target;
       statements.push(
-        `printf("%d\\n", (${pointer.name} is *${classes[target]!.name}) ? 1 : 0);`,
+        `printf("%d\\n", (${pointer.name} is *${ref(target)}) ? 1 : 0);`,
       );
       output.push(passes ? "1" : "0");
     } else if (roll === 11 && pointers.length > 0) {
@@ -443,7 +489,7 @@ export function generateInheritanceProgram(
       const passes = pointer.obj.cls === target || target === pointer.cls;
       const name = `d${counter++}`;
       statements.push(
-        `local ${name}: *${classes[target]!.name} = ${pointer.name} as *${classes[target]!.name};`,
+        `local ${name}: *${ref(target)} = ${pointer.name} as *${ref(target)};`,
       );
       statements.push(`printf("%d\\n", ${name} == nullptr ? 1 : 0);`);
       output.push(passes ? "0" : "1");
@@ -472,7 +518,7 @@ export function generateInheritanceProgram(
       }
       const name = `o${counter++}`;
       statements.push(
-        `local ${name}: ${owner.name} = ${classes[via]!.name}.make(${lit(v)});`,
+        `local ${name}: ${ref(owner.index)} = ${ref(via)}.make(${lit(v)});`,
       );
       values.push({
         name,
@@ -485,13 +531,13 @@ export function generateInheritanceProgram(
         // `offsetof` names the declaring struct; a descendant keeps the
         // offset, so it is computed in the value's layout.
         const field = pick(fields);
-        const owner = classes.find((c) => c.fields.includes(field))!.name;
+        const owner = ref(classes.find((c) => c.fields.includes(field))!.index);
         statements.push(
           `printf("%d\\n", cast<int>(offsetof(${owner}, ${field.name})) == (__TARGET_POINTER_BITS__ == 64 ? ${offsetFor(value.cls, field.name, 8n)} : ${offsetFor(value.cls, field.name, 4n)}) ? 1 : 0);`,
         );
         output.push("1");
       } else {
-        showSize(classes[value.cls]!.name, value.cls);
+        showSize(ref(value.cls), value.cls);
       }
     } else if (roll === 14 && pointers.length > 0) {
       // A field written through a pointer of an ancestor type.
@@ -514,7 +560,7 @@ export function generateInheritanceProgram(
       const m = pick(methods);
       const name = `arr${counter++}`;
       statements.push(
-        `local ${name}: *${classes[root]!.name}[${chosen.length}] = [${chosen.map((v) => `&${v.name}`).join(", ")}];`,
+        `local ${name}: *${ref(root)}[${chosen.length}] = [${chosen.map((v) => `&${v.name}`).join(", ")}];`,
       );
       const index = `i${counter++}`;
       statements.push(

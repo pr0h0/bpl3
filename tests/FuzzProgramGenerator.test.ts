@@ -468,7 +468,10 @@ describe("generated inheritance programs", () => {
       /: \*C\d+\[\d\] = \[&o\d+/,
       /frame m\d\(this: C\d+, a: int\)/,
       /frame m\d\(this: \*C\d+, a: int\)/,
-      /offsetof\(C\d+, f\d+\)/,
+      /offsetof\(C\d+(<(int|long)>)?, f\d+\)/,
+      /^struct C\d+<T> : C\d+<T> \{/m,
+      /^ {4}f\d+: T,$/m,
+      /= C\d+<(int|long)>\.make\(/,
     ]) {
       expect({
         feature,

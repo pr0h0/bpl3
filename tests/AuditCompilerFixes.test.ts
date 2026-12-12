@@ -509,6 +509,41 @@ frame main() ret int {
   });
 });
 
+// spec: R-STRUCT-2, R-STRUCT-10
+describe("BUG-950: inherited static methods through generic children", () => {
+  test("resolve the owner without a prior use and through generic parents", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct P {
+    x: int,
+    frame make(v: int) ret P { return P { x: v + 1 }; }
+    frame get(this: *P) ret int { return this.x; }
+}
+struct C<T> : P { y: T, }
+struct G<T> {
+    v: T,
+    frame make(v: T) ret G<T> { return G<T> { v: v }; }
+    frame get(this: *G<T>) ret T { return this.v; }
+}
+struct M<U> : G<U> { m: U, }
+struct K<V> : M<V> { k: int, }
+struct N : G<int> { n: int, }
+frame build<X>(v: X) ret G<X> {
+    return K<X>.make(v);
+}
+frame main() ret int {
+    local p: P = C<long>.make(4);
+    local a: G<long> = K<long>.make(cast<long>(9));
+    local b: G<int> = N.make(3);
+    local c: G<int> = build<int>(11);
+    local d: G<int> = M<int>.make(5);
+    printf("%d %ld %d %d %d\\n", p.get(), a.get(), b.get(), c.get(), d.get());
+    return 0;
+}
+`);
+    expect(output).toBe("5 9 3 11 5\n");
+  });
+});
+
 describe("BUG-433: constant global initializers", () => {
   test("folds signed, logical, arithmetic, cast and array initializers", () => {
     const output = compileAndRun(`import printf from "std/c.bpl";

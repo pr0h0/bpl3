@@ -1384,6 +1384,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
                   .join("_");
                 structName = `${inner.name}_${argNames}`;
                 prefix = structName;
+                // Instantiate the struct now: the owner lookup below reads
+                // the specialization, which a program that names it only in
+                // this call has not produced yet (BUG-950).
+                if (structDecl.kind === "StructDecl") {
+                  this.resolveMonomorphizedType(structDecl, substitutedArgs);
+                }
               }
             }
 
@@ -1396,27 +1402,48 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
               structName = ownerDecl.name;
               prefix = structName;
               let current = this.structMap.get(inner.name);
+              // Each parent's arguments are written in terms of the type
+              // parameters of the struct that lists it (`H<U> : G<U>`), so
+              // they are substituted level by level (BUG-950).
+              let levelMap = new Map<string, AST.TypeNode>();
+              current?.genericParams.forEach((param, index) => {
+                const arg = inner.genericArgs?.[index];
+                if (arg) {
+                  levelMap.set(
+                    param.name,
+                    this.substituteType(arg, this.currentTypeMap),
+                  );
+                }
+              });
               while (current) {
                 const parent = current.inheritanceList[0];
                 if (!parent || parent.kind !== "BasicType") break;
                 const template = this.structMap.get(parent.name);
                 if (!template) break;
+                const parentArgs = parent.genericArgs.map((arg) =>
+                  this.substituteType(arg, levelMap),
+                );
                 if (
                   template.genericParams.length > 0 &&
-                  this.resolveMonomorphizedType(
-                    template,
-                    parent.genericArgs,
-                  ).substring(8) === ownerDecl.name
+                  this.resolveMonomorphizedType(template, parentArgs).substring(
+                    8,
+                  ) === ownerDecl.name
                 ) {
                   contextMap ??= new Map();
                   template.genericParams.forEach((param, index) => {
-                    const arg = parent.genericArgs[index];
+                    const arg = parentArgs[index];
                     if (!arg) return;
                     contextMap!.set(param.name, arg);
                     callSubstitutionMap.set(param.name, arg);
                   });
                   break;
                 }
+                const nextMap = new Map<string, AST.TypeNode>();
+                template.genericParams.forEach((param, index) => {
+                  const arg = parentArgs[index];
+                  if (arg) nextMap.set(param.name, arg);
+                });
+                levelMap = nextMap;
                 current = template;
               }
             }
