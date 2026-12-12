@@ -343,6 +343,7 @@ describe("generated numeric programs", () => {
       /^@\[[a-z_, ]+\]\nframe (conv|upd)\d+/m,
       /\bbpl_fuzz_absent\(\d\)/,
       /^ {4}if \(.*__TARGET_.* else \{/m,
+      /\+\+\) \{ defer \{ printf\("%d\\n", cast<int>\(j\d+\) \+ 200\);/,
     ]) {
       expect({
         feature,

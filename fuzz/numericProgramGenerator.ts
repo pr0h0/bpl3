@@ -14,7 +14,7 @@
  * assignments (R-CONV-1, R-EXPR-5), compound assignments, `++`/`--` in both
  * forms (R-EXPR-6), `switch` on every integer type with labels anywhere
  * in its range, bodies that fall through, break or continue an enclosing
- * loop (R-CTRL-8), and lvalues that are locals, struct fields, array
+ * loop (R-CTRL-8) whose body may `defer` code to each iteration's end, and lvalues that are locals, struct fields, array
  * elements, pointer targets and globals, read beside `local const` and
  * `global const` values, and updated in pairs through `@[noalias]`
  * pointer parameters (R-FN-13). Helpers carry random valid attribute lists
@@ -907,11 +907,35 @@ export function generateNumericProgram(
         runSwitch(subject.v);
       } else {
         const k = `j${counter++}`;
+        // A `defer` in the loop body runs as each iteration ends, also when
+        // a case continues the loop (R-DEFER-1), after the body's updates.
+        const deferred = chance(0.4)
+          ? {
+              bump:
+                intLvalues.length > 0 && chance(0.5)
+                  ? { target: pick(intLvalues), delta: BigInt(int(1, 7)) }
+                  : undefined,
+            }
+          : undefined;
+        const deferText = deferred
+          ? `defer { printf("%d\\n", cast<int>(${k}) + 200);${
+              deferred.bump
+                ? ` ${deferred.bump.target.text} += ${deferred.bump.delta};`
+                : ""
+            } } `
+          : "";
         statements.push(
-          `loop (local ${k}: ${name(t)} = 0; ${k} < ${loopCount}; ${k}++) { switch (${k}) { ${lines.join(" ")} } printf("%d\\n", 100); }`,
+          `loop (local ${k}: ${name(t)} = 0; ${k} < ${loopCount}; ${k}++) { ${deferText}switch (${k}) { ${lines.join(" ")} } printf("%d\\n", 100); }`,
         );
         for (let value = 0n; value < BigInt(loopCount); value++) {
           if (runSwitch(value)) output.push("100");
+          if (deferred) {
+            output.push(`${value + 200n}`);
+            if (deferred.bump) {
+              const { target, delta } = deferred.bump;
+              target.cell.v = norm(target.t, (target.cell.v as bigint) + delta);
+            }
+          }
         }
       }
     } else {

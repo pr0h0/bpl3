@@ -522,7 +522,9 @@ Each campaign iteration picks one input lane:
   conversions in initializers, arguments, returns and chained assignments,
   compound assignments and `++`/`--` on locals, fields, array elements,
   pointer targets and globals whose constant initializers the compiler
-  folds, `local const` and `global const` values, helpers updating two
+  folds, `local const` and `global const` values, loop bodies whose `defer`
+  runs after every iteration, also one a `switch` case ends with
+  `continue`, helpers updating two
   distinct locations through `@[noalias]` pointers, helpers carrying random
   valid function attributes, `if` statements on target constants whose
   branch no target takes calls a function that does not exist, `switch` statements whose
