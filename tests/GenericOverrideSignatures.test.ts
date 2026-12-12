@@ -121,7 +121,9 @@ test("accepted concrete generic overrides execute through a parent reference", (
   ]);
 }, 60000);
 
-test("value and pointer receiver overloads remain distinct", () => {
+// BUG-948: a matching parameter list with another receiver mode used to be a
+// separate overload that hid the parent method only on the child.
+test("an override keeps the inherited receiver mode", () => {
   expect(
     diagnostics(`
     struct Parent<T> {
@@ -129,6 +131,18 @@ test("value and pointer receiver overloads remain distinct", () => {
     }
     struct Child: Parent<int> {
       frame value(this: *Child, _input: int) ret int { return 2; }
+    }`).join("\n"),
+  ).toContain("must take 'this' by value");
+});
+
+test("another parameter list with another receiver mode is an overload", () => {
+  expect(
+    diagnostics(`
+    struct Parent<T> {
+      frame value(this: Parent<T>, _input: T) ret float { return 1.0; }
+    }
+    struct Child: Parent<int> {
+      frame value(this: *Child) ret int { return 2; }
     }`),
   ).toEqual([]);
 });

@@ -543,6 +543,9 @@ frame identity<T>(val: T) ret T {
   and padding. Inherited fields precede the child's fields, and a child
   cannot declare a field, or a method, with the name of an inherited field
   (`BPL_SYMBOL_ALREADY_DEFINED`); a method may override an inherited method.
+  A method with the parameters of an inherited method overrides it and takes
+  `this` the same way, by pointer or by value
+  (`BPL_METHOD_RECEIVER_TYPE_MISMATCH`); other parameter lists overload it.
 - **[R-STRUCT-5]** A struct begins with a hidden vtable pointer when it
   declares methods, lists a parent struct or spec, or is the parent of another
   struct. Other structs have no hidden storage (`struct Plain { x: int, }` is 4
@@ -556,7 +559,9 @@ frame identity<T>(val: T) ret T {
   two parent structs, or a parent struct after a spec, is rejected.
 - **[R-STRUCT-7]** Calls to an instance method through a pointer dispatch to
   the override of the pointed-to object's dynamic type. Calls on a struct value
-  use the value's static type.
+  use the value's static type. A value receiver is a value of its method's
+  struct, also when the method is called on a child object, so calls on
+  `this` inside it use that struct's implementations.
 - **[R-STRUCT-8]** For type checking, every struct is a subtype of the root
   `Type` struct, so a pointer to any struct converts implicitly to `*Type`.
   `Type` is a reserved name that no declaration may take.

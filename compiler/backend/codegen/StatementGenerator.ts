@@ -3691,6 +3691,30 @@ export abstract class StatementGenerator extends AsmGenerator {
       : functionName.slice(lastUnderscore + 1);
   }
 
+  /**
+   * A value receiver is a value of the method's struct, so it carries that
+   * struct's vtable even when the caller handed over a child object's
+   * storage (direct, virtual, bound and thunk calls pass it unconverted).
+   * Calls on it then use the struct's implementations (R-STRUCT-7).
+   */
+  private stampValueReceiverVtable(llvmType: string, address: string): void {
+    if (!llvmType.startsWith("%struct.")) return;
+    const structName = llvmType.substring(8);
+    const vtableGlobal = this.vtableGlobalNames.get(structName);
+    const vtableLayout = this.vtableLayouts.get(structName);
+    const vtableIndex = this.structLayouts.get(structName)?.get("__vtable__");
+    if (!vtableGlobal || !vtableLayout || vtableIndex === undefined) return;
+    const fieldPtr = this.newRegister();
+    this.emit(
+      `  ${fieldPtr} = getelementptr inbounds ${llvmType}, ${llvmType}* ${address}, i32 0, i32 ${vtableIndex}`,
+    );
+    const vtable = this.newRegister();
+    this.emit(
+      `  ${vtable} = bitcast [${vtableLayout.length} x i8*]* ${vtableGlobal} to i8*`,
+    );
+    this.emit(`  store i8* ${vtable}, i8** ${fieldPtr}`);
+  }
+
   protected generateFunction(
     decl: AST.FunctionDecl,
     parentStruct?: AST.StructDecl | AST.EnumDecl,
@@ -4089,6 +4113,13 @@ export abstract class StatementGenerator extends AsmGenerator {
         } else {
           stackAddr = this.allocateStack(param.name, type);
           this.emit(`  store ${type} ${paramReg}, ${type}* ${stackAddr}`);
+          if (
+            i === 0 &&
+            param.name === "this" &&
+            parentStruct?.kind === "StructDecl"
+          ) {
+            this.stampValueReceiverVtable(type, stackAddr);
+          }
           const paramTypeNode = effectiveFuncType.paramTypes[i]!;
           if (this.ownsAutoDestroy(paramTypeNode)) {
             ownedParameters.push({

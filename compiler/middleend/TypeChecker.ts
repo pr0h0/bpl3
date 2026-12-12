@@ -1907,25 +1907,28 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
     return methods;
   }
 
-  /** Match override parameters and receiver mode without comparing owner names. */
-  private methodParamsMatchIgnoringThis(
+  /** Whether two instance methods take `this` differently (value vs pointer). */
+  private receiverModesDiffer(
     childMethod: AST.FunctionDecl,
     parentMethod: AST.FunctionDecl,
   ): boolean {
     const childReceiver = childMethod.params[0]?.type;
     const parentReceiver = parentMethod.params[0]?.type;
-    if (childReceiver && parentReceiver) {
-      const childType = this.resolveType(childReceiver, false);
-      const parentType = this.resolveType(parentReceiver, false);
-      if (
-        childType.kind === "BasicType" &&
-        parentType.kind === "BasicType" &&
-        childType.pointerDepth > 0 !== parentType.pointerDepth > 0
-      ) {
-        return false;
-      }
-    }
+    if (!childReceiver || !parentReceiver) return false;
+    const childType = this.resolveType(childReceiver, false);
+    const parentType = this.resolveType(parentReceiver, false);
+    return (
+      childType.kind === "BasicType" &&
+      parentType.kind === "BasicType" &&
+      childType.pointerDepth > 0 !== parentType.pointerDepth > 0
+    );
+  }
 
+  /** Match override parameters after the receiver. */
+  private methodParamsMatchIgnoringThis(
+    childMethod: AST.FunctionDecl,
+    parentMethod: AST.FunctionDecl,
+  ): boolean {
     const childParams = childMethod.params.slice(1);
     const parentParams = parentMethod.params.slice(1);
 
@@ -1957,6 +1960,27 @@ export class TypeChecker extends TypeCheckerBase implements CheckerContext {
 
       if (!this.methodParamsMatchIgnoringThis(method, parentMethod)) {
         continue;
+      }
+      // Same parameters but another receiver mode would hide the inherited
+      // method on the child while calls through a parent pointer still
+      // reach the parent's implementation.
+      if (this.receiverModesDiffer(method, parentMethod)) {
+        const parentReceiver = this.resolveType(
+          parentMethod.params[0]!.type,
+          false,
+        );
+        const byPointer =
+          parentReceiver.kind === "BasicType" &&
+          parentReceiver.pointerDepth > 0;
+        this.errors.push(
+          new CompilerError(
+            `Override of method '${method.name}' in struct '${decl.name}' must take 'this' ${byPointer ? "by pointer" : "by value"} like the inherited method`,
+            `Declare it as 'this: ${byPointer ? "*" : ""}${decl.name}', or give the method another name.`,
+            method.params[0]!.type.location,
+            METHOD_RECEIVER_TYPE_MISMATCH_CODE,
+          ),
+        );
+        return;
       }
 
       if (

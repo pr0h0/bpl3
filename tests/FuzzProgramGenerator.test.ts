@@ -458,6 +458,8 @@ describe("generated inheritance programs", () => {
       /= C\d+\.make\(/,
       /__TARGET_POINTER_BITS__ == 64/,
       /: \*C\d+\[\d\] = \[&o\d+/,
+      /frame m\d\(this: C\d+, a: int\)/,
+      /frame m\d\(this: \*C\d+, a: int\)/,
     ]) {
       expect({
         feature,

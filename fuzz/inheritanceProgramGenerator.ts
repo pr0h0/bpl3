@@ -68,6 +68,10 @@ export function generateInheritanceProgram(
   const lit = (v: bigint) => (v < 0n ? `(${v})` : `${v}`);
 
   const METHODS = 4;
+  // Each method takes `this` one way in every struct, since an override
+  // keeps the receiver mode of the method it replaces (R-STRUCT-4). A
+  // value receiver works on a copy sliced to the implementing struct.
+  const byValue = Array.from({ length: METHODS }, () => chance(0.3));
   const classes: Cls[] = [];
   let fieldCounter = 0;
 
@@ -157,7 +161,17 @@ export function generateInheritanceProgram(
   }
 
   /** Runs `method` on `obj` starting from the implementation in `owner`. */
-  const run = (obj: Obj, owner: number, method: number, a: bigint): bigint => {
+  const run = (
+    target: Obj,
+    owner: number,
+    method: number,
+    a: bigint,
+  ): bigint => {
+    // A value receiver gets a copy of the owner's part; calls on it use the
+    // owner's implementations and its changes are lost on return.
+    const obj: Obj = byValue[method]
+      ? { cls: owner, fields: new Map(target.fields) }
+      : target;
     const body = classes[owner]!.impls.get(method)!;
     if (body.mutate) {
       const { field, delta } = body.mutate;
@@ -221,7 +235,7 @@ export function generateInheritanceProgram(
       }
       lines.push("return r;");
       members.push(
-        `    frame m${m}(this: *${cls.name}, a: int) ret int {\n${lines
+        `    frame m${m}(this: ${byValue[m] ? "" : "*"}${cls.name}, a: int) ret int {\n${lines
           .map((line) => `        ${line}\n`)
           .join("")}    }`,
       );

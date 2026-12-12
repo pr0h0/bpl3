@@ -437,6 +437,78 @@ frame main() ret int {
   });
 });
 
+// spec: R-STRUCT-4
+describe("BUG-948: overrides keep the receiver mode", () => {
+  test("rejects a value-receiver override of a pointer method and back", () => {
+    const result =
+      check(`struct P { x: int, frame m(this: *P, a: int) ret int { return this.x + a; } }
+struct C : P { frame m(this: C, a: int) ret int { return this.x - a; } }
+struct Q { x: int, frame n(this: Q) ret int { return this.x; } }
+struct D : Q { frame n(this: *D) ret int { return 2; } }${MAIN}`);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("BPL_METHOD_RECEIVER_TYPE_MISMATCH");
+    expect(result.stderr).toContain(
+      "Override of method 'm' in struct 'C' must take 'this' by pointer",
+    );
+    expect(result.stderr).toContain(
+      "Override of method 'n' in struct 'D' must take 'this' by value",
+    );
+  });
+
+  test("dispatches value-receiver overrides on copies", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct P {
+    x: int,
+    frame m(this: P, a: int) ret int { this.x += 1; return this.x + a; }
+}
+struct C : P {
+    y: int,
+    frame m(this: C, a: int) ret int { this.y += 5; return this.y + a + P.m(this, a); }
+}
+frame main() ret int {
+    local c: C = C { x: 1, y: 2 };
+    local p: *P = &c;
+    printf("%d %d %d\\n", p.m(3), c.x, c.y);
+    return 0;
+}
+`);
+    expect(output).toBe("15 1 2\n");
+  });
+
+  test("still allows another parameter list as an overload", () => {
+    const result =
+      check(`struct P { x: int, frame m(this: *P, a: int) ret int { return this.x + a; } }
+struct C : P { frame m(this: C) ret int { return this.x; } }${MAIN}`);
+    expect(result.status).toBe(0);
+  });
+});
+
+// spec: R-STRUCT-7
+describe("BUG-949: a value receiver carries its struct's vtable", () => {
+  test("calls on it use the method struct's implementations", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct P {
+    frame m1(this: P) ret int { return 1; }
+    frame m3(this: P) ret int { return this.m1(); }
+    frame k(this: P) ret int { local c: P = this; return c.m1(); }
+    frame w(this: *P) ret int { return this.m1(); }
+    frame v(this: P) ret int { return this.w(); }
+}
+struct C : P {
+    frame m1(this: C) ret int { return 2; }
+}
+frame main() ret int {
+    local c: C = C {};
+    local p: *P = &c;
+    local bound: Lambda<int>() = p.m3;
+    printf("%d %d %d %d %d %d %d\\n", c.m3(), p.m3(), c.k(), p.k(), bound(), c.v(), p.w());
+    return 0;
+}
+`);
+    expect(output).toBe("1 1 1 1 1 1 2\n");
+  });
+});
+
 describe("BUG-433: constant global initializers", () => {
   test("folds signed, logical, arithmetic, cast and array initializers", () => {
     const output = compileAndRun(`import printf from "std/c.bpl";

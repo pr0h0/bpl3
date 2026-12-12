@@ -4,6 +4,38 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-949: A value receiver kept the vtable of the child object it was copied from
+
+**Status**: Fixed
+
+Calls on a struct value with descendants dispatch through its hidden vtable
+pointer, which is correct while every value carries its own struct's vtable.
+A value receiver broke that: `c.m3()`, `p.m3()` through a `*P`, a bound
+method and the virtual-call and bound-method thunks all copied a child
+object's storage into the `this: P` parameter without the conversion an
+explicit argument gets, so the copy kept the child's vtable and
+`this.m1()` inside `P.m3` ran `C.m1` (R-STRUCT-7), as did calls on a local
+copied from `this`. A method with a value receiver now stores its own
+struct's vtable into the receiver on entry, which covers every way of
+calling it. Found by the inheritance fuzz generator once it used value
+receivers.
+
+### BUG-948: An override with another receiver mode hid the inherited method instead
+
+**Status**: Fixed
+
+A child method with the parameters of an inherited method but the other
+receiver mode, such as `frame m(this: C, a: int)` under a parent's
+`frame m(this: *P, a: int)`, was accepted as a separate overload. Calls on a
+`C` value or `*C` pointer then ran the child's method, while a call through a
+`*P` pointing at the same `C` still ran the parent's, so dynamic dispatch
+(R-STRUCT-7) silently depended on how the method was reached. Such a method
+is now rejected with `BPL_METHOD_RECEIVER_TYPE_MISMATCH` (R-STRUCT-4); an
+override must take `this` like the method it replaces, and a different
+parameter list is still an overload. Spec implementations already required
+the declared receiver. Found while extending the inheritance fuzz generator
+to value receivers.
+
 ### BUG-947: An array literal of child pointers was rejected for a parent-pointer array
 
 **Status**: Fixed

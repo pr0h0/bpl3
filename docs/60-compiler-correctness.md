@@ -535,8 +535,9 @@ Each campaign iteration picks one input lane:
   owning and borrowed `toString`, calls, nested interpolations, made in
   loops and helpers and destroyed directly or by `defer`), from
   `fuzz/inheritanceProgramGenerator.ts` (struct hierarchies up to four levels
-  deep whose methods override, read inherited fields, call through `this` and
-  call ancestors by name, reached on values, through pointers of every
+  deep whose methods take `this` by pointer or by value, override, read
+  inherited fields, call through `this` and call ancestors by name, reached
+  on values, through pointers of every
   ancestor type, helpers, arrays of parent pointers and bound methods, with
   slicing, inherited static methods, `is`/`as` and `sizeof` checked) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
