@@ -335,6 +335,10 @@ describe("generated numeric programs", () => {
       /^global g\d/m,
       /^global h\d/m,
       /^ {4}switch \(.*case -?\d+: /m,
+      / fallthrough; (case|default)/,
+      /switch \(j\d+\) \{.* continue; /,
+      /^ {4}local const c\d+: /m,
+      /^global const k\d/m,
     ]) {
       expect({
         feature,

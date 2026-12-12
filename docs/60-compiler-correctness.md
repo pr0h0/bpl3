@@ -522,7 +522,9 @@ Each campaign iteration picks one input lane:
   conversions in initializers, arguments, returns and chained assignments,
   compound assignments and `++`/`--` on locals, fields, array elements,
   pointer targets and globals whose constant initializers the compiler
-  folds, with floats printed by their bits), from
+  folds, `local const` and `global const` values, `switch` statements whose
+  bodies fall through, break or continue a loop, with floats printed by
+  their bits), from
   `fuzz/tupleProgramGenerator.ts` (tuples nested two levels deep holding
   integers, `bool`, `double`, strings, a struct and an array, named directly
   or through aliases, stored in locals, struct fields and arrays, read and

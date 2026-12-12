@@ -13,10 +13,13 @@
  * implicit conversions in initialization, arguments, returns and chained
  * assignments (R-CONV-1, R-EXPR-5), compound assignments, `++`/`--` in both
  * forms (R-EXPR-6), `switch` on every integer type with labels anywhere
- * in its range, and lvalues that are locals, struct fields, array
- * elements, pointer targets and globals. Global initializers are constant
- * expressions (literals, `-`, `~`, integer arithmetic, shifts and casts)
- * that the compiler folds, which must agree with run time (R-DECL-2). The model computes every value with
+ * in its range, bodies that fall through, break or continue an enclosing
+ * loop (R-CTRL-8), and lvalues that are locals, struct fields, array
+ * elements, pointer targets and globals, read beside `local const` and
+ * `global const` values. Global initializers are constant expressions
+ * (literals, `-`, `~`, integer arithmetic, shifts
+ * and casts) that the compiler folds, which must agree with run time
+ * (R-DECL-2). The model computes every value with
  * BigInt (or IEEE doubles, rounded to `f32` where needed); floats are printed
  * by their bit patterns, so a wrong rounding, sign of zero or saturation
  * changes the output.
@@ -150,6 +153,8 @@ export function generateNumericProgram(
   const statements: string[] = [];
   const output: string[] = [];
   const intLvalues: IntLvalue[] = [];
+  /** `local const` and `global const` values: read, never assigned. */
+  const intConsts: IntLvalue[] = [];
   const floatLvalues: FloatLvalue[] = [];
   let counter = 0;
 
@@ -235,7 +240,10 @@ export function generateNumericProgram(
   };
 
   const intLeaf = (t: IntType): IntExpr => {
-    const lvalues = constantOnly ? [] : intLvalues.filter((lv) => lv.t === t);
+    // A global initializer reads no other global (R-DECL-2).
+    const lvalues = constantOnly
+      ? []
+      : [...intLvalues, ...intConsts].filter((lv) => lv.t === t);
     if (lvalues.length > 0 && chance(0.7)) {
       const lv = pick(lvalues);
       return { text: lv.text, v: lv.cell.v as bigint };
@@ -545,6 +553,13 @@ export function generateNumericProgram(
       const source = genInt(chance(0.6) ? t : pick(INTS), int(1, 3));
       init = { text: source.text, v: norm(t, source.v) };
     }
+    if (chance(0.3)) {
+      // A global constant, read like a local one.
+      const constant = `k${i}`;
+      declarations.push(`global const ${constant}: ${name(t)} = ${init.text};`);
+      intConsts.push({ text: constant, t, cell: { v: init.v } });
+      continue;
+    }
     const global = `g${i}`;
     declarations.push(`global ${global}: ${name(t)} = ${init.text};`);
     intLvalues.push({ text: global, t, cell: { v: init.v } });
@@ -575,9 +590,15 @@ export function generateNumericProgram(
         const source = genInt(chance(0.5) ? t : pick(INTS), depth);
         init = { text: source.text, v: norm(t, source.v) };
       }
-      const local = `v${counter++}`;
-      statements.push(`local ${local}: ${name(t)} = ${init.text};`);
-      intLvalues.push({ text: local, t, cell: { v: init.v } });
+      if (chance(0.25)) {
+        const constant = `c${counter++}`;
+        statements.push(`local const ${constant}: ${name(t)} = ${init.text};`);
+        intConsts.push({ text: constant, t, cell: { v: init.v } });
+      } else {
+        const local = `v${counter++}`;
+        statements.push(`local ${local}: ${name(t)} = ${init.text};`);
+        intLvalues.push({ text: local, t, cell: { v: init.v } });
+      }
     } else if (roll === 4) {
       const f = pick<FloatType>(["f64", "f32"]);
       const init = genFloat(f, depth);
@@ -684,24 +705,78 @@ export function generateNumericProgram(
         target.cell.v = round(v);
       }
     } else if (roll === 17) {
-      // A switch on an integer of any type, with labels in its range.
+      // A switch on an integer of any type, with labels in its range, run
+      // once on an expression or in a loop over small values.
       const t = pick(INTS);
-      const e = genInt(t, depth);
+      const inLoop = chance(0.4);
+      const loopCount = int(1, 5);
+      const subject = inLoop ? undefined : genInt(t, depth);
       const labels = new Set<bigint>();
-      if (chance(0.6)) labels.add(e.v);
-      const count = int(1, 4);
-      while (labels.size < count) labels.add(valueOf(t));
+      if (subject && chance(0.6)) labels.add(subject.v);
+      // A loop draws labels from `loopCount + 2` small values.
+      const count = Math.min(int(1, 4), inLoop ? loopCount + 2 : 4);
+      while (labels.size < count) {
+        labels.add(inLoop ? BigInt(int(0, loopCount + 1)) : valueOf(t));
+      }
       const cases = [...labels]
         .filter((v) => v > I64_MIN && v <= I64_MAX)
         .sort(() => (chance(0.5) ? 1 : -1));
+      const hasDefault = chance(0.7);
+      const bodyCount = cases.length + (hasDefault ? 1 : 0);
+      // A body prints its index, may bump a location, and ends with `break`,
+      // `fallthrough` (not the last body) or, in a loop, `continue`.
+      const bodies = Array.from({ length: bodyCount }, (_, index) => {
+        const bump =
+          intLvalues.length > 0 && chance(0.3)
+            ? { target: pick(intLvalues), delta: BigInt(int(-3, 5)) }
+            : undefined;
+        const end =
+          index < bodyCount - 1 && chance(0.35)
+            ? "fallthrough"
+            : inLoop && chance(0.3)
+              ? "continue"
+              : "break";
+        return { index, bump, end };
+      });
+      const bodyText = (body: (typeof bodies)[number]) =>
+        `printf("%d\\n", ${body.index});${
+          body.bump
+            ? ` ${body.bump.target.text} += ${body.bump.delta < 0n ? `(${body.bump.delta})` : body.bump.delta};`
+            : ""
+        } ${body.end};`;
       const lines = cases.map(
         (v, index) =>
-          `case ${v < 0n ? v : chance(0.2) ? `0x${v.toString(16)}` : v}: printf("%d\\n", ${index}); break;`,
+          `case ${v < 0n ? v : chance(0.2) ? `0x${v.toString(16)}` : v}: ${bodyText(bodies[index]!)}`,
       );
-      statements.push(
-        `switch (${e.text}) { ${lines.join(" ")} default: printf("%d\\n", -1); break; }`,
-      );
-      output.push(`${cases.indexOf(e.v)}`);
+      if (hasDefault) lines.push(`default: ${bodyText(bodies.at(-1)!)}`);
+      /** Runs the switch for `value`; false when a body continues the loop. */
+      const runSwitch = (value: bigint): boolean => {
+        let at = cases.indexOf(value);
+        if (at < 0) at = hasDefault ? bodyCount - 1 : bodyCount;
+        for (; at < bodyCount; at++) {
+          const body = bodies[at]!;
+          output.push(`${body.index}`);
+          if (body.bump) {
+            const { target, delta } = body.bump;
+            target.cell.v = norm(target.t, (target.cell.v as bigint) + delta);
+          }
+          if (body.end === "continue") return false;
+          if (body.end === "break") break;
+        }
+        return true;
+      };
+      if (subject) {
+        statements.push(`switch (${subject.text}) { ${lines.join(" ")} }`);
+        runSwitch(subject.v);
+      } else {
+        const k = `j${counter++}`;
+        statements.push(
+          `loop (local ${k}: ${name(t)} = 0; ${k} < ${loopCount}; ${k}++) { switch (${k}) { ${lines.join(" ")} } printf("%d\\n", 100); }`,
+        );
+        for (let value = 0n; value < BigInt(loopCount); value++) {
+          if (runSwitch(value)) output.push("100");
+        }
+      }
     } else {
       // Plain assignment from any integer type.
       if (intLvalues.length === 0) continue;
@@ -714,6 +789,7 @@ export function generateNumericProgram(
 
   // The final state of every location; this also uses every local.
   for (const lv of intLvalues) printInt(lv.t, lv.text, lv.cell.v as bigint);
+  for (const c of intConsts) printInt(c.t, c.text, c.cell.v as bigint);
   for (const lv of floatLvalues) printFloat(lv.f, lv.text, lv.cell.v as number);
 
   const header = [
