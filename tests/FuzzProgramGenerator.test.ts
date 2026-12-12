@@ -6,6 +6,7 @@ import { generateAnyProgram } from "../fuzz/anyProgramGenerator";
 import { generateGenericProgram } from "../fuzz/genericProgramGenerator";
 import { generateAsmProgram } from "../fuzz/asmProgramGenerator";
 import { generateVariadicProgram } from "../fuzz/variadicProgramGenerator";
+import { generateNumericProgram } from "../fuzz/numericProgramGenerator";
 import { mutateFunctionAttributes } from "../fuzz/attributeMutation";
 import { mutateTargetConditions } from "../fuzz/targetMutation";
 import { generateOwnershipProgram } from "../fuzz/ownershipProgramGenerator";
@@ -301,6 +302,49 @@ describe("generated variadic programs", () => {
       split.source,
     ].entries()) {
       const outcome = runBplOraclePipeline(source, `variadic-${seed}.bpl`);
+      expect(outcome.message ?? "").toBe("");
+      expect(outcome.ok).toBe(true);
+    }
+  }, 120_000);
+});
+
+describe("generated numeric programs", () => {
+  test("mix integer widths, casts and floats and match their oracle", () => {
+    const sources = Array.from(
+      { length: 40 },
+      (_, seed) => generateNumericProgram(createSeededRandom(seed)).source,
+    );
+    for (const feature of [
+      /cast<(u8|uchar)>\(/,
+      /cast<(i64|long)>\(\(?-?\d+\.\d/,
+      / (<<|>>) \d+\)/,
+      / (<<|>>) [a-z(]/,
+      / % /,
+      / \/ /,
+      / as (u|i|ulong|uint|ushort|uchar|long|int|short|char)\w*\)/,
+      /\bconv\d+\(/,
+      /\bbits32\(/,
+      /\bbits64\(/,
+      /\(\*p\d+\)/,
+      /^ {4}\w+(\.f\d|\[\d\])? = \w+(\.f\d|\[\d\])? = /m,
+      /^ {4}\S+ [-+*\/%&|^]= /m,
+      /(\+\+|--)\S*\)\);$/m,
+      /^global g\d/m,
+    ]) {
+      expect({
+        feature,
+        found: sources.some((source) => feature.test(source)),
+      }).toEqual({ feature, found: true });
+    }
+    const split = generateNumericProgram(createSeededRandom(3), {
+      modules: true,
+    });
+    expect(readFuzzModules(split.source).size).toBeGreaterThan(0);
+    for (const [seed, source] of [
+      ...sources.slice(0, 3),
+      split.source,
+    ].entries()) {
+      const outcome = runBplOraclePipeline(source, `numeric-${seed}.bpl`);
       expect(outcome.message ?? "").toBe("");
       expect(outcome.ok).toBe(true);
     }

@@ -514,7 +514,14 @@ Each campaign iteration picks one input lane:
   with and without clobber lists; WebAssembly rounds skip it), from
   `fuzz/variadicProgramGenerator.ts` (native `...T` parameters of every
   element kind called with none to several arguments, forwarded between
-  variadic functions and through generic variadics) and from
+  variadic functions and through generic variadics), from
+  `fuzz/numericProgramGenerator.ts` (all eight integer types under every
+  alias, `double` and `f32`: wrapping arithmetic, division and remainder,
+  constant and runtime-masked shifts, right operands of other types, casts
+  that truncate, extend, round and saturate, NaN and infinities, implicit
+  conversions in initializers, arguments, returns and chained assignments,
+  compound assignments and `++`/`--` on locals, fields, array elements,
+  pointer targets and globals, with floats printed by their bits) and from
   `fuzz/ownershipProgramGenerator.ts`: structs with
   destructors, inherited, nested in structs, arrays, tuples and generic boxes,
   made as locals and temporaries, passed, returned, thrown and caught, also by

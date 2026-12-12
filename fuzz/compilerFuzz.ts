@@ -37,6 +37,7 @@ import { generateAnyProgram } from "./anyProgramGenerator";
 import { generateGenericProgram } from "./genericProgramGenerator";
 import { generateAsmProgram } from "./asmProgramGenerator";
 import { generateVariadicProgram } from "./variadicProgramGenerator";
+import { generateNumericProgram } from "./numericProgramGenerator";
 import { generateOwnershipProgram } from "./ownershipProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
@@ -1460,7 +1461,8 @@ export function generateFuzzInput(
         generateGenericProgram,
         generateAsmProgram,
         generateVariadicProgram,
-      ][Math.floor(iteration / 12) % 9]!;
+        generateNumericProgram,
+      ][Math.floor(iteration / 12) % 10]!;
       // Inline assembly targets x86-64, so WebAssembly rounds skip it.
       const generate =
         options.wasm && chosen === generateAsmProgram
