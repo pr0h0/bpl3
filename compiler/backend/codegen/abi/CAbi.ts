@@ -169,7 +169,45 @@ export class CAbiLowering {
       unsupported(`empty struct ${type}`);
     }
     if (layout.alignment > 8) unsupported(`over-aligned struct ${type}`);
-    return { size: layout.size, alignment: layout.alignment, leaves };
+    return { type, size: layout.size, alignment: layout.alignment, leaves };
+  }
+
+  /**
+   * Clang's `getFPTypeAtOffset`: the floating type found by descending to
+   * `offset`. Like Clang, an array reduces the offset modulo its element size
+   * without checking the length, and a struct picks the last field starting at
+   * or before the offset, so trailing padding after a float array element can
+   * still read as a float.
+   */
+  private fpTypeAtOffset(type: string, offset: number): string | undefined {
+    type = type.trim();
+    if (type === "float" || type === "double") {
+      return offset === 0 ? type : undefined;
+    }
+    const array = /^\[(\d+) x (.*)\]$/.exec(type);
+    if (array) {
+      const element = array[2]!;
+      const elementSize = this.layout.get(element).size;
+      if (elementSize === 0) return undefined;
+      return this.fpTypeAtOffset(element, offset % elementSize);
+    }
+    if (type.startsWith("{")) {
+      const layout = this.layout.get(type);
+      const fields = splitLlvmAggregateFields(type);
+      let index = -1;
+      fields.forEach((_field, i) => {
+        if (layout.offsets![i]! <= offset) index = i;
+      });
+      if (index < 0) return undefined;
+      return this.fpTypeAtOffset(
+        fields[index]!,
+        offset - layout.offsets![index]!,
+      );
+    }
+    if (type.startsWith("%") && !type.endsWith("*")) {
+      return this.fpTypeAtOffset(this.resolveNamed(type), offset);
+    }
+    return undefined;
   }
 
   /** Payload-free enums are C enums: an `int` value. */
@@ -372,6 +410,7 @@ export class CAbiLowering {
 
   /** x86-64 SysV eightbyte classification; undefined means MEMORY. */
   private x86Pieces(info: {
+    type: string;
     size: number;
     leaves: Leaf[];
   }): Part[] | undefined {
@@ -411,7 +450,15 @@ export class CAbiLowering {
         inside[0]!.kind === "float" &&
         end <= 4
       ) {
-        type = "float";
+        // Clang pairs the float with whatever float it finds 4 bytes later
+        // while the struct extends past it, including a float array's
+        // modulo-reduced element in trailing padding (`{double; float[1]}`
+        // passes as `double, <2 x float>`).
+        type =
+          info.size - start > 4 &&
+          this.fpTypeAtOffset(info.type, start + 4) === "float"
+            ? "<2 x float>"
+            : "float";
       } else if (
         inside.length === 2 &&
         inside.every((l) => l.kind === "float") &&

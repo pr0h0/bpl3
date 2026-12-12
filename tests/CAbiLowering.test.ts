@@ -39,6 +39,17 @@ const SHAPES: Record<string, CShape> = {
   FC2: { c: "float f; char c[2];", llvm: "{ float, [2 x i8] }" },
   C4SC: { c: "char c[4]; short s; char tail;", llvm: "{ [4 x i8], i16, i8 }" },
   C4L: { c: "char c[4]; long long n;", llvm: "{ [4 x i8], i64 }" },
+  // A float array element followed by padding pairs with a phantom float
+  // (Clang's getFPTypeAtOffset reduces array offsets modulo the element).
+  DFA1: { c: "double d; float f[1];", llvm: "{ double, [1 x float] }" },
+  DFAA: {
+    c: "double d; float f[1][1];",
+    llvm: "{ double, [1 x [1 x float]] }",
+  },
+  FA1D: { c: "float f[1]; double d;", llvm: "{ [1 x float], double }" },
+  FD: { c: "float f; double d;", llvm: "{ float, double }" },
+  DF: { c: "double d; float f;", llvm: "{ double, float }" },
+  FA1: { c: "float f[1];", llvm: "{ [1 x float] }" },
 };
 
 // Signatures beyond `struct S f_s(struct S)`, covering register exhaustion

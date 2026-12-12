@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-942: A float array before padding passed in a different x86-64 register shape than Clang
+
+**Status**: Fixed
+
+For `struct { double d; float f[1]; }` (and `{ float f[1]; double d; }`), the
+x86-64 SysV lowering passed the float eightbyte as `float`, but Clang passes
+it as `<2 x float>`. Clang's `getFPTypeAtOffset` looks for a second float 4
+bytes after the first while the struct extends past it, and it reduces an
+array offset modulo the element size without checking the length, so the
+padding after a one-element float array reads as another float. Both are
+passed in one SSE register, so the bits matched, but the declared types did
+not, and `extern` and `c_export` signatures differed from the C side's.
+`CAbi` now repeats Clang's lookup on the LLVM type. Found by the C ABI
+fuzzer (seed 36344182, x86_64 Linux, x32 and Darwin).
+
 ### BUG-941: Tuple, function and lambda variadic parameters were accepted but unusable
 
 **Status**: Fixed (now rejected)
