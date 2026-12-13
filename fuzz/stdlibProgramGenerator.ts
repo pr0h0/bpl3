@@ -44,6 +44,22 @@ function gcd(a: bigint, b: bigint): bigint {
  * A random program built from library blocks. `only` restricts the blocks to
  * those whose names (such as "csvBlock") it lists, for targeted runs.
  */
+/** A double as C's printf("%.17g") prints it (no negative zeros). */
+function formatG17(x: number): string {
+  if (x === 0) return "0";
+  const exponent = Math.floor(Math.log10(Math.abs(x)));
+  if (exponent < -4 || exponent >= 17) {
+    const [mantissa, e] = x.toExponential(16).split("e");
+    const digits = mantissa!.replace(/\.?0+$/, "");
+    const ex = Number(e);
+    return `${digits}e${ex < 0 ? "-" : "+"}${String(Math.abs(ex)).padStart(2, "0")}`;
+  }
+  return x
+    .toPrecision(17)
+    .replace(/(\.\d*?)0+$/, "$1")
+    .replace(/\.$/, "");
+}
+
 export function generateStdlibProgram(
   rng: () => number,
   only?: readonly string[],
@@ -7516,21 +7532,6 @@ export function generateStdlibProgram(
       for (const x of entries) sum += x * x;
       return Math.sqrt(sum);
     };
-    // %.17g as C prints it.
-    const g17 = (x: number): string => {
-      if (x === 0) return "0";
-      const exponent = Math.floor(Math.log10(Math.abs(x)));
-      if (exponent < -4 || exponent >= 17) {
-        const [mantissa, e] = x.toExponential(16).split("e");
-        const digits = mantissa!.replace(/\.?0+$/, "");
-        const ex = Number(e);
-        return `${digits}e${ex < 0 ? "-" : "+"}${String(Math.abs(ex)).padStart(2, "0")}`;
-      }
-      return x
-        .toPrecision(17)
-        .replace(/(\.\d*?)0+$/, "$1")
-        .replace(/\.$/, "");
-    };
     create();
     for (let index = int(6, 16); index > 0; index--) {
       const operation = int(0, 13);
@@ -7638,7 +7639,7 @@ export function generateStdlibProgram(
           code.push(
             `printf("trace=%.1f norm=%.17g\\n", ${a.name}.trace(), ${a.name}.norm());`,
           );
-          output.push(`trace=${trace}.0 norm=${g17(norm(a.grid))}`);
+          output.push(`trace=${trace}.0 norm=${formatG17(norm(a.grid))}`);
           break;
         }
         case 8: {
@@ -7729,6 +7730,359 @@ export function generateStdlibProgram(
     };
   };
 
+  /**
+   * `Complex` on Gaussian integers (with divisions and negative powers by
+   * divisors whose squared magnitude is a power of two, so every result is
+   * an exact dyadic double), and `Vec2`/`Vec3` on integer coordinates.
+   */
+  const vectorBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    // Dyadic rationals as [numerator, log2 of the denominator].
+    type Dyadic = [bigint, number];
+    const reduce = ([n, e]: Dyadic): Dyadic => {
+      while (e > 0 && n % 2n === 0n) {
+        n /= 2n;
+        e--;
+      }
+      return [n, e];
+    };
+    // Printed values get "+ 0.0", which turns a negative zero positive: the
+    // integer model has no signed zeros.
+    const show = ([n, e]: Dyadic): string => formatG17(Number(n) / 2 ** e);
+    const literal = (n: bigint) => `${n}.0`;
+    interface Gaussian {
+      re: bigint;
+      im: bigint;
+      e: number;
+    }
+    const g = (re: bigint, im: bigint, e = 0): Gaussian => {
+      // Keep a shared power-of-two denominator.
+      while (e > 0 && re % 2n === 0n && im % 2n === 0n) {
+        re /= 2n;
+        im /= 2n;
+        e--;
+      }
+      return { re, im, e };
+    };
+    const mul = (a: Gaussian, b: Gaussian) =>
+      g(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re, a.e + b.e);
+    const conj = (a: Gaussian) => g(a.re, -a.im, a.e);
+    const norm2Exp = (b: Gaussian): number => {
+      // |b|^2 as a power of two (b is chosen so it is one).
+      let m = b.re * b.re + b.im * b.im;
+      let k = 0;
+      while (m > 1n) {
+        m /= 2n;
+        k++;
+      }
+      return k - 2 * b.e;
+    };
+    const div = (a: Gaussian, b: Gaussian): Gaussian => {
+      const p = mul(a, conj(b));
+      const k = norm2Exp(b);
+      return k >= 0
+        ? g(p.re, p.im, p.e + k)
+        : g(p.re * 2n ** BigInt(-k), p.im * 2n ** BigInt(-k), p.e);
+    };
+    const showComplex = (label: string, value: Gaussian) =>
+      `${label}=${show(reduce([value.re, value.e]))} ${show(reduce([value.im, value.e]))}`;
+    const complexes: { name: string; value: Gaussian }[] = [];
+    const smallInt = () => BigInt(int(-9, 9));
+    const dyadicDivisors: [bigint, bigint][] = [
+      [1n, 0n],
+      [-1n, 0n],
+      [0n, 1n],
+      [0n, -1n],
+      [1n, 1n],
+      [1n, -1n],
+      [-1n, 1n],
+      [2n, 0n],
+      [0n, 2n],
+      [2n, 2n],
+      [-2n, 2n],
+      [4n, 0n],
+    ];
+    const addComplex = (expr: string, value: Gaussian) => {
+      const name = fresh("z");
+      code.push(`local ${name}: Complex = ${expr};`);
+      complexes.push({ name, value });
+      return name;
+    };
+    const printComplex = (label: string, expr: string, value: Gaussian) => {
+      const name = fresh("w");
+      code.push(
+        `local ${name}: Complex = ${expr};`,
+        `printf("${label}=%.17g %.17g\\n", ${name}.real + 0.0, ${name}.imag + 0.0);`,
+      );
+      output.push(showComplex(label, value));
+    };
+    {
+      const re = smallInt();
+      const im = smallInt();
+      addComplex(`Complex.new(${literal(re)}, ${literal(im)})`, g(re, im));
+    }
+    const vectors: { name: string; dims: 2 | 3; v: bigint[] }[] = [];
+    const addVector = (dims: 2 | 3, v: bigint[]) => {
+      const name = fresh("v");
+      code.push(
+        `local ${name}: Vec${dims} = Vec${dims}.new(${v.map(literal).join(", ")});`,
+      );
+      vectors.push({ name, dims, v });
+    };
+    const triples: bigint[][] = [
+      [3n, 4n],
+      [5n, 12n],
+      [8n, 15n],
+      [20n, 21n],
+      [0n, 7n],
+      [2n, 3n, 6n],
+      [1n, 4n, 8n],
+      [1n, 2n, 2n],
+      [4n, 4n, 7n],
+      [0n, 0n, 3n],
+    ];
+    for (let index = int(8, 20); index > 0; index--) {
+      switch (int(0, 11)) {
+        case 0: {
+          const re = smallInt();
+          const im = smallInt();
+          addComplex(`Complex.new(${literal(re)}, ${literal(im)})`, g(re, im));
+          break;
+        }
+        case 1: {
+          const a = pick(complexes);
+          const b = pick(complexes);
+          const op = pick(["add", "sub", "mul"] as const);
+          const value =
+            op === "mul"
+              ? mul(a.value, b.value)
+              : (() => {
+                  const e = Math.max(a.value.e, b.value.e);
+                  const scale = (x: Gaussian) => 2n ** BigInt(e - x.e);
+                  const sign = op === "sub" ? -1n : 1n;
+                  return g(
+                    a.value.re * scale(a.value) +
+                      sign * b.value.re * scale(b.value),
+                    a.value.im * scale(a.value) +
+                      sign * b.value.im * scale(b.value),
+                    e,
+                  );
+                })();
+          const operator = { add: "+", sub: "-", mul: "*" }[op];
+          addComplex(
+            int(0, 1) === 0
+              ? `${a.name}.${op}(${b.name})`
+              : `${a.name} ${operator} ${b.name}`,
+            value,
+          );
+          break;
+        }
+        case 2: {
+          const a = pick(complexes);
+          const [re, im] = pick(dyadicDivisors);
+          const divisor = g(re, im);
+          const name = fresh("d");
+          code.push(
+            `local ${name}: Complex = Complex.new(${literal(re)}, ${literal(im)});`,
+          );
+          printComplex(
+            "div",
+            int(0, 1) === 0 ? `${a.name}.div(${name})` : `${a.name} / ${name}`,
+            div(a.value, divisor),
+          );
+          break;
+        }
+        case 3: {
+          const a = pick(complexes);
+          const n = int(0, 6);
+          let value = g(1n, 0n);
+          for (let i = 0; i < n; i++) value = mul(value, a.value);
+          printComplex("pow", `${a.name}.pow(${n})`, value);
+          break;
+        }
+        case 4: {
+          const [re, im] = pick(dyadicDivisors);
+          const base = g(re, im);
+          const n = int(1, 5);
+          let value = g(1n, 0n);
+          for (let i = 0; i < n; i++) value = div(value, base);
+          const name = fresh("d");
+          code.push(
+            `local ${name}: Complex = Complex.new(${literal(re)}, ${literal(im)});`,
+          );
+          printComplex("powneg", `${name}.pow(${-n})`, value);
+          break;
+        }
+        case 5: {
+          const a = pick(complexes);
+          const which = pick(["conjugate", "negate", "clone"] as const);
+          printComplex(
+            which,
+            which === "negate" && int(0, 1) === 0
+              ? `-${a.name}`
+              : `${a.name}.${which}()`,
+            which === "conjugate"
+              ? conj(a.value)
+              : which === "negate"
+                ? g(-a.value.re, -a.value.im, a.value.e)
+                : a.value,
+          );
+          break;
+        }
+        case 6: {
+          const a = pick(complexes);
+          const b = pick(complexes);
+          const v = a.value;
+          const equal =
+            v.re === b.value.re && v.im === b.value.im && v.e === b.value.e;
+          code.push(
+            `printf("pred=%d %d %d %d %d\\n", cast<int>(${a.name}.isReal()), cast<int>(${a.name}.isImaginary()), cast<int>(${a.name}.isZero()), cast<int>(${a.name} == ${b.name}), cast<int>(${a.name} != ${b.name}));`,
+            `printf("abs2=%.17g\\n", ${a.name}.absSquared() + 0.0);`,
+          );
+          output.push(
+            `pred=${Number(v.im === 0n)} ${Number(v.re === 0n)} ${Number(v.re === 0n && v.im === 0n)} ${Number(equal)} ${Number(!equal)}`,
+            `abs2=${show(reduce([v.re * v.re + v.im * v.im, 2 * v.e]))}`,
+          );
+          break;
+        }
+        case 7: {
+          const t = pick(triples.filter((x) => x.length === 2));
+          const k = BigInt(pick([1, 2, -3, 5]));
+          const [x, y] = [t[0]! * k, t[1]! * k];
+          const swap = int(0, 1) === 0;
+          const name = fresh("m");
+          code.push(
+            `local ${name}: Complex = Complex.new(${literal(swap ? y : x)}, ${literal(swap ? x : y)});`,
+            `printf("abs=%.17g\\n", ${name}.abs());`,
+          );
+          const length = BigInt(Math.round(Math.sqrt(Number(x * x + y * y))));
+          output.push(`abs=${length}`);
+          break;
+        }
+        case 8: {
+          const dims = pick([2, 3] as const);
+          addVector(dims, Array.from({ length: dims }, smallInt));
+          break;
+        }
+        case 9: {
+          const pool = vectors.length > 0 ? vectors : null;
+          if (!pool) break;
+          const a = pick(pool);
+          const b = pick(pool.filter((x) => x.dims === a.dims));
+          const op = pick([
+            "add",
+            "sub",
+            "dot",
+            "scale",
+            "half",
+            "neg",
+            "eq",
+            "cross",
+          ] as const);
+          const showV = (label: string, v: (bigint | Dyadic)[]) =>
+            `${label}=${v.map((x) => (Array.isArray(x) ? show(reduce(x)) : show([x, 0]))).join(" ")}`;
+          const fields = a.dims === 2 ? ["x", "y"] : ["x", "y", "z"];
+          const printV = (
+            label: string,
+            expr: string,
+            v: (bigint | Dyadic)[],
+          ) => {
+            const name = fresh("r");
+            code.push(
+              `local ${name}: Vec${a.dims} = ${expr};`,
+              `printf("${label}=${fields.map(() => "%.17g").join(" ")}\\n", ${fields.map((f) => `${name}.${f} + 0.0`).join(", ")});`,
+            );
+            output.push(showV(label, v));
+          };
+          if (op === "add" || op === "sub") {
+            const sign = op === "sub" ? -1n : 1n;
+            printV(
+              op,
+              int(0, 1) === 0
+                ? `${a.name}.${op}(${b.name})`
+                : `${a.name} ${op === "add" ? "+" : "-"} ${b.name}`,
+              a.v.map((x, i) => x + sign * b.v[i]!),
+            );
+          } else if (op === "dot") {
+            code.push(
+              `printf("dot=%.17g\\n", ${a.name}.dot(${b.name}) + 0.0);`,
+            );
+            output.push(
+              `dot=${show([a.v.reduce((s, x, i) => s + x * b.v[i]!, 0n), 0])}`,
+            );
+          } else if (op === "scale") {
+            const k = BigInt(int(-5, 5));
+            printV(
+              "scale",
+              `${a.name} * ${literal(k)}`,
+              a.v.map((x) => x * k),
+            );
+          } else if (op === "half") {
+            const e = int(1, 3);
+            printV(
+              "div",
+              `${a.name} / ${literal(2n ** BigInt(e))}`,
+              a.v.map((x): Dyadic => [x, e]),
+            );
+          } else if (op === "neg") {
+            printV(
+              "neg",
+              `-${a.name}`,
+              a.v.map((x) => -x),
+            );
+          } else if (op === "eq") {
+            const equal = a.v.every((x, i) => x === b.v[i]);
+            code.push(
+              `printf("veq=%d %d\\n", cast<int>(${a.name} == ${b.name}), cast<int>(${a.name} != ${b.name}));`,
+            );
+            output.push(`veq=${Number(equal)} ${Number(!equal)}`);
+          } else if (a.dims === 3) {
+            const [x1, y1, z1] = a.v as [bigint, bigint, bigint];
+            const [x2, y2, z2] = b.v as [bigint, bigint, bigint];
+            printV("cross", `${a.name}.cross(${b.name})`, [
+              y1 * z2 - z1 * y2,
+              z1 * x2 - x1 * z2,
+              x1 * y2 - y1 * x2,
+            ]);
+          }
+          break;
+        }
+        default: {
+          const t = pick(triples);
+          const k = BigInt(pick([1, 3, -2]));
+          const v = t.map((x) => x * k);
+          const dims = v.length as 2 | 3;
+          const name = fresh("len");
+          code.push(
+            `local ${name}: Vec${dims} = Vec${dims}.new(${v.map(literal).join(", ")});`,
+            `printf("len=%.17g\\n", ${name}.length());`,
+          );
+          output.push(
+            `len=${BigInt(Math.round(Math.sqrt(Number(v.reduce((s, x) => s + x * x, 0n)))))}`,
+          );
+          break;
+        }
+      }
+    }
+    const used = code.join("\n");
+    for (const { name } of [...complexes, ...vectors]) {
+      if ((used.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length < 2) {
+        code.push(`printf("keep=%d\\n", cast<int>(${name} == ${name}));`);
+        output.push("keep=1");
+      }
+    }
+    return {
+      imports: [
+        'import [Complex] from "std/complex.bpl";',
+        'import [Vec2] from "std/vec2.bpl";',
+        'import [Vec3] from "std/vec3.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -7779,6 +8133,7 @@ export function generateStdlibProgram(
     ansiBlock,
     durationBlock,
     matrixBlock,
+    vectorBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))

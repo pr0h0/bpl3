@@ -63,3 +63,28 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-966: hypot, the vector lengths and Complex.abs always scaled by the
+// largest component, so exact integer results came out an ulp off.
+it("returns exact hypotenuses for exact sums of squares", () => {
+  expectCorrectnessSuite([
+    {
+      name: "hypot-exact",
+      expectedStdout: "123 195 27 455 27 inf nan 1.4142135623730951\n",
+      source: `import [Math] from "std/math.bpl";
+import [Vec2] from "std/vec2.bpl";
+import [Vec3] from "std/vec3.bpl";
+import [Complex] from "std/complex.bpl";
+extern printf(fmt: string, ...);
+frame main() ret int {
+    local v: Vec2 = Vec2.new(99.0, 168.0);
+    local w: Vec3 = Vec3.new(12.0, 12.0, 21.0);
+    local c: Complex = Complex.new(231.0, 392.0);
+    local big: float = Math.powInt(10.0, 300);
+    printf("%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\\n", Math.hypot(27.0, 120.0), v.length(), w.length(), c.abs(), Math.hypot3(-12.0, 12.0, -21.0), Math.hypot3(1.0 / 0.0, Math.sqrt(-1.0), 1.0), Math.hypot(Math.sqrt(-1.0), 2.0), Math.hypot(big, big) / big);
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

@@ -2695,6 +2695,7 @@ frame fma(a: float, b: float, c: float) ret float
 frame approxEqual(a: float, b: float, relTol: float, absTol: float) ret bool
 frame cbrt(x: float) ret float
 frame hypot(x: float, y: float) ret float
+frame hypot3(x: float, y: float, z: float) ret float
 frame exp2(x: float) ret float
 frame expm1(x: float) ret float
 frame log1p(x: float) ret float

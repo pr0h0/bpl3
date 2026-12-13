@@ -209,41 +209,13 @@ struct Complex {
     }
 
     /#
-        Calculate the magnitude (absolute value) |z| = sqrt(a² + b²).
-
-        Squaring both components directly overflows for large ones and
-        underflows for small ones, even when the magnitude itself is finite,
-        so the larger component is factored out first and only their ratio is
-        squared.
+        Calculate the magnitude (absolute value) |z| = sqrt(a² + b²), by
+        `Math.hypot`: correctly rounded when the sum of squares is exact,
+        and free of overflow and underflow for very large or small parts. An
+        infinite part gives infinity even beside a NaN.
     #/
     frame abs(this: *Complex) ret float {
-        # An infinite component gives an infinite magnitude whatever the other
-        # one is, including NaN. Checking this first also keeps the ratio below
-        # from dividing infinity by infinity.
-        if (Math.isInfinite(this.real)) {
-            return Math.abs(this.real);
-        }
-        if (Math.isInfinite(this.imag)) {
-            return Math.abs(this.imag);
-        }
-        # A NaN component makes the magnitude NaN. Comparisons against NaN are
-        # unordered, so it would otherwise fall through the ordering below and
-        # be lost to the zero shortcut.
-        if (Math.isNan(this.real) || Math.isNan(this.imag)) {
-            return this.real + this.imag;
-        }
-        local larger: float = Math.abs(this.real);
-        local smaller: float = Math.abs(this.imag);
-        if (larger < smaller) {
-            local swap: float = larger;
-            larger = smaller;
-            smaller = swap;
-        }
-        if (larger == 0.0) {
-            return 0.0;
-        }
-        local ratio: float = smaller / larger;
-        return larger * Math.sqrt(1.0 + (ratio * ratio));
+        return Math.hypot(this.real, this.imag);
     }
 
     # Calculate the magnitude squared |z|² = a² + b²

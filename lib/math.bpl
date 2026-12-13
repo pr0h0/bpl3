@@ -28,6 +28,11 @@ export {SQRT2};
 export {LN2};
 export {LN10};
 
+# Magnitudes whose squares cannot overflow or underflow, even when three
+# of them are summed: hypot sums squares directly between these limits.
+global MATH_HYPOT_SMALL: float = 0.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001;
+global MATH_HYPOT_LARGE: float = 100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0;
+
 /#
 # Math Utilities
 Provides common mathematical functions for integers and floating-point numbers.
@@ -467,23 +472,44 @@ struct Math {
         return copysign(y, x);
     }
 
-    # sqrt(x*x + y*y) without intermediate overflow or underflow.
+    # sqrt(x*x + y*y) without intermediate overflow or underflow. Between
+    # 1e-140 and 1e140 the squares are summed directly, which gives the
+    # correctly rounded root whenever the sum is exact, as for integers
+    # (hypot(12, 16) is exactly 20); outside that range the larger
+    # magnitude is factored out first.
     frame hypot(x: float, y: float) ret float {
+        return Math.hypot3(x, y, 0.0);
+    }
+
+    # sqrt(x*x + y*y + z*z) with the same care as `hypot`. An infinite
+    # component gives infinity even beside a NaN; otherwise a NaN gives NaN.
+    frame hypot3(x: float, y: float, z: float) ret float {
         local a: float = fabs(x);
         local b: float = fabs(y);
-        if (Math.isInfinite(a) || Math.isInfinite(b)) {
+        local c: float = fabs(z);
+        if (Math.isInfinite(a) || Math.isInfinite(b) || Math.isInfinite(c)) {
             return 1.0 / 0.0;
         }
-        if (b > a) {
-            local swap: float = a;
-            a = b;
-            b = swap;
+        if (Math.isNan(a) || Math.isNan(b) || Math.isNan(c)) {
+            return a + b + c;
         }
-        if (a == 0.0) {
+        local largest: float = a;
+        if (b > largest) {
+            largest = b;
+        }
+        if (c > largest) {
+            largest = c;
+        }
+        if (largest == 0.0) {
             return 0.0;
         }
-        local ratio: float = b / a;
-        return a * sqrt(1.0 + (ratio * ratio));
+        if ((largest >= MATH_HYPOT_SMALL) && (largest <= MATH_HYPOT_LARGE)) {
+            return sqrt((a * a) + (b * b) + (c * c));
+        }
+        local ra: float = a / largest;
+        local rb: float = b / largest;
+        local rc: float = c / largest;
+        return largest * sqrt((ra * ra) + (rb * rb) + (rc * rc));
     }
 
     frame exp2(x: float) ret float {

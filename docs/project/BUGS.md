@@ -4,6 +4,24 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-966: Vector lengths and Complex.abs missed exact results
+
+**Status**: Fixed
+
+`Math.hypot`, `Vec2.length`, `Vec3.length` and `Complex.abs` always divided
+every component by the largest one and computed
+`largest * sqrt(1 + ratio^2)`, to avoid overflow. The divisions round, so
+results that are exact integers came out an ulp off: `Vec3(12, 12, 21)`
+had length 26.999999999999996 instead of 27. All four now share
+`Math.hypot3` (new), which sums the squares directly between magnitudes of
+1e-140 and 1e140 (correctly rounded whenever that sum is exact) and scales
+only outside that range. Infinities and NaNs are classified as before.
+Found by the new vector and complex block of the standard library fuzzer.
+It checks Gaussian-integer `Complex` arithmetic (including divisions and
+negative powers by divisors whose squared magnitude is a power of two),
+integer `Vec2`/`Vec3` arithmetic and cross products, and integral lengths
+and magnitudes, all against exact models.
+
 ### BUG-965: Matrix.norm was wrong for large and small entries; toString truncated
 
 **Status**: Fixed

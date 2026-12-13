@@ -612,6 +612,8 @@ describe("generated standard library programs", () => {
       "Ansi",
       "Duration",
       "Matrix",
+      "Complex",
+      "Vec3",
     ]) {
       expect(sources).toContain(`import [${library}] from "std/`);
     }
