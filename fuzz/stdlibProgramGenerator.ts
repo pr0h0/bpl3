@@ -6672,6 +6672,239 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/result` combinators on Result<int, int> against a JavaScript model. */
+  const resultBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    interface Model {
+      ok: boolean;
+      value: number;
+    }
+    const wrap = (value: number) => value | 0;
+    const values: { name: string; model: Model; used?: boolean }[] = [];
+    const small = () =>
+      pick([int(-20, 20), 2147483647, -2147483648, int(-1000, 1000)]);
+    const optionText = (label: string, expr: string, value: number | null) => {
+      code.push(
+        `match (${expr}) { Option<int>.Some(v) => printf("${label}=some %d\\n", v), Option<int>.None => printf("${label}=none\\n"), }`,
+      );
+      output.push(value === null ? `${label}=none` : `${label}=some ${value}`);
+    };
+    const add = (expr: string, model: Model) => {
+      const name = fresh("res");
+      code.push(`local ${name}: Result<int, int> = ${expr};`);
+      values.push({ name, model });
+    };
+    const create = () => {
+      const value = small();
+      const ok = int(0, 1) === 0;
+      add(`Result<int, int>.${ok ? "Ok" : "Err"}(${value})`, { ok, value });
+    };
+    create();
+    for (let index = int(6, 20); index > 0; index--) {
+      const operation = int(0, 17);
+      if (operation === 0) {
+        create();
+        continue;
+      }
+      const target = pick(values);
+      target.used = true;
+      const r = target.model;
+      const t = target.name;
+      switch (operation) {
+        case 1: {
+          const k = int(-3, 3);
+          const c = small();
+          add(`${t}.map<int>(|x: int| ret int { return x * ${k} + ${c}; })`, {
+            ok: r.ok,
+            value: r.ok ? wrap(Math.imul(r.value, k) + c) : r.value,
+          });
+          break;
+        }
+        case 2: {
+          const c = small();
+          add(`${t}.mapErr<int>(|e: int| ret int { return e - ${c}; })`, {
+            ok: r.ok,
+            value: r.ok ? r.value : wrap(r.value - c),
+          });
+          break;
+        }
+        case 3: {
+          const m = int(2, 4);
+          add(
+            `${t}.andThen<int>(|x: int| ret Result<int, int> { if (x % ${m} == 0) { return Result<int, int>.Ok(x / ${m}); } return Result<int, int>.Err(x); })`,
+            !r.ok
+              ? r
+              : r.value % m === 0
+                ? { ok: true, value: Math.trunc(r.value / m) }
+                : { ok: false, value: r.value },
+          );
+          break;
+        }
+        case 4:
+          add(
+            `${t}.orElse<int>(|e: int| ret Result<int, int> { if (e % 2 == 0) { return Result<int, int>.Ok(e); } return Result<int, int>.Err(e + 1); })`,
+            r.ok
+              ? r
+              : r.value % 2 === 0
+                ? { ok: true, value: r.value }
+                : { ok: false, value: wrap(r.value + 1) },
+          );
+          break;
+        case 5:
+          code.push(
+            `printf("is=%d %d\\n", cast<int>(${t}.isOk()), cast<int>(${t}.isErr()));`,
+          );
+          output.push(`is=${Number(r.ok)} ${Number(!r.ok)}`);
+          break;
+        case 6: {
+          const d = small();
+          code.push(`printf("or=%d\\n", ${t}.unwrapOr(${d}));`);
+          output.push(`or=${r.ok ? r.value : d}`);
+          break;
+        }
+        case 7:
+          code.push(
+            `printf("orelse=%d\\n", ${t}.unwrapOrElse(|e: int| ret int { return e * 2; }));`,
+          );
+          output.push(`orelse=${r.ok ? r.value : wrap(r.value * 2)}`);
+          break;
+        case 8:
+          optionText("ok", `${t}.ok()`, r.ok ? r.value : null);
+          break;
+        case 9:
+          optionText("err", `${t}.err()`, r.ok ? null : r.value);
+          break;
+        case 10: {
+          const c = small();
+          code.push(
+            `printf("and=%d %d\\n", cast<int>(${t}.isOkAnd(|x: int| ret bool { return x > ${c}; })), cast<int>(${t}.isErrAnd(|e: int| ret bool { return e > ${c}; })));`,
+          );
+          output.push(
+            `and=${Number(r.ok && r.value > c)} ${Number(!r.ok && r.value > c)}`,
+          );
+          break;
+        }
+        case 11: {
+          code.push(
+            `printf("mapor=%ld\\n", ${t}.mapOr<long>(cast<long>(-1), |x: int| ret long { return cast<long>(x) * cast<long>(x); }));`,
+          );
+          output.push(
+            `mapor=${r.ok ? BigInt(r.value) * BigInt(r.value) : -1n}`,
+          );
+          break;
+        }
+        case 12:
+          code.push(
+            `try { printf("unwrap=%d\\n", ${t}.unwrap()); } catch (e: int) { printf("unwrap=throw %d\\n", e); }`,
+          );
+          output.push(r.ok ? `unwrap=${r.value}` : `unwrap=throw ${r.value}`);
+          break;
+        case 13:
+          code.push(
+            `try { printf("unwraperr=%d\\n", ${t}.unwrapErr()); } catch { printf("unwraperr=throw\\n"); }`,
+          );
+          output.push(r.ok ? "unwraperr=throw" : `unwraperr=${r.value}`);
+          break;
+        case 14:
+          code.push(
+            `try { printf("expect=%d\\n", ${t}.expect("boom")); } catch (e: ResultUnwrapError) { printf("expect=%s\\n", e.message); }`,
+          );
+          output.push(r.ok ? `expect=${r.value}` : "expect=boom");
+          break;
+        case 15: {
+          const other = pick(values);
+          other.used = true;
+          const o = other.model;
+          const equal = r.ok === o.ok && r.value === o.value;
+          code.push(
+            `printf("eq=%d %d\\n", cast<int>(${t} == ${other.name}), cast<int>(${t} != ${other.name}));`,
+          );
+          output.push(`eq=${Number(equal)} ${Number(!equal)}`);
+          break;
+        }
+        default:
+          add(`${t}.clone()`, { ...r });
+          break;
+      }
+    }
+    for (const value of values) {
+      if (value.used) continue;
+      code.push(
+        `printf("is=%d %d\\n", cast<int>(${value.name}.isOk()), cast<int>(${value.name}.isErr()));`,
+      );
+      output.push(`is=${Number(value.model.ok)} ${Number(!value.model.ok)}`);
+    }
+    return {
+      imports: [
+        'import [Option] from "std/option.bpl";',
+        'import [Result] from "std/result.bpl";',
+        'import [ResultUnwrapError] from "std/errors.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/scope_stack` against a JavaScript stack of maps. */
+  const scopeStackBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const name = fresh("scopes");
+    const scopes: Map<string, number>[] = [new Map()];
+    const keys = ["a", "b", "c", "dd", "x_1"];
+    code.push(`local ${name}: ScopeStack<int> = ScopeStack<int>.new();`);
+    for (let index = int(10, 40); index > 0; index--) {
+      const key = pick(keys);
+      switch (int(0, 5)) {
+        case 0:
+          code.push(`${name}.enterScope();`);
+          scopes.push(new Map());
+          break;
+        case 1:
+          code.push(`${name}.exitScope();`);
+          scopes.pop();
+          break;
+        case 2:
+        case 3: {
+          const value = int(-1000, 1000);
+          code.push(`${name}.define("${key}", ${value});`);
+          if (scopes.length === 0) scopes.push(new Map());
+          scopes[scopes.length - 1]!.set(key, value);
+          break;
+        }
+        case 4: {
+          let found: number | null = null;
+          for (let i = scopes.length - 1; i >= 0 && found === null; i--) {
+            if (scopes[i]!.has(key)) found = scopes[i]!.get(key)!;
+          }
+          code.push(
+            `match (${name}.lookup("${key}")) { Option<int>.Some(v) => printf("lookup=%d\\n", v), Option<int>.None => printf("lookup=none\\n"), }`,
+          );
+          output.push(found === null ? "lookup=none" : `lookup=${found}`);
+          break;
+        }
+        default:
+          code.push(
+            `printf("current=%d\\n", cast<int>(${name}.isDefinedInCurrentScope("${key}")));`,
+          );
+          output.push(
+            `current=${Number(scopes.length > 0 && scopes[scopes.length - 1]!.has(key))}`,
+          );
+          break;
+      }
+    }
+    code.push(`${name}.destroy();`);
+    return {
+      imports: [
+        'import [Option] from "std/option.bpl";',
+        'import [ScopeStack] from "std/scope_stack.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -6717,6 +6950,8 @@ export function generateStdlibProgram(
     iterBlock,
     semverBlock,
     mathBlock,
+    resultBlock,
+    scopeStackBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
