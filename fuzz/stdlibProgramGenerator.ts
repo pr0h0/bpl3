@@ -4169,6 +4169,272 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/bits` helpers (and the integer intrinsics behind them) on BigInt. */
+  const bitOpsBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const M64 = (1n << 64n) - 1n;
+    const M32 = (1n << 32n) - 1n;
+    const value64 = (): bigint =>
+      pick([
+        () => 0n,
+        () => M64,
+        () => 1n << BigInt(int(0, 63)),
+        () => (1n << BigInt(int(0, 63))) - 1n,
+        () => BigInt.asUintN(64, BigInt(int(-99999, 99999)) * 2654435761n),
+        () => BigInt(int(0, 255)),
+      ])();
+    const pop = (v: bigint) => v.toString(2).replace(/0/g, "").length;
+    const clz = (v: bigint, w: number) =>
+      v === 0n ? w : w - v.toString(2).length;
+    const ctz = (v: bigint, w: number) => {
+      if (v === 0n) return w;
+      let n = 0;
+      while (((v >> BigInt(n)) & 1n) === 0n) n++;
+      return n;
+    };
+    const rotl = (v: bigint, c: number, w: number) => {
+      const s = BigInt(((c % w) + w) % w);
+      const mask = (1n << BigInt(w)) - 1n;
+      return s === 0n ? v : ((v << s) | (v >> (BigInt(w) - s))) & mask;
+    };
+    const swap = (v: bigint, w: number) => {
+      let out = 0n;
+      for (let i = 0; i < w / 8; i++)
+        out = (out << 8n) | ((v >> BigInt(8 * i)) & 255n);
+      return out;
+    };
+    const reverse = (v: bigint, w: number) =>
+      BigInt(
+        `0b${v.toString(2).padStart(w, "0").split("").reverse().join("")}`,
+      );
+    const mask = (w: number) =>
+      w <= 0 ? 0n : w >= 64 ? M64 : (1n << BigInt(w)) - 1n;
+    const ul = (v: bigint) => `cast<ulong>(${v})`;
+    for (let index = int(2, 5); index > 0; index--) {
+      const v = value64();
+      const v32 = v & M32;
+      const name = fresh("v");
+      code.push(
+        `local ${name}: ulong = ${int(0, 1) === 0 ? ul(v) : `cast<ulong>(${v >> 32n}) << cast<ulong>(32) | cast<ulong>(${v & M32})`};`,
+        `local w${name}: uint = cast<uint>(${name});`,
+        `printf("count=%d %d %d %d %d %d %d %d\\n", Bits.popCount64(${name}), Bits.popCount32(w${name}), Bits.leadingZeros64(${name}), Bits.leadingZeros32(w${name}), Bits.trailingZeros64(${name}), Bits.trailingZeros32(w${name}), Bits.parity64(${name}), Bits.parity32(w${name}));`,
+      );
+      output.push(
+        `count=${pop(v)} ${pop(v32)} ${clz(v, 64)} ${clz(v32, 32)} ${ctz(v, 64)} ${ctz(v32, 32)} ${pop(v) & 1} ${pop(v32) & 1}`,
+      );
+      const count = pick([
+        0,
+        1,
+        31,
+        32,
+        33,
+        63,
+        64,
+        65,
+        -1,
+        -33,
+        int(-200, 200),
+      ]);
+      code.push(
+        `printf("rot=%lu %lu %u %u\\n", Bits.rotateLeft64(${name}, ${count}), Bits.rotateRight64(${name}, ${count}), Bits.rotateLeft32(w${name}, ${count}), Bits.rotateRight32(w${name}, ${count}));`,
+        `printf("swap=%lu %u %lu %u\\n", Bits.byteSwap64(${name}), Bits.byteSwap32(w${name}), Bits.reverseBits64(${name}), Bits.reverseBits32(w${name}));`,
+        `printf("bit=%d %d %d %d %lu %d\\n", cast<int>(Bits.isPowerOfTwo64(${name})), Bits.highestBit64(${name}), Bits.highestBit32(w${name}), Bits.lowestBit64(${name}), Bits.isolateLowest64(${name}), Bits.lowestBit32(w${name}));`,
+      );
+      output.push(
+        `rot=${rotl(v, count, 64)} ${rotl(v, -count, 64)} ${rotl(v32, count, 32)} ${rotl(v32, -count, 32)}`,
+        `swap=${swap(v, 64)} ${swap(v32, 32)} ${reverse(v, 64)} ${reverse(v32, 32)}`,
+        `bit=${Number(v !== 0n && (v & (v - 1n)) === 0n)} ${63 - clz(v, 64)} ${31 - clz(v32, 32)} ${v === 0n ? -1 : ctz(v, 64)} ${v & -v & M64} ${v32 === 0n ? -1 : ctz(v32, 32)}`,
+      );
+      const offset = pick([-1, 0, 1, int(0, 63), 63, 64]);
+      const width = pick([-1, 0, 1, int(1, 64), 64, 65]);
+      const field = value64();
+      const index = pick([-1, 0, int(0, 63), 63, 64]);
+      const inRange = offset >= 0 && offset < 64 && width > 0;
+      const fieldMask = (mask(width) << BigInt(Math.max(0, offset))) & M64;
+      const bitOk = index >= 0 && index < 64;
+      const bit = 1n << BigInt(Math.max(0, index));
+      code.push(
+        `printf("field=%lu %lu %lu\\n", Bits.mask64(${width}), Bits.extract64(${name}, ${offset}, ${width}), Bits.insert64(${name}, ${offset}, ${width}, ${ul(field)}));`,
+        `printf("set=%d %lu %lu %lu\\n", cast<int>(Bits.testBit64(${name}, ${index})), Bits.setBit64(${name}, ${index}), Bits.clearBit64(${name}, ${index}), Bits.toggleBit64(${name}, ${index}));`,
+      );
+      output.push(
+        `field=${mask(width)} ${inRange ? (v >> BigInt(offset)) & mask(width) : 0n} ${inRange ? (v & ~fieldMask & M64) | ((field << BigInt(offset)) & fieldMask) : v}`,
+        `set=${Number(bitOk && ((v >> BigInt(index)) & 1n) === 1n)} ${bitOk ? v | bit : v} ${bitOk ? v & ~bit & M64 : v} ${bitOk ? v ^ bit : v}`,
+      );
+      const extendWidth = pick([0, 1, 8, int(1, 63), 64]);
+      const extended =
+        extendWidth <= 0 || extendWidth >= 64
+          ? BigInt.asIntN(64, v)
+          : BigInt.asIntN(extendWidth, v & mask(extendWidth));
+      const gray = v ^ (v >> 1n);
+      const binaryWidth = pick([0, 1, 5, int(1, 64), 64, 70]);
+      const shownWidth = Math.min(64, Math.max(1, binaryWidth));
+      code.push(
+        `local text${name}: string = Bits.toBinary64(${name}, ${binaryWidth});`,
+        `printf("misc=%ld %lu %lu %lu %s\\n", Bits.signExtend64(${name}, ${extendWidth}), Bits.toGray64(${name}), Bits.fromGray64(Bits.toGray64(${name})), Bits.interleave(w${name}, cast<uint>(${name} >> cast<ulong>(32))), text${name});`,
+        `free(cast<*void>(text${name}));`,
+      );
+      let morton = 0n;
+      for (let i = 0n; i < 32n; i++) {
+        morton |= ((v32 >> i) & 1n) << (2n * i);
+        morton |= (((v >> 32n) >> i) & 1n) << (2n * i + 1n);
+      }
+      output.push(
+        `misc=${extended} ${gray} ${v} ${morton} ${(v & mask(shownWidth)).toString(2).padStart(shownWidth, "0")}`,
+      );
+      if (v <= 1n << 63n) {
+        let next = 1n;
+        while (next < v) next <<= 1n;
+        code.push(`printf("next=%lu\\n", Bits.nextPowerOfTwo64(${name}));`);
+        output.push(`next=${next}`);
+      } else {
+        code.push(
+          `try { Bits.nextPowerOfTwo64(${name}); } catch (e: string) { printf("%s\\n", e); }`,
+        );
+        output.push("Bits.nextPowerOfTwo64 overflow");
+      }
+    }
+    return {
+      imports: [
+        'import [Bits] from "std/bits.bpl";',
+        'import [free] from "std/c.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/binary` cursors against a byte array model. */
+  const binaryBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const size = int(0, 24);
+    const bytes = Array<number>(size).fill(0);
+    let writeAt = 0;
+    const name = fresh("buf");
+    code.push(
+      `local ${name}: u8[${Math.max(1, size)}];`,
+      `loop (local i: int = 0; i < ${Math.max(1, size)}; i = i + 1) { ${name}[i] = cast<u8>(0); }`,
+      `local w${name}: ByteWriter = ByteWriter.new(&${name}[0], ${size});`,
+    );
+    const widthCall: Record<number, string> = {
+      1: "U8",
+      2: "U16",
+      4: "U32",
+      8: "U64",
+    };
+    const cType: Record<number, string> = {
+      1: "u8",
+      2: "u16",
+      4: "u32",
+      8: "u64",
+    };
+    for (let index = int(3, 12); index > 0; index--) {
+      const width = int(0, 9);
+      const little = int(0, 1) === 1;
+      const limit =
+        width >= 8 ? 1n << 64n : 1n << BigInt(8 * Math.max(0, width));
+      // Values one past the range only exist below eight bytes.
+      const value =
+        width < 8 && int(0, 4) === 0
+          ? limit + BigInt(int(0, 3))
+          : BigInt.asUintN(64, BigInt(int(0, 1 << 30)) * 2654435761n) % limit;
+      switch (int(0, 4)) {
+        case 0: {
+          const position = int(-1, size + 1);
+          const ok = position >= 0 && position <= size;
+          if (ok) writeAt = position;
+          code.push(
+            `printf("seek=%d %d\\n", cast<int>(w${name}.seek(${position})), w${name}.position());`,
+          );
+          output.push(`seek=${Number(ok)} ${writeAt}`);
+          break;
+        }
+        case 1: {
+          const count = int(-1, 4);
+          const ok = count >= 0 && count <= size - writeAt;
+          if (ok) writeAt += count;
+          code.push(
+            `printf("skip=%d %d\\n", cast<int>(w${name}.skip(${count})), w${name}.remaining());`,
+          );
+          output.push(`skip=${Number(ok)} ${size - writeAt}`);
+          break;
+        }
+        default: {
+          const ok =
+            width >= 1 &&
+            width <= 8 &&
+            width <= size - writeAt &&
+            (width === 8 ? value < 1n << 64n : value < limit);
+          const stored = BigInt.asUintN(64, value);
+          if (ok) {
+            for (let i = 0; i < width; i++) {
+              const shift = BigInt(8 * (little ? i : width - 1 - i));
+              bytes[writeAt + i] = Number((stored >> shift) & 255n);
+            }
+            writeAt += width;
+          }
+          const typed = widthCall[width];
+          code.push(
+            typed !== undefined && BigInt.asUintN(8 * width, value) === value
+              ? `printf("put=%d\\n", cast<int>(w${name}.write${typed}${width === 1 ? "" : little ? "LE" : "BE"}(cast<${cType[width]}>(${value}))));`
+              : `printf("put=%d\\n", cast<int>(w${name}.writeUnsigned(cast<u64>(${stored}), ${width}, ${little})));`,
+          );
+          output.push(`put=${Number(ok)}`);
+          break;
+        }
+      }
+    }
+    code.push(
+      `printf("bytes=");`,
+      `loop (local i: int = 0; i < ${size}; i = i + 1) { printf("%02x", cast<int>(${name}[i])); }`,
+      `printf("\\n");`,
+      `local r${name}: ByteReader = ByteReader.new(&${name}[0], ${size});`,
+    );
+    output.push(
+      `bytes=${bytes.map((b) => b.toString(16).padStart(2, "0")).join("")}`,
+    );
+    let readAt = 0;
+    for (let index = int(3, 10); index > 0; index--) {
+      const width = int(0, 9);
+      const little = int(0, 1) === 1;
+      if (int(0, 4) === 0) {
+        const position = int(-1, size + 1);
+        if (position >= 0 && position <= size) readAt = position;
+        code.push(`${`r${name}`}.seek(${position});`);
+        continue;
+      }
+      const ok = width >= 1 && width <= 8 && width <= size - readAt;
+      let value = 0n;
+      if (ok) {
+        for (let i = 0; i < width; i++) {
+          const shift = BigInt(8 * (little ? i : width - 1 - i));
+          value |= BigInt(bytes[readAt + i]!) << shift;
+        }
+        readAt += width;
+      }
+      const typed = widthCall[width];
+      const call =
+        typed !== undefined
+          ? `r${name}.read${typed}${width === 1 ? "" : little ? "LE" : "BE"}()`
+          : `r${name}.readUnsigned(${width}, ${little})`;
+      const type = typed !== undefined ? cType[width]! : "u64";
+      code.push(
+        `match (${call}) { Option<${type}>.Some(x) => printf("get=%lu %d\\n", cast<u64>(x), r${name}.position()), Option<${type}>.None => printf("get=none %d\\n", r${name}.position()), }`,
+      );
+      output.push(ok ? `get=${value} ${readAt}` : `get=none ${readAt}`);
+    }
+    return {
+      imports: [
+        'import [ByteReader], [ByteWriter] from "std/binary.bpl";',
+        'import [Option] from "std/option.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   // Keyed by name so that `only` can select blocks.
   const blocks: Record<string, () => Block> = {
     stringBlock,
@@ -4207,6 +4473,8 @@ export function generateStdlibProgram(
     iniBlock,
     tableBlock,
     graphBlock,
+    bitOpsBlock,
+    binaryBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
