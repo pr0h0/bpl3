@@ -1,0 +1,8 @@
+/notes
+/notes.ll
+/notes.sqlite
+/notes.sqlite-*
+/bpl_modules/
+/.env
+/storage/
+/public/storage

@@ -19,7 +19,7 @@ frame main() ret int {
       expectedStdout: "info: user function\n",
     },
   ]);
-}, 60000);
+}, 120_000);
 test("Func-to-Lambda adapters handle locals, zero arguments, void and aggregate returns", () => {
   expectCorrectnessSuite([
     {

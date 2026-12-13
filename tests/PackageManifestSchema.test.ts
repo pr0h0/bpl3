@@ -208,6 +208,7 @@ describe("Package manifest JSON schema", () => {
     const packageManifestPaths = trackedPackageManifestPaths();
 
     expect(packageManifestPaths).toContain("packages/bpl-express/bpl.json");
+    expect(packageManifestPaths).toContain("packages/bpl-laravel/bpl.json");
     expect(packageManifestPaths).toContain(
       "examples/package_transitive_dependency/app/bpl.json",
     );

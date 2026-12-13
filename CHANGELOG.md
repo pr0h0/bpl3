@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   bounds, null-pointer and stack-depth checks (rule R-FN-11, BUG-822).
 - `@[nsw]` function attribute: signed integer arithmetic in the function is
   emitted with LLVM `nsw` and overflow there is undefined, so `int` loop
-  indexes no longer need a sign extension per access (rule R-FN-14, BUG-828).
+  indexes no longer need a sign extension per access (rule R-FN-14, BUG-967).
 - `@[noalias]` on pointer parameters emits LLVM `noalias` (rule R-FN-13,
   BUG-825), with the new diagnostic `BPL_FUNCTION_ATTRIBUTE_PARAMETER_INVALID`.
 - Target constants `__TARGET_WASM__`, `__TARGET_LINUX__`, `__TARGET_MACOS__`,
@@ -28,6 +28,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- `--debug` describes tuples, enums, slices, aliases, variadic parameters and
+  pointers to specs correctly, shows enum variants by name, and no longer
+  crashes on arrays of tuples (BUG-921, BUG-922).
+- `--cache --jobs N` links programs that use generic code across modules and
+  catches exceptions thrown by other modules by their right type, and
+  `bpl run --cache` prints only the program's output (BUG-917..919).
 - Freestanding wasm `malloc` grows linear memory and returns null when it
   cannot, and `free` makes blocks reusable (BUG-821).
 - wasm feature flags such as `--clang-flag -msimd128` reach the per-function

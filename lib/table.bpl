@@ -77,8 +77,12 @@ struct Table {
         this.rows.push(row);
     }
 
-    # Sets the alignment of `column` (TABLE_ALIGN_LEFT/RIGHT/CENTER).
+    # Sets the alignment of `column` (TABLE_ALIGN_LEFT/RIGHT/CENTER); throws
+    # for a negative column.
     frame setAlignment(this: *Table, column: int, alignment: int) {
+        if (column < 0) {
+            throw "Table: column must not be negative";
+        }
         loop (this.alignments.length <= column) {
             this.alignments.push(TABLE_ALIGN_LEFT);
         }

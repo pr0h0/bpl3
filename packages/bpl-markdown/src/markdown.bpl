@@ -1,5 +1,6 @@
 # Markdown to HTML (CommonMark/GFM subset). Output is safe to embed: raw
-# HTML is escaped and link/image URLs with unsafe schemes are replaced.
+# HTML is escaped and link/image URLs with unsafe schemes are replaced,
+# unless `allow_html` passes trusted raw HTML through.
 
 import [Array] from "std/array.bpl";
 import [String] from "std/string.bpl";
@@ -19,11 +20,18 @@ struct MarkdownOptions {
     nofollow: bool,
     # Nesting limit for block quotes and lists (1 to 64).
     max_depth: int,
+    # Passes raw HTML through as CommonMark does (HTML blocks and inline
+    # tags, comments, declarations and CDATA). Only for trusted text.
+    allow_html: bool,
+    # Renders ~~text~~ as <del> (GFM); false leaves the tildes as text.
+    strikethrough: bool,
     frame defaults() ret MarkdownOptions {
         local options: MarkdownOptions;
         options.heading_ids = false;
         options.nofollow = false;
         options.max_depth = 16;
+        options.allow_html = false;
+        options.strikethrough = true;
         return options;
     }
 }
@@ -354,6 +362,12 @@ struct Markdown {
     }
     # Whether `line` starts a block that ends a paragraph.
     frame interrupts(this: *Markdown, line: string) ret bool {
+        if (this.options.allow_html) {
+            local kind: int = Markdown.htmlBlockStart(line);
+            if ((kind > 0) && (kind < 7)) {
+                return true;
+            }
+        }
         local fence: char = cast<char>(0);
         if ((Markdown.headingLevel(line) > 0) || (Markdown.fenceLength(line, &fence) > 0) || Markdown.isBreak(line) || Markdown.isQuote(line)) {
             return true;
@@ -386,6 +400,13 @@ struct Markdown {
                 i = this.indentedCode(lines, i);
                 continue;
             }
+            if (this.options.allow_html) {
+                local kind: int = Markdown.htmlBlockStart(line);
+                if (kind > 0) {
+                    i = this.htmlBlock(lines, i, kind);
+                    continue;
+                }
+            }
             local level: int = Markdown.headingLevel(line);
             if (level > 0) {
                 this.heading(line, level);
@@ -416,6 +437,284 @@ struct Markdown {
             i = this.paragraph(lines, i, tight);
         }
     }
+    # ---- raw HTML (allow_html) ---------------------------------------------
+
+    # Whether `text` at `at` starts with `word`, ignoring ASCII case.
+    frame startsWithNoCase(text: string, at: long, word: string) ret bool {
+        loop (local i: long = 0; word[i] != 0; i = i + 1) {
+            local c: char = text[at + i];
+            if ((c >= 'A') && (c <= 'Z')) {
+                c = cast<char>(c + 32);
+            }
+            if (c != word[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    # Whether `line` contains `word`, ignoring ASCII case.
+    frame containsNoCase(line: string, word: string) ret bool {
+        loop (local i: long = 0; line[i] != 0; i = i + 1) {
+            if (Markdown.startsWithNoCase(line, i, word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # The CommonMark HTML block kind (1-7) a line starts, or 0.
+    frame htmlBlockStart(line: string) ret int {
+        if (mdIndent(line) >= 4) {
+            return 0;
+        }
+        local i: long = 0;
+        loop (mdIsSpace(line[i])) {
+            i = i + 1;
+        }
+        if (line[i] != '<') {
+            return 0;
+        }
+        local raw: string[4] = ["script", "pre", "style", "textarea"];
+        loop (local k: int = 0; k < 4; k = k + 1) {
+            if (Markdown.startsWithNoCase(line, i + 1, raw[k])) {
+                local after: char = line[(i + 1) + strlen(raw[k])];
+                if ((after == 0) || (after == '>') || mdIsSpace(after)) {
+                    return 1;
+                }
+            }
+        }
+        if (Markdown.startsWithNoCase(line, i, "<!--")) {
+            return 2;
+        }
+        if (line[i + 1] == '?') {
+            return 3;
+        }
+        if (Markdown.startsWithNoCase(line, i, "<![cdata[")) {
+            return 5;
+        }
+        if ((line[i + 1] == '!') && (((line[i + 2] >= 'a') && (line[i + 2] <= 'z')) || ((line[i + 2] >= 'A') && (line[i + 2] <= 'Z')))) {
+            return 4;
+        }
+        local nameStart: long = i + 1;
+        if (line[nameStart] == '/') {
+            nameStart = nameStart + 1;
+        }
+        local nameEnd: long = nameStart;
+        loop (mdIsAlnum(line[nameEnd]) && (cast<u8>(line[nameEnd]) < cast<u8>(128))) {
+            nameEnd = nameEnd + 1;
+        }
+        if (nameEnd > nameStart) {
+            local after: char = line[nameEnd];
+            if ((after == 0) || (after == '>') || mdIsSpace(after) || ((after == '/') && (line[nameEnd + 1] == '>'))) {
+                local name: string = mdCopy(line, nameStart, nameEnd);
+                loop (local k: long = 0; name[k] != 0; k = k + 1) {
+                    if ((name[k] >= 'A') && (name[k] <= 'Z')) {
+                        name[k] = cast<char>(name[k] + 32);
+                    }
+                }
+                local known: bool = Markdown.isBlockTag(name);
+                free(cast<*void>(name));
+                if (known) {
+                    return 6;
+                }
+            }
+        }
+        # Kind 7: one complete open or closing tag alone on the line.
+        local tag: long = Markdown.rawTag(line, i, strlen(line));
+        if (tag > 0) {
+            local rest: long = tag;
+            loop (mdIsSpace(line[rest])) {
+                rest = rest + 1;
+            }
+            if (line[rest] == 0) {
+                local nameAt: long = i + 1;
+                if (line[nameAt] == '/') {
+                    nameAt = nameAt + 1;
+                }
+                loop (local k: int = 0; k < 4; k = k + 1) {
+                    if (Markdown.startsWithNoCase(line, nameAt, raw[k]) && !mdIsAlnum(line[nameAt + strlen(raw[k])]) && (line[nameAt + strlen(raw[k])] != '-')) {
+                        return 0;
+                    }
+                }
+                return 7;
+            }
+        }
+        return 0;
+    }
+
+    frame isBlockTag(name: string) ret bool {
+        local tags: string[62] = ["address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"];
+        loop (local k: int = 0; k < 62; k = k + 1) {
+            local a: string = tags[k];
+            local j: int = 0;
+            loop ((a[j] != 0) && (a[j] == name[j])) {
+                j = j + 1;
+            }
+            if ((a[j] == 0) && (name[j] == 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # Writes an HTML block through unchanged; returns the next line.
+    frame htmlBlock(this: *Markdown, lines: *Array<string>, first: int, kind: int) ret int {
+        local i: int = first;
+        loop (i < lines.len()) {
+            local line: string = lines.get(i);
+            if ((kind >= 6) && mdBlank(line)) {
+                break;
+            }
+            this.out.append(line);
+            this.out.appendChar('\n');
+            i = i + 1;
+            local ends: bool = false;
+            if (kind == 1) {
+                ends = Markdown.containsNoCase(line, "</script>") || Markdown.containsNoCase(line, "</pre>") || Markdown.containsNoCase(line, "</style>") || Markdown.containsNoCase(line, "</textarea>");
+            } else if (kind == 2) {
+                ends = Markdown.containsNoCase(line, "-->");
+            } else if (kind == 3) {
+                ends = Markdown.containsNoCase(line, "?>");
+            } else if (kind == 4) {
+                ends = Markdown.containsNoCase(line, ">");
+            } else if (kind == 5) {
+                ends = Markdown.containsNoCase(line, "]]>");
+            }
+            if (ends) {
+                break;
+            }
+        }
+        return i;
+    }
+
+    # The end of a CommonMark open or closing tag at `open`, or -1.
+    frame rawTag(text: string, open: long, end: long) ret long {
+        local i: long = open + 1;
+        local closing: bool = (i < end) && (text[i] == '/');
+        if (closing) {
+            i = i + 1;
+        }
+        if ((i >= end) || !(((text[i] >= 'a') && (text[i] <= 'z')) || ((text[i] >= 'A') && (text[i] <= 'Z')))) {
+            return -1;
+        }
+        loop ((i < end) && ((mdIsAlnum(text[i]) && (cast<u8>(text[i]) < cast<u8>(128))) || (text[i] == '-'))) {
+            i = i + 1;
+        }
+        if (closing) {
+            loop ((i < end) && (mdIsSpace(text[i]) || (text[i] == '\n'))) {
+                i = i + 1;
+            }
+            if ((i < end) && (text[i] == '>')) {
+                return i + 1;
+            }
+            return -1;
+        }
+        loop {
+            local spaced: long = i;
+            loop ((i < end) && (mdIsSpace(text[i]) || (text[i] == '\n'))) {
+                i = i + 1;
+            }
+            if (i >= end) {
+                return -1;
+            }
+            if (text[i] == '>') {
+                return i + 1;
+            }
+            if ((text[i] == '/') && ((i + 1) < end) && (text[i + 1] == '>')) {
+                return i + 2;
+            }
+            # An attribute needs whitespace before it.
+            if ((i == spaced) || !(((text[i] >= 'a') && (text[i] <= 'z')) || ((text[i] >= 'A') && (text[i] <= 'Z')) || (text[i] == '_') || (text[i] == ':'))) {
+                return -1;
+            }
+            loop ((i < end) && ((mdIsAlnum(text[i]) && (cast<u8>(text[i]) < cast<u8>(128))) || (text[i] == '_') || (text[i] == '.') || (text[i] == ':') || (text[i] == '-'))) {
+                i = i + 1;
+            }
+            local beforeValue: long = i;
+            loop ((i < end) && (mdIsSpace(text[i]) || (text[i] == '\n'))) {
+                i = i + 1;
+            }
+            if ((i < end) && (text[i] == '=')) {
+                i = i + 1;
+                loop ((i < end) && (mdIsSpace(text[i]) || (text[i] == '\n'))) {
+                    i = i + 1;
+                }
+                if (i >= end) {
+                    return -1;
+                }
+                local quote: char = text[i];
+                if ((quote == '"') || (quote == '\'')) {
+                    i = i + 1;
+                    loop ((i < end) && (text[i] != quote)) {
+                        i = i + 1;
+                    }
+                    if (i >= end) {
+                        return -1;
+                    }
+                    i = i + 1;
+                } else {
+                    local valueStart: long = i;
+                    loop ((i < end) && !mdIsSpace(text[i]) && (text[i] != '\n') && (text[i] != '"') && (text[i] != '\'') && (text[i] != '=') && (text[i] != '<') && (text[i] != '>') && (text[i] != '`')) {
+                        i = i + 1;
+                    }
+                    if (i == valueStart) {
+                        return -1;
+                    }
+                }
+            } else {
+                i = beforeValue;
+            }
+        }
+        return -1;
+    }
+
+    # The end of inline raw HTML at `open` (a tag, comment, processing
+    # instruction, declaration or CDATA section), or -1.
+    frame rawHtml(text: string, open: long, end: long) ret long {
+        local tag: long = Markdown.rawTag(text, open, end);
+        if (tag > 0) {
+            return tag;
+        }
+        local close: string = nullptr;
+        local scanFrom: long = open;
+        if (Markdown.startsWithNoCase(text, open, "<!--")) {
+            # <!--> and <!---> are complete comments.
+            if (((open + 4) < end) && (text[open + 4] == '>')) {
+                return open + 5;
+            }
+            if (((open + 5) < end) && (text[open + 4] == '-') && (text[open + 5] == '>')) {
+                return open + 6;
+            }
+            close = "-->";
+            scanFrom = open + 4;
+        } else if (((open + 1) < end) && (text[open + 1] == '?')) {
+            close = "?>";
+            scanFrom = open + 2;
+        } else if (Markdown.startsWithNoCase(text, open, "<![cdata[")) {
+            close = "]]>";
+            scanFrom = open + 9;
+        } else if (((open + 2) < end) && (text[open + 1] == '!') && (((text[open + 2] >= 'a') && (text[open + 2] <= 'z')) || ((text[open + 2] >= 'A') && (text[open + 2] <= 'Z')))) {
+            close = ">";
+            scanFrom = open + 2;
+        } else {
+            return -1;
+        }
+        local width: long = strlen(close);
+        loop (local i: long = scanFrom; (i + width) <= end; i = i + 1) {
+            local matched: bool = true;
+            loop (local k: long = 0; matched && (k < width); k = k + 1) {
+                if (text[i + k] != close[k]) {
+                    matched = false;
+                }
+            }
+            if (matched) {
+                return i + width;
+            }
+        }
+        return -1;
+    }
+
     frame codeFence(this: *Markdown, lines: *Array<string>, first: int, fence: char, size: int) ret int {
         local opener: string = lines.get(first);
         local indent: int = mdIndent(opener);
@@ -672,6 +971,9 @@ struct Markdown {
     }
     frame startsBlock(this: *Markdown, line: string) ret bool {
         local fence: char = cast<char>(0);
+        if (this.options.allow_html && (Markdown.htmlBlockStart(line) > 0)) {
+            return true;
+        }
         return (Markdown.headingLevel(line) > 0) || (Markdown.fenceLength(line, &fence) > 0) || Markdown.isBreak(line) || Markdown.isQuote(line) || Markdown.listMarker(line).valid || (mdIndent(line) >= 4);
     }
     frame trimNewline(this: *Markdown) {
@@ -1314,11 +1616,21 @@ struct Markdown {
                     i = after;
                     continue;
                 }
+                if (this.options.allow_html) {
+                    local raw: long = Markdown.rawHtml(text, i, end);
+                    if (raw > 0) {
+                        loop (i < raw) {
+                            this.out.appendChar(text[i]);
+                            i = i + 1;
+                        }
+                        continue;
+                    }
+                }
                 this.out.append("&lt;");
                 i = i + 1;
                 continue;
             }
-            if ((c == '*') || (c == '_') || (c == '~')) {
+            if ((c == '*') || (c == '_') || ((c == '~') && this.options.strikethrough)) {
                 local run: long = 0;
                 loop (((i + run) < end) && (text[i + run] == c)) {
                     run = run + 1;

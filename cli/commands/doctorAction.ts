@@ -194,6 +194,11 @@ function createDoctorReport(
       WASM_RUNTIME_HINT,
     ),
     checkFile(
+      "WebAssembly formatting runtime",
+      path.join(bplHome, "lib", "runtime_wasm_format.c"),
+      WASM_RUNTIME_HINT,
+    ),
+    checkFile(
       "Hosted WebAssembly runtime IR",
       path.join(bplHome, "lib", "runtime_wasm_host.ll"),
       WASM_RUNTIME_HINT,

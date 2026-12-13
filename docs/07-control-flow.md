@@ -683,7 +683,8 @@ match (pair) {
 
 ### Pattern Guards
 
-Add conditional logic to patterns with `if`:
+Add conditional logic to any pattern with `if`. A guard runs only when its
+pattern matches, and when it is false the next arm is tried:
 
 ```bpl
 match (n) {
@@ -691,6 +692,13 @@ match (n) {
     x if x == 0 => printf("Zero\n"),
     x if x > 0 && x < 100 => printf("Small positive\n"),
     _ => printf("Large positive\n"),
+};
+
+# Guards on literals and on `_`
+match (n) {
+    0 if strict => printf("Zero is not allowed\n"),
+    _ if verbose => printf("Checked %d\n", n),
+    _ => {},
 };
 
 # Complex guards with tuple patterns
@@ -1165,40 +1173,40 @@ try {
 # Caught
 ```
 
-### Capturing Variables
+### Variables in Deferred Code
 
-Deferred statements capture variables from their surrounding scope. Arguments to function calls in `defer` are evaluated immediately (by value), similar to Go.
+Deferred code works on the variables of its surrounding scope directly. It
+reads their values when it runs, at scope exit, not when the `defer`
+statement is reached:
 
 ```bpl
 local i: int = 0;
-defer printf("%d\n", i); # Captures i=0
+defer printf("%d\n", i);
 i = 1;
-# Output: 0
+# Output: 1
 ```
 
-Because the block runs against those copies, a write to a variable declared
-outside it would be discarded rather than reaching the variable it names. Such
-a write is rejected (`BPL_CAPTURED_VALUE_ASSIGNED`):
+So a cleanup call deferred right after a declaration sees everything that
+happened to the value since:
+
+```bpl
+local names: Array<string> = Array<string>.new(1);
+defer names.destroy();   # frees the storage the array has at scope exit
+names.push("a");
+names.push("b");         # may reallocate; destroy() still frees the new buffer
+```
+
+Assignments in deferred code reach the variables they name:
 
 ```bpl
 local done: bool = false;
-defer { done = true; }   # error: cannot assign to 'done' inside a defer block
+defer { done = true; }   # runs at scope exit and updates 'done'
 ```
 
-Capture a pointer and write through it to change the original:
-
-```bpl
-local done: bool = false;
-local donePtr: *bool = &done;
-defer { *donePtr = true; }   # runs at scope exit and updates 'done'
-```
-
-Writing through a pointer or a slice element, assigning to a global, and
-assigning to the block's own locals are all allowed. A slice borrows its
-backing storage, so `deferred_slice[0] = value` reaches the array the caller
-owns; a captured fixed array is a copy, so writing to its elements is rejected. A `return` value is evaluated before deferred code
-runs, so a deferred write through a pointer does not change the value already
-returned.
+A `return` value is evaluated before deferred code runs, so a deferred write
+does not change the value already returned. Deferred code also runs while an
+exception unwinds, before the handler starts, so the variables it uses are
+still live then.
 
 ## Next Steps
 

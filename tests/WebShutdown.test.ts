@@ -6,6 +6,35 @@ import { createServer } from "node:net";
 import { request } from "node:http";
 import { makeRepoTempDir } from "./helpers/repoTempDir";
 
+import { native } from "./helpers/webPackages";
+
+test.skipIf(process.platform !== "linux")(
+  "an invalid HTTP listener host throws before opening a socket",
+  () => {
+    native(`
+import [App] from "bpl-express";
+import strcmp from "std/c.bpl";
+extern close(fd: int) ret int;
+
+frame main() ret int {
+    local app: App = App.new();
+    local owner: *App = &app;
+    defer owner.destroy();
+    try {
+        close(app.open(0, nullptr));
+        return 1;
+    } catch (message: string) {
+        if (strcmp(message, "Invalid listen host") != 0) {
+            return 2;
+        }
+    }
+    return close(app.open(0, "127.0.0.1"));
+}
+`);
+  },
+  90_000,
+);
+
 test.skipIf(process.platform !== "linux")(
   "HTTP shutdown drains active responses, cleans workers, and bounds stuck handlers",
   async () => {

@@ -2,6 +2,14 @@ import * as AST from "../../../common/AST";
 
 const FRAME_POINTER_ATTRIBUTE = `"frame-pointer"="all"`;
 
+/**
+ * LLVM may rewrite code into calls to other C functions: `printf("x\\n")` to
+ * `puts`, or a chain of comparisons to `memcmp`. The wasm runtime has only some
+ * of them, and takes 64-bit sizes where C on wasm32 takes 32 bits, so such a
+ * call does not link or traps.
+ */
+const NO_BUILTINS_ATTRIBUTE = `"no-builtins"`;
+
 const LLVM_FUNCTION_ATTRIBUTE_MAP = new Map([
   ["inline", "inlinehint"],
   ["always_inline", "alwaysinline"],
@@ -49,6 +57,11 @@ export class FunctionAttributeGroups {
     }
   }
 
+  /** The attributes of a function the compiler writes itself, as ` #0`. */
+  defaultReference(): string {
+    return this.defaultGroupId === undefined ? "" : ` #${this.defaultGroupId}`;
+  }
+
   getFunctionGroupId(decl: AST.FunctionDecl): number | undefined {
     if (!decl.attributes || decl.attributes?.length === 0) {
       return this.defaultGroupId;
@@ -82,7 +95,12 @@ export class FunctionAttributeGroups {
       new Set(
         (decl.attributes ?? [])
           .map((attr) => LLVM_FUNCTION_ATTRIBUTE_MAP.get(attr.name))
-          .filter((attr): attr is string => !!attr),
+          .filter((attr): attr is string => !!attr)
+          // LLVM rejects `optnone` without `noinline`; a function that is
+          // not optimized is not inlined either (BUG-935).
+          .flatMap((attr) =>
+            attr === "optnone" ? [attr, "noinline"] : [attr],
+          ),
       ),
     ).sort();
 
@@ -93,7 +111,10 @@ export class FunctionAttributeGroups {
     return [
       ...(this.preserveFramePointer ? [FRAME_POINTER_ATTRIBUTE] : []),
       ...(this.wasmTargetFeatures.length > 0
-        ? [`"target-features"="${this.wasmTargetFeatures.join(",")}"`]
+        ? [
+            `"target-features"="${this.wasmTargetFeatures.join(",")}"`,
+            NO_BUILTINS_ATTRIBUTE,
+          ]
         : []),
     ];
   }

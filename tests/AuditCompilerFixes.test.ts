@@ -134,6 +134,50 @@ frame main() ret int {
   });
 });
 
+// spec: R-FN-10
+describe("BUG-941: native variadic element types", () => {
+  for (const [kind, parameter] of Object.entries({
+    tuple: "xs: ...(int, bool)",
+    "tuple alias": "xs: ...Duo",
+    function: "xs: ...Func<int>(int)",
+    lambda: "xs: ...Lambda<int>(int)",
+  })) {
+    test(`rejects ${kind} elements`, () => {
+      const result = check(`type Duo = (int, bool);
+frame f(${parameter}, n: int) ret int { return n; }
+${MAIN}`);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED");
+    });
+  }
+
+  test("passes scalars, structs and doubles", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct Pt { x: int, y: long, }
+frame pts(xs: ...Pt, count: int) ret long {
+    local t: long = 0;
+    loop (local i: int = 0; i < count; i = i + 1) { t = t + cast<long>(xs[i].x) * xs[i].y; }
+    return t;
+}
+frame sumS(base: int, xs: ...short, count: int) ret int {
+    local t: int = base;
+    loop (local i: int = 0; i < count; i = i + 1) { t = t * 3 + cast<int>(xs[i]); }
+    return t;
+}
+frame dbl(xs: ...double, count: int) ret double {
+    local t: double = 0.0;
+    loop (local i: int = 0; i < count; i = i + 1) { t = t + xs[i]; }
+    return t;
+}
+frame main() ret int {
+    printf("%ld %d %.2f\\n", pts(Pt { x: 2, y: 5 }, Pt { x: 3, y: 4 }), sumS(1, cast<short>(2), cast<short>(3)), dbl(1.5, 2.25));
+    return 0;
+}
+`);
+    expect(output).toBe("22 18 3.75\n");
+  });
+});
+
 // spec: R-FN-9
 describe("BUG-435: generic spec methods on a constrained type parameter", () => {
   test("binds Self to the parameter, including Self-returning methods", () => {
@@ -356,6 +400,150 @@ frame main() ret int {
   });
 });
 
+// spec: R-STRUCT-8
+describe("BUG-947: array literals of parent pointers", () => {
+  test("convert each child pointer element and keep dynamic dispatch", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct A { n: int, frame get(this: *A) ret int { return this.n; } }
+struct B : A { frame get(this: *B) ret int { return this.n * 10; } }
+struct C : B { frame get(this: *C) ret int { return this.n * 100; } }
+frame main() ret int {
+    local a: A = A { n: 1 };
+    local b: B = B { n: 2 };
+    local c: C = C { n: 3 };
+    local all: *A[3] = [&c, &a, &b];
+    local one: *B[1] = [&c];
+    local sum: int = 0;
+    loop (local i: int = 0; i < 3; i += 1) { sum += all[i].get(); }
+    printf("%d %d\\n", sum, one[0].get());
+    return 0;
+}
+`);
+    expect(output).toBe("321 300\n");
+  });
+
+  test("still reject deeper pointers", () => {
+    const result =
+      check(`struct A { n: int, frame get(this: *A) ret int { return this.n; } }
+struct B : A { }
+frame main() ret int {
+    local b: B = B { n: 2 };
+    local pb: *B = &b;
+    local pp: **A[1] = [&pb];
+    return pp[0].n;
+}
+`);
+    expect(result.status).toBe(1);
+  });
+});
+
+// spec: R-STRUCT-4
+describe("BUG-948: overrides keep the receiver mode", () => {
+  test("rejects a value-receiver override of a pointer method and back", () => {
+    const result =
+      check(`struct P { x: int, frame m(this: *P, a: int) ret int { return this.x + a; } }
+struct C : P { frame m(this: C, a: int) ret int { return this.x - a; } }
+struct Q { x: int, frame n(this: Q) ret int { return this.x; } }
+struct D : Q { frame n(this: *D) ret int { return 2; } }${MAIN}`);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("BPL_METHOD_RECEIVER_TYPE_MISMATCH");
+    expect(result.stderr).toContain(
+      "Override of method 'm' in struct 'C' must take 'this' by pointer",
+    );
+    expect(result.stderr).toContain(
+      "Override of method 'n' in struct 'D' must take 'this' by value",
+    );
+  });
+
+  test("dispatches value-receiver overrides on copies", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct P {
+    x: int,
+    frame m(this: P, a: int) ret int { this.x += 1; return this.x + a; }
+}
+struct C : P {
+    y: int,
+    frame m(this: C, a: int) ret int { this.y += 5; return this.y + a + P.m(this, a); }
+}
+frame main() ret int {
+    local c: C = C { x: 1, y: 2 };
+    local p: *P = &c;
+    printf("%d %d %d\\n", p.m(3), c.x, c.y);
+    return 0;
+}
+`);
+    expect(output).toBe("15 1 2\n");
+  });
+
+  test("still allows another parameter list as an overload", () => {
+    const result =
+      check(`struct P { x: int, frame m(this: *P, a: int) ret int { return this.x + a; } }
+struct C : P { frame m(this: C) ret int { return this.x; } }${MAIN}`);
+    expect(result.status).toBe(0);
+  });
+});
+
+// spec: R-STRUCT-7
+describe("BUG-949: a value receiver carries its struct's vtable", () => {
+  test("calls on it use the method struct's implementations", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct P {
+    frame m1(this: P) ret int { return 1; }
+    frame m3(this: P) ret int { return this.m1(); }
+    frame k(this: P) ret int { local c: P = this; return c.m1(); }
+    frame w(this: *P) ret int { return this.m1(); }
+    frame v(this: P) ret int { return this.w(); }
+}
+struct C : P {
+    frame m1(this: C) ret int { return 2; }
+}
+frame main() ret int {
+    local c: C = C {};
+    local p: *P = &c;
+    local bound: Lambda<int>() = p.m3;
+    printf("%d %d %d %d %d %d %d\\n", c.m3(), p.m3(), c.k(), p.k(), bound(), c.v(), p.w());
+    return 0;
+}
+`);
+    expect(output).toBe("1 1 1 1 1 1 2\n");
+  });
+});
+
+// spec: R-STRUCT-2, R-STRUCT-10
+describe("BUG-950: inherited static methods through generic children", () => {
+  test("resolve the owner without a prior use and through generic parents", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+struct P {
+    x: int,
+    frame make(v: int) ret P { return P { x: v + 1 }; }
+    frame get(this: *P) ret int { return this.x; }
+}
+struct C<T> : P { y: T, }
+struct G<T> {
+    v: T,
+    frame make(v: T) ret G<T> { return G<T> { v: v }; }
+    frame get(this: *G<T>) ret T { return this.v; }
+}
+struct M<U> : G<U> { m: U, }
+struct K<V> : M<V> { k: int, }
+struct N : G<int> { n: int, }
+frame build<X>(v: X) ret G<X> {
+    return K<X>.make(v);
+}
+frame main() ret int {
+    local p: P = C<long>.make(4);
+    local a: G<long> = K<long>.make(cast<long>(9));
+    local b: G<int> = N.make(3);
+    local c: G<int> = build<int>(11);
+    local d: G<int> = M<int>.make(5);
+    printf("%d %ld %d %d %d\\n", p.get(), a.get(), b.get(), c.get(), d.get());
+    return 0;
+}
+`);
+    expect(output).toBe("5 9 3 11 5\n");
+  });
+});
+
 describe("BUG-433: constant global initializers", () => {
   test("folds signed, logical, arithmetic, cast and array initializers", () => {
     const output = compileAndRun(`import printf from "std/c.bpl";
@@ -446,6 +634,28 @@ frame main() ret int {
 }
 `);
     expect(output).toBe("-2 2 1\n");
+  });
+
+  test("folds shifts, f32 rounding and `as` as at run time (BUG-943)", () => {
+    const output = compileAndRun(`import printf from "std/c.bpl";
+global A: int = 1 << cast<int>(40);
+global B: u8 = cast<u8>(3) << cast<u8>(9);
+global C: long = cast<long>(1) << cast<int>(-1);
+global D: int = cast<int>(-8) >> cast<long>(65);
+global E: f32 = cast<f32>(18014399583223809);
+global F: u64 = (cast<i32>(-1) as u64);
+frame main() ret int {
+    local n: int = 40;
+    local w: long = 18014399583223809;
+    local e: f32 = cast<f32>(w);
+    printf("%d %d %ld %d %d %lu\\n", A, cast<int>(B), C, D, 1 << n, F);
+    printf("%x %x\\n", *cast<*uint>(&E), *cast<*uint>(&e));
+    return 0;
+}
+`);
+    expect(output).toBe(
+      "256 6 -9223372036854775808 -4 256 18446744073709551615\n5a800001 5a800001\n",
+    );
   });
 
   test("rejects a signed division that overflows", () => {

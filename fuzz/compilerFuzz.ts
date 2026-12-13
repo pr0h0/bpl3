@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 import { findWasmLinker, supportsWasmExceptions } from "../cli/WasmToolchain";
+import { Compiler } from "../compiler";
 import { CodeGenerator } from "../compiler/backend/CodeGenerator";
 import { CompilerError } from "../compiler/common/CompilerError";
 import { lexWithGrammar } from "../compiler/frontend/GrammarLexer";
@@ -23,12 +24,28 @@ import {
   generateOracleProgram,
   readExpectedStdout,
 } from "./programGenerator";
+import { checkDebugInfo } from "./debugInfoCheck";
 import {
   generateModuleProgram,
   readFuzzModules,
 } from "./moduleProgramGenerator";
+import { generateSpecProgram } from "./specProgramGenerator";
+import { generateEnumProgram } from "./enumProgramGenerator";
+import { generateMatchProgram } from "./matchProgramGenerator";
+import { generateClosureProgram } from "./closureProgramGenerator";
+import { generateAnyProgram } from "./anyProgramGenerator";
+import { generateGenericProgram } from "./genericProgramGenerator";
+import { generateAsmProgram } from "./asmProgramGenerator";
+import { generateVariadicProgram } from "./variadicProgramGenerator";
+import { generateNumericProgram } from "./numericProgramGenerator";
+import { generateTupleProgram } from "./tupleProgramGenerator";
+import { generateInterpolationProgram } from "./interpolationProgramGenerator";
+import { generateInheritanceProgram } from "./inheritanceProgramGenerator";
+import { generateOwnershipProgram } from "./ownershipProgramGenerator";
 import { generateStdlibProgram } from "./stdlibProgramGenerator";
 import { mutateProgramTypes } from "./typeMutation";
+import { mutateFunctionAttributes } from "./attributeMutation";
+import { mutateTargetConditions } from "./targetMutation";
 import {
   findNonDirectoryPathComponent,
   findSymlinkedPathComponent,
@@ -36,6 +53,13 @@ import {
 
 export const DEFAULT_MIN_TOKENS = 20;
 export const DEFAULT_MAX_TOKENS = 100;
+
+/**
+ * Limit for one compile-and-run command. An optimized build of a large program
+ * takes tens of seconds when other jobs share the machine, so only a real hang
+ * may reach it.
+ */
+const COMMAND_TIMEOUT_MS = 180_000;
 
 const KEYWORDS = [
   "global",
@@ -629,7 +653,8 @@ export function runGeneratedPipeline(
 
 /**
  * A damaged program must be rejected before code generation, or compile to
- * valid IR. The backend assumes the checker has validated what it receives.
+ * valid IR. The backend assumes the checker has validated what it receives,
+ * except that only it sees whether a generic instance copies an owning value.
  */
 function runTypeMutatedPipeline(
   source: string,
@@ -639,11 +664,23 @@ function runTypeMutatedPipeline(
     skipImportResolution: true,
     verifyIr: true,
   });
-  if (outcome.ok || outcome.stage !== "codegen" || !outcome.expectedError) {
+  if (
+    outcome.ok ||
+    outcome.stage !== "codegen" ||
+    !outcome.expectedError ||
+    /\bwhich has an '@\[auto_destroy\]'|replacement cleanup is not supported/.test(
+      outcome.message ?? "",
+    )
+  ) {
     return outcome;
   }
   const message = `the checker accepted a program code generation rejects: ${outcome.message ?? ""}`;
   return { ok: false, stage: "codegen", crash: new Error(message), message };
+}
+
+/** A compile error or crash explains a wrong result better than its output. */
+function describeStderr({ stderr }: { readonly stderr: string }): string {
+  return stderr ? `: ${stderr.slice(0, 300)}` : "";
 }
 
 /**
@@ -683,6 +720,10 @@ export function runBplOraclePipeline(
     for (const [name, text] of modules) {
       writeFileSync(join(dir, name), text);
     }
+    const misdescribed = checkProgramDebugInfo(source, sourcePath);
+    if (misdescribed)
+      return { ok: false, stage: "codegen", message: misdescribed };
+
     const o0 = runBplCommand(sourcePath, dir, 0);
     const o3 = runBplCommand(sourcePath, dir, 3);
     const wrong = (result: DifferentialCommandResult) =>
@@ -695,7 +736,7 @@ export function runBplOraclePipeline(
         message:
           expectedStdout === undefined
             ? "O0/O3 behavior mismatch"
-            : `generated program output differs from its oracle (O0 ${wrong(o0) ? "wrong" : "ok"}, O3 ${wrong(o3) ? "wrong" : "ok"})`,
+            : `generated program output differs from its oracle (O0 ${wrong(o0) ? "wrong" : "ok"}, O3 ${wrong(o3) ? "wrong" : "ok"})${describeStderr(wrong(o0) ? o0 : o3)}`,
         mismatch: { o0, o3, expectedStdout },
       };
     }
@@ -704,13 +745,14 @@ export function runBplOraclePipeline(
       source.startsWith(WASM_MARKER) &&
       (supportsWasmExceptions() || !source.includes("try {"))
     ) {
-      const wasm = runBplHostedWasm(sourcePath, dir);
-      if (wasm === "no-linker") return { ok: true, stage: "codegen" };
-      if (wrong(wasm)) {
+      for (const level of [0, 3] as const) {
+        const wasm = runBplHostedWasm(sourcePath, dir, level);
+        if (wasm === "no-linker") break;
+        if (!wrong(wasm)) continue;
         return {
           ok: false,
           stage: "codegen",
-          message: `generated program output differs from its oracle as hosted WebAssembly (exit ${wasm.exitCode})${wasm.stderr ? `: ${wasm.stderr.slice(0, 300)}` : ""}`,
+          message: `generated program output differs from its oracle as hosted WebAssembly at O${level} (exit ${wasm.exitCode})${describeStderr(wasm)}`,
           mismatch: { o0, o3: wasm, expectedStdout },
         };
       }
@@ -719,6 +761,33 @@ export function runBplOraclePipeline(
   } finally {
     removeOracleDir(dir);
   }
+}
+
+/** What a debugger would get wrong about the program's variables, if anything. */
+function checkProgramDebugInfo(
+  source: string,
+  filePath: string,
+): string | undefined {
+  const describe = (): string[] => {
+    try {
+      const { success, output, errors } = new Compiler({
+        filePath,
+        resolveImports: true,
+        dwarf: true,
+        target: "x86_64-unknown-linux-gnu",
+        requireEntryPoint: true,
+      }).compile(source);
+      return success
+        ? checkDebugInfo(output!)
+        : errors!.map((error) => error.message);
+    } catch (error) {
+      return [`compiler crash: ${error}`];
+    }
+  };
+  const problems = describe();
+  return problems.length > 0
+    ? `debug information: ${problems.slice(0, 5).join("; ")}`
+    : undefined;
 }
 
 /**
@@ -1348,12 +1417,12 @@ export interface GenerateFuzzInputOptions {
 export function generateOracleSource(
   seed: number,
   iteration: number,
-  options: { trace?: boolean; wasm?: boolean } = {},
+  options: { trace?: boolean; wasm?: boolean; interpolation?: boolean } = {},
 ): string {
-  return generateOracleProgram(
-    createSeededRandom(mixSeed(seed, iteration)),
-    options,
-  ).source;
+  return generateOracleProgram(createSeededRandom(mixSeed(seed, iteration)), {
+    interpolation: true,
+    ...options,
+  }).source;
 }
 
 export function generateFuzzInput(
@@ -1382,15 +1451,50 @@ export function generateFuzzInput(
 
   if (kind === "generated" || kind === "oracle") {
     const rng = createSeededRandom(mixSeed(seed, iteration));
-    if (options.oracleOnly && iteration % 5 === 4) {
+    if (options.oracleOnly && iteration % 6 === 4) {
       source = generateModuleProgram(rng, { wasm: options.wasm }).source;
-    } else if (options.oracleOnly && iteration % 5 === 2) {
+    } else if (options.oracleOnly && iteration % 6 === 5) {
+      const chosen = [
+        generateSpecProgram,
+        generateEnumProgram,
+        generateOwnershipProgram,
+        generateMatchProgram,
+        generateClosureProgram,
+        generateAnyProgram,
+        generateGenericProgram,
+        generateAsmProgram,
+        generateVariadicProgram,
+        generateNumericProgram,
+        generateTupleProgram,
+        generateInterpolationProgram,
+        generateInheritanceProgram,
+      ][Math.floor(iteration / 12) % 13]!;
+      // Inline assembly targets x86-64, so WebAssembly rounds skip it.
+      const generate =
+        options.wasm && chosen === generateAsmProgram
+          ? generateGenericProgram
+          : chosen;
+      source = generate(rng, {
+        wasm: options.wasm,
+        modules: iteration % 12 === 11,
+      }).source;
+      // Further rounds mark functions with attributes, or put statements
+      // under target conditions, neither of which may change the output.
+      const variant = Math.floor(iteration / 6) % 3;
+      if (variant === 1) source = mutateFunctionAttributes(source, rng);
+      if (variant === 2) source = mutateTargetConditions(source, rng);
+    } else if (options.oracleOnly && iteration % 6 === 2) {
       source = generateStdlibProgram(rng).source;
-    } else if (options.oracleOnly && iteration % 5 === 1) {
+    } else if (options.oracleOnly && iteration % 6 === 1) {
       kind = "typeMutated";
       source = mutateProgramTypes(generateOracleProgram(rng).source, rng);
     } else {
-      source = generateOracleSource(seed, iteration, { wasm: options.wasm });
+      // Interpolated strings import the standard library, which only the
+      // oracle runner resolves.
+      source = generateOracleSource(seed, iteration, {
+        wasm: options.wasm,
+        interpolation: kind === "oracle",
+      });
     }
   } else if (kind === "differential") {
     source = generateDifferentialRuntimeSource(seed, Math.floor(iteration / 4));
@@ -2041,6 +2145,7 @@ let wasmLinkerAvailable: boolean | undefined;
 function runBplHostedWasm(
   sourcePath: string,
   cwd: string,
+  optimizationLevel: 0 | 3,
 ): DifferentialCommandResult | "no-linker" {
   wasmLinkerAvailable ??= Boolean(findWasmLinker());
   if (!wasmLinkerAvailable) return "no-linker";
@@ -2055,10 +2160,23 @@ function runBplHostedWasm(
       "wasm32-unknown-unknown",
       "--wasm-runtime",
       "host",
+      "-O",
+      String(optimizationLevel),
       "-o",
       wasmPath,
     ],
-    { cwd, encoding: "utf8", timeout: 60000 },
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: COMMAND_TIMEOUT_MS,
+      // The linker was found above; a probe that times out under load must
+      // fail the build rather than leave an unlinked object (round 40).
+      env: {
+        ...process.env,
+        BPL_REQUIRE_WASM_LD: "1",
+        BPL_WASM_LINKER_PROBE_TIMEOUT_MS: "60000",
+      },
+    },
   );
   if (build.status !== 0) {
     return {
@@ -2122,7 +2240,7 @@ function runBplCommand(
   const result = spawnSync("bun", args, {
     cwd,
     encoding: "utf8",
-    timeout: 30000,
+    timeout: COMMAND_TIMEOUT_MS,
     env: sanitizer
       ? {
           ...process.env,
@@ -2145,9 +2263,20 @@ function runBplCommand(
     maxBuffer: 1024 * 1024 * 16,
   });
 
+  // Say so when the time limit ended the run, which otherwise looks like
+  // wrong output or an unexplained exit code.
+  const timedOut =
+    (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ||
+    result.signal === "SIGTERM";
   return {
     stdout: String(result.stdout ?? ""),
-    stderr: String(result.stderr ?? ""),
+    stderr:
+      String(result.stderr ?? "") +
+      (timedOut
+        ? `\ntimed out after ${COMMAND_TIMEOUT_MS} ms`
+        : result.signal
+          ? `\nkilled by ${result.signal}`
+          : ""),
     exitCode: result.status ?? -1,
   };
 }
@@ -2174,7 +2303,7 @@ function runBplBuildLlvmCommand(
     {
       cwd,
       encoding: "utf8",
-      timeout: 30000,
+      timeout: COMMAND_TIMEOUT_MS,
       maxBuffer: 1024 * 1024 * 16,
     },
   );

@@ -39,6 +39,7 @@ interface CompileWasmOptions {
   target?: string;
   wasmRuntime?: "freestanding" | "host";
   imports?: WasmImportObject;
+  optimize?: string;
 }
 
 const WASM_EXAMPLE_CORPUS: WasmExampleCase[] = WASM_FREESTANDING_EXAMPLES.map(
@@ -96,6 +97,7 @@ async function compileWasmFile(
     wasmPath,
   ];
 
+  if (options.optimize) buildArgs.push("-O", options.optimize);
   if (options.wasmRuntime) {
     buildArgs.push("--wasm-runtime", options.wasmRuntime);
   }
@@ -920,6 +922,150 @@ frame main() ret int {
     expect(getMain(exports)(0, 0)).toBe(0);
     expect(host.stdout()).toBe("5 ok\nab\n");
   });
+
+  // BUG-867: LLVM turned the runtime's strlen into a call to itself.
+  for (const optimize of ["1", "3"]) {
+    wasmIt(`runs string functions at -O${optimize}`, async () => {
+      const exports = await compileWasmSource(
+        `
+import [String] from "std/string.bpl";
+import strlen, strcpy, strcat from "std/c.bpl";
+
+frame main() ret int {
+    local buffer: char[16];
+    local text: string = cast<string>(&buffer[0]);
+    strcpy(text, "ab");
+    strcat(text, "cde");
+    local copy: String = String.new(text);
+    defer copy.destroy();
+    return (cast<int>(strlen(text)) * 1000) + (copy.length * 100) + cast<int>(copy.data[4]);
+}
+`,
+        { optimize },
+      );
+      expect(getMain(exports)(0, 0)).toBe(5601);
+    });
+  }
+
+  // BUG-868: LLVM rewrote these into memcmp, puts, fwrite and stpcpy calls.
+  wasmIt(
+    "keeps optimized code off C functions wasm does not have",
+    async () => {
+      const source = `
+import printf, fprintf, sprintf, strcmp from "std/c.bpl";
+
+struct Triple {
+    a: int,
+    b: int,
+    c: long,
+}
+
+frame same(left: *Triple, right: *Triple) ret bool {
+    return (left.a == right.a) && (left.b == right.b) && (left.c == right.c);
+}
+
+global other: string = "hello";
+
+frame main(argc: int, _argv: **char) ret int {
+    local buffer: char[32];
+    local text: string = cast<string>(&buffer[0]);
+    sprintf(text, "%s", other);
+    printf("%s\\n", text);
+    printf("done\\n");
+    fprintf(nullptr, "error\\n");
+    local left: Triple = Triple { a: argc, b: 2, c: 3 };
+    local right: Triple = Triple { a: argc, b: 2, c: 3 };
+    if (!same(&left, &right) || !(left == right)) {
+        return 1;
+    }
+    right.c = 4;
+    if (same(&left, &right) || (left == right)) {
+        return 2;
+    }
+    return strcmp(text, "hello");
+}
+`;
+      const freestanding = await compileWasmSource(source, { optimize: "3" });
+      expect(getMain(freestanding)(7, 0)).toBe(0);
+
+      const host = createHostImports();
+      const hosted = await compileWasmSource(source, {
+        wasmRuntime: "host",
+        imports: host.imports,
+        optimize: "3",
+      });
+      host.attach(hosted);
+      expect(getMain(hosted)(7, 0)).toBe(0);
+      expect(host.stdout()).toBe("hello\ndone\n");
+      expect(host.stderr()).toBe("error\n");
+    },
+  );
+
+  // BUG-866: snprintf wrote an empty string, so numbers printed as nothing.
+  wasmIt(
+    "formats numbers and interpolated strings like the native build",
+    async () => {
+      const doubles = [
+        "0.0",
+        "-0.0",
+        "0.5",
+        "2.5",
+        "9.995",
+        "0.0001234",
+        "999999.5",
+        "123456789012345.678",
+        "-98765432109876543210.0",
+      ];
+      const formats = ["%f", "%.0f", "%12.3f|", "%-10.1e|", "%g", "%+.3G"];
+      const source = `
+import [String] from "std/string.bpl";
+import printf, snprintf from "std/c.bpl";
+
+frame main() ret int {
+    local text: String = \`\${-42} \${cast<ulong>(18446744073709551615)} \${cast<short>(-7)} \${2.5} \${true} \${'q'}\`;
+    printf("%s\\n", text.data);
+    text.destroy();
+    local buffer: char[8];
+    local cut: int = snprintf(cast<string>(&buffer[0]), 8, "%d-%s", 12345, "abcdef");
+    printf("%s %d\\n", cast<string>(&buffer[0]), cut);
+    printf("%+d|% d|%05d|%-5d|%.3d|%x|%#X|%#o\\n", 5, 5, -42, 42, 7, 255, 255, 8);
+    printf("%lld|%llu|%lx|%hd|%hhu\\n", cast<long>(-9), cast<ulong>(9), cast<long>(255), 65535, 257);
+    printf("%10s|%-10s|%.2s|%*d|%c|%%\\n", "right", "left", "cut", 6, 42, 33);
+${doubles.map((value) => formats.map((format) => `    printf("${format} ", ${value});`).join("\n")).join("\n")}
+    return 0;
+}
+`;
+      const dir = mkdtempSync(join(tmpdir(), "bpl-wasm-format-"));
+      let native: string;
+      try {
+        const sourcePath = join(dir, "main.bpl");
+        writeFileSync(sourcePath, source);
+        const run = spawnSync("bun", [BPL_CLI, "run", sourcePath], {
+          encoding: "utf-8",
+        });
+        expect(run.stderr).toBe("");
+        native = run.stdout;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      expect(native).toStartWith(
+        "-42 18446744073709551615 -7 2.500000 true q\n12345-a 12\n",
+      );
+
+      for (const optimize of ["0", "3"]) {
+        const host = createHostImports();
+        const exports = await compileWasmSource(source, {
+          wasmRuntime: "host",
+          imports: host.imports,
+          optimize,
+        });
+        host.attach(exports);
+        expect(getMain(exports)(0, 0)).toBe(0);
+        expect(host.stdout()).toBe(native);
+      }
+    },
+    60000,
+  );
 
   wasmIt("keeps hosted wasm printf edge cases predictable", async () => {
     const host = createHostImports();

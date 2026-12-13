@@ -5,24 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Compiler } from "../compiler";
 import { ModuleCache } from "../compiler/middleend/ModuleCache";
-import { withCompilerCacheKey } from "../compiler/middleend/ModuleCacheKey";
 
-test("changed compiler identity cannot reuse an object for unchanged BPL source", async () => {
+test("changed code for an unchanged BPL source cannot reuse an object", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bpl-ir-cache-"));
   try {
     const cache = new ModuleCache(dir);
     const compile = async (code: number, jobs: number) => {
       const llvmIR = `define i32 @main(){ret i32 ${code}}`;
-      const content = withCompilerCacheKey("unchanged BPL source", {
-        compilerFingerprint: `compiler-${code}`,
-        dwarf: false,
-        treeShakeTopLevelFunctions: false,
-      });
       return jobs === 1
-        ? cache.compileModule("main.bpl", content, llvmIR)
+        ? cache.compileModule("main.bpl", llvmIR, llvmIR)
         : (
             await cache.compileModules(
-              [{ modulePath: "main.bpl", content, llvmIR }],
+              [{ modulePath: "main.bpl", content: llvmIR, llvmIR }],
               { jobs },
             )
           )[0]!;

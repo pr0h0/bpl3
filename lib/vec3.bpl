@@ -60,41 +60,12 @@ struct Vec3: Equatable<Vec3>, Cloneable<Vec3> {
     }
 
     /#
-        Length of the vector. The previous implementation ran a fixed ten
-        Newton steps from half the sum of squares, which does not converge for
-        large components. The square root is taken directly, with the largest
-        component factored out so no square overflows on its own.
+        Length of the vector, by `Math.hypot3`: correctly rounded when the
+        sum of squares is exact (as for integer components), and free of
+        overflow and underflow for very large or small components.
     #/
     frame length(this: *Vec3) ret float {
-        # Classify non-finite components before normalization can form inf/inf.
-        if (Math.isInfinite(this.x)) {
-            return Math.abs(this.x);
-        }
-        if (Math.isInfinite(this.y)) {
-            return Math.abs(this.y);
-        }
-        if (Math.isInfinite(this.z)) {
-            return Math.abs(this.z);
-        }
-        if (Math.isNan(this.x) || Math.isNan(this.y) || Math.isNan(this.z)) {
-            return this.x + this.y + this.z;
-        }
-        local largest: float = Math.abs(this.x);
-        local absY: float = Math.abs(this.y);
-        local absZ: float = Math.abs(this.z);
-        if (largest < absY) {
-            largest = absY;
-        }
-        if (largest < absZ) {
-            largest = absZ;
-        }
-        if (largest == 0.0) {
-            return 0.0;
-        }
-        local rx: float = this.x / largest;
-        local ry: float = this.y / largest;
-        local rz: float = this.z / largest;
-        return largest * Math.sqrt((rx * rx) + (ry * ry) + (rz * rz));
+        return Math.hypot3(this.x, this.y, this.z);
     }
 
     /# Unit vector in the same direction, scaled as Vec2.normalize is. #/

@@ -4,13 +4,15 @@ The BPL runtime library provides essential runtime support for BPL programs, inc
 
 ## Architecture Overview
 
-The runtime has three parts:
+The runtime has these parts:
 
-| Component               | Language | Purpose                                                                                 |
-| ----------------------- | -------- | --------------------------------------------------------------------------------------- |
-| `lib/errors.bpl`        | BPL      | Error types and the check helpers that throw them (`__bpl_check_null`, `__bpl_throw_*`) |
-| `lib/runtime_support.c` | C        | Runtime state, panics, signal handlers, stack traces, filesystem and time helpers       |
-| `lib/runtime_wasm.ll`   | LLVM IR  | Freestanding wasm substitutes for the C runtime and libc                                |
+| Component                   | Language | Purpose                                                                                 |
+| --------------------------- | -------- | --------------------------------------------------------------------------------------- |
+| `lib/errors.bpl`            | BPL      | Error types and the check helpers that throw them (`__bpl_check_null`, `__bpl_throw_*`) |
+| `lib/runtime_support.c`     | C        | Runtime state, panics, signal handlers, stack traces, filesystem and time helpers       |
+| `lib/runtime_wasm.ll`       | LLVM IR  | Freestanding wasm substitutes for the C runtime and libc                                |
+| `lib/runtime_wasm_format.c` | C        | `snprintf`/`sprintf` for wasm, and the formatter behind hosted `printf`                 |
+| `lib/runtime_wasm_host.ll`  | LLVM IR  | Hosted wasm I/O through the `env.__bpl_host_*` imports                                  |
 
 Writing the check helpers in BPL keeps one definition of each error type, its
 fields, its vtable, and its type id, so a thrown `NullAccessError` is the same

@@ -16,7 +16,7 @@ import { CompilerError, DiagnosticSeverity } from "../common/CompilerError";
 import { typeCheckerLog } from "../common/Logger";
 import { TokenType } from "../frontend/TokenType";
 import { type Symbol, SymbolTable } from "./SymbolTable";
-import { TypeUtils, KNOWN_TYPES } from "./TypeUtils";
+import { TypeUtils, KNOWN_TYPES, nominalType } from "./TypeUtils";
 import {
   OPERATOR_METHOD_MAP,
   rejectConstantOperatorAddress,
@@ -24,6 +24,8 @@ import {
 } from "./OverloadResolver";
 import { CaptureAnalyzer } from "./CaptureAnalyzer";
 import type { CheckerContext } from "./CheckerContext";
+import { aliasMetaType, resolveAliasedAggregate } from "./AliasedAggregate";
+import { selectFunctionReference } from "./FunctionReferences";
 import { checkAllPathsReturn } from "./StatementChecker";
 import {
   ADDRESS_OF_CONSTANT_CODE,
@@ -70,19 +72,15 @@ const STRUCT_LITERAL_FIELD_SET_THRESHOLD = 4;
 /** Apply normal no-copy rules to the selected operator's receiver and arguments. */
 function rejectOperatorOwningCopies(
   context: CheckerContext,
-  method: AST.FunctionDecl,
-  bindings: Map<string, AST.TypeNode>,
+  signature: AST.FunctionTypeNode,
   operands: readonly AST.Expression[],
 ): void {
   operands.forEach((operand, index) => {
-    const parameter =
-      method.resolvedType?.kind === "FunctionType"
-        ? method.resolvedType.paramTypes[index]
-        : method.params[index]?.type;
+    const parameter = signature.paramTypes[index];
     if (!parameter) return;
     context.rejectOwningCopy(
       operand,
-      context.substituteType(parameter, bindings),
+      parameter,
       index === 0
         ? "into an operator value receiver"
         : "into an operator argument",
@@ -475,43 +473,8 @@ export function checkIdentifier(
   expr: AST.IdentifierExpr,
 ): AST.TypeNode | undefined {
   let symbol = this.currentScope.resolve(expr.name);
-  // An overloaded name used as a value means the overload whose signature
-  // the destination declares (R-FN-6).
-  const wanted = this.functionValueTargets.get(expr);
-  if (symbol?.kind === "Function" && symbol.overloads?.length && wanted) {
-    const chosen = [symbol, ...symbol.overloads].find((candidate) => {
-      if (candidate.type?.kind !== "FunctionType") return false;
-      const type = this.resolveType(candidate.type, false) as
-        AST.FunctionTypeNode | undefined;
-      return (
-        type?.kind === "FunctionType" &&
-        type.paramTypes.length === wanted.paramTypes.length &&
-        type.paramTypes.every((param, index) =>
-          this.areTypesExactMatch(param, wanted.paramTypes[index]!),
-        ) &&
-        this.areTypesExactMatch(type.returnType, wanted.returnType)
-      );
-    });
-    if (chosen) symbol = chosen;
-  }
-  const genericDeclaration =
-    symbol?.kind === "Function" && symbol.declaration?.kind === "FunctionDecl"
-      ? (symbol.declaration as AST.FunctionDecl)
-      : undefined;
-  if (
-    genericDeclaration?.genericParams?.length &&
-    !this.instantiatedGenericReferences.has(expr)
-  ) {
-    // Nothing would instantiate it, so there is no function to point at.
-    throw new CompilerError(
-      `Generic function '${expr.name}' needs type arguments to be used as a value`,
-      `Instantiate it explicitly, for example '${expr.name}<${genericDeclaration.genericParams
-        .map(() => "int")
-        .join(", ")}>'.`,
-      expr.location,
-      GENERIC_ARITY_MISMATCH_CODE,
-    );
-  }
+  if (symbol?.kind === "Function")
+    symbol = selectFunctionReference(this, symbol, expr, expr.name);
   if (!symbol) {
     if (this.shouldSuppressUndefinedIdentifier(expr.name, expr.location)) {
       return undefined;
@@ -544,18 +507,29 @@ export function checkIdentifier(
   if (symbol.kind === "Struct") {
     return {
       kind: "MetaType",
-      type: {
-        kind: "BasicType",
-        name: expr.name,
-        genericArgs: [],
-        pointerDepth: 0,
-        arrayDimensions: [],
-        location: expr.location,
-      },
+      type: nominalType(
+        symbol.declaration as AST.StructDecl,
+        [],
+        expr.location,
+      ),
       location: expr.location,
     } as any;
   }
-  if (symbol.kind === "Enum" || symbol.kind === "TypeAlias") {
+  if (symbol.kind === "TypeAlias") {
+    // An alias is interchangeable with its type (R-DECL-4): an alias of a
+    // struct or enum reaches the aliased type's static members and variants
+    // (BUG-857).
+    const meta = aliasMetaType.call(this, symbol, expr.location);
+    if (meta) return meta as any;
+  }
+  if (symbol.kind === "Enum") {
+    return {
+      kind: "MetaType",
+      type: nominalType(symbol.declaration as AST.EnumDecl, [], expr.location),
+      location: expr.location,
+    } as any;
+  }
+  if (symbol.kind === "TypeAlias") {
     return {
       kind: "MetaType",
       type: {
@@ -587,6 +561,16 @@ export function checkIdentifier(
   return symbol.type;
 }
 
+/** Whether an expression may be an enum variant without type arguments. */
+function isBareVariant(value: AST.Expression): boolean {
+  while (value.kind === "Group") value = value.expression;
+  if (value.kind === "EnumStructVariant") return !value.genericArgs;
+  if (value.kind === "Call") value = value.callee;
+  return (
+    value.kind === "Member" && value.object.kind !== "GenericInstantiation"
+  );
+}
+
 /**
  * Check a binary expression
  */
@@ -594,12 +578,30 @@ export function checkBinary(
   this: CheckerContext,
   expr: AST.BinaryExpr,
 ): AST.TypeNode | undefined {
-  const leftType = this.checkExpression(expr.left);
-  const rightType = this.checkExpression(expr.right);
+  const op = expr.operator.type;
+  const comparesEquality =
+    op === TokenType.EqualEqual || op === TokenType.BangEqual;
+  let leftType: AST.TypeNode | undefined;
+  let rightType: AST.TypeNode | undefined;
+  if (comparesEquality && isBareVariant(expr.left)) {
+    // `E.V(1) == value`: the other operand supplies the type arguments.
+    rightType = this.checkExpression(expr.right);
+    if (rightType) this.noteValueTarget(expr.left, rightType);
+    leftType = this.checkExpression(expr.left);
+  } else {
+    leftType = this.checkExpression(expr.left);
+    if (leftType && comparesEquality && isBareVariant(expr.right))
+      this.noteValueTarget(expr.right, leftType);
+    rightType = this.checkExpression(expr.right);
+  }
+
+  if (comparesEquality) {
+    const types = [leftType, rightType];
+    this.settleEnumSiblings([expr.left, expr.right], types);
+    [leftType, rightType] = types;
+  }
 
   if (!leftType || !rightType) return undefined;
-
-  const op = expr.operator.type;
 
   // Skip operator overloads for ALL pointer comparisons (use direct pointer identity comparison)
   // When comparing pointers, we always want pointer identity, not dereferenced value equality
@@ -613,94 +615,60 @@ export function checkBinary(
   const methodName = OPERATOR_METHOD_MAP[expr.operator.lexeme];
   const rejections: OperatorOverloadRejections = {};
   if (methodName && !isPointerComparison) {
-    let method = canHaveOperatorOverload(leftType)
-      ? this.findOperatorOverload(leftType, methodName, [rightType], rejections)
+    let selected = canHaveOperatorOverload(leftType)
+      ? this.resolveOperator(leftType, methodName, [rightType], rejections)
       : undefined;
     let swapOperands = false;
     let negateResult = false;
     let targetType = leftType;
 
     // Synthesis logic for missing operators
-    if (!method) {
+    if (!selected) {
       if (op === TokenType.BangEqual && canHaveOperatorOverload(leftType)) {
         // != -> !(__eq__)
-        method = this.findOperatorOverload(
+        selected = this.resolveOperator(
           leftType,
           "__eq__",
           [rightType],
           rejections,
         );
-        if (method) negateResult = true;
+        if (selected) negateResult = true;
       } else if (
         op === TokenType.Greater &&
         canHaveOperatorOverload(rightType)
       ) {
         // > -> < (swapped)
-        method = this.findOperatorOverload(
+        selected = this.resolveOperator(
           rightType,
           "__lt__",
           [leftType],
           rejections,
         );
-        if (method) {
+        if (selected) {
           swapOperands = true;
           targetType = rightType;
         }
       }
     }
 
-    if (method) {
-      // Build type substitution map for return type resolution (for generics)
-      const typeSubstitutionMap = new Map<string, AST.TypeNode>();
-      if (
-        targetType.kind === "BasicType" &&
-        targetType.genericArgs.length > 0
-      ) {
-        // Locals and earlier operator results may carry only the name, so
-        // fall back to scope lookup; otherwise the result keeps unbound
-        // parameters (`*Stack<T>`) and a chained operator fails (BUG-464).
-        const decl =
-          targetType.resolvedDeclaration ??
-          (this.currentScope.resolve(targetType.name)?.declaration as
-            typeof targetType.resolvedDeclaration | undefined);
-        if (
-          decl &&
-          (decl.kind === "StructDecl" ||
-            decl.kind === "EnumDecl" ||
-            decl.kind === "SpecDecl" ||
-            decl.kind === "TypeAlias") &&
-          decl.genericParams &&
-          decl.genericParams.length > 0
-        ) {
-          for (let i = 0; i < decl.genericParams.length; i++) {
-            typeSubstitutionMap.set(
-              decl.genericParams[i]!.name,
-              targetType.genericArgs[i]!,
-            );
-          }
-        }
-      }
-
+    if (selected) {
+      const { declaration, signature } = selected;
       rejectOperatorOwningCopies(
         this,
-        method,
-        typeSubstitutionMap,
+        signature,
         swapOperands ? [expr.right, expr.left] : [expr.left, expr.right],
       );
 
       // Found operator overload! Annotate the node
       expr.operatorOverload = {
-        methodName: method.name,
+        methodName: declaration.name,
         targetType,
-        methodDeclaration: method,
+        methodDeclaration: declaration,
+        methodType: signature,
         swapOperands,
         negateResult,
       };
-
-      // Return the method's return type with generic substitution if needed
-      return typeSubstitutionMap.size > 0
-        ? this.substituteType(method.returnType, typeSubstitutionMap)
-        : method.returnType;
+      return signature.returnType;
     }
   }
 
@@ -987,54 +955,26 @@ export function checkUnary(
   const methodName = OPERATOR_METHOD_MAP[lookupKey];
   if (methodName && canHaveOperatorOverload(operandType)) {
     const rejections: OperatorOverloadRejections = {};
-    const method = this.findOperatorOverload(
+    const selected = this.resolveOperator(
       operandType,
       methodName,
       [],
       rejections,
     );
-    if (!method) rejectConstantOperatorAddress(rejections, expr.location);
+    if (!selected) rejectConstantOperatorAddress(rejections, expr.location);
 
-    if (method) {
-      // Build type substitution map for return type resolution (for generics)
-      const typeSubstitutionMap = new Map<string, AST.TypeNode>();
-      if (
-        operandType.kind === "BasicType" &&
-        operandType.genericArgs.length > 0
-      ) {
-        const decl = operandType.resolvedDeclaration;
-        if (
-          decl &&
-          (decl.kind === "StructDecl" ||
-            decl.kind === "EnumDecl" ||
-            decl.kind === "SpecDecl" ||
-            decl.kind === "TypeAlias") &&
-          decl.genericParams &&
-          decl.genericParams.length > 0
-        ) {
-          for (let i = 0; i < decl.genericParams.length; i++) {
-            typeSubstitutionMap.set(
-              decl.genericParams[i]!.name,
-              operandType.genericArgs[i]!,
-            );
-          }
-        }
-      }
-
-      rejectOperatorOwningCopies(this, method, typeSubstitutionMap, [
-        expr.operand,
-      ]);
+    if (selected) {
+      const { declaration, signature } = selected;
+      rejectOperatorOwningCopies(this, signature, [expr.operand]);
 
       // Found operator overload! Annotate the node
       expr.operatorOverload = {
         methodName,
         targetType: operandType,
-        methodDeclaration: method,
+        methodDeclaration: declaration,
+        methodType: signature,
       };
-
-      return typeSubstitutionMap.size > 0
-        ? this.substituteType(method.returnType, typeSubstitutionMap)
-        : method.returnType;
+      return signature.returnType;
     }
   }
 
@@ -1254,7 +1194,11 @@ export function checkArrayLiteral(
   // (R-SPEC-4), so `[&circle, &square]` need not share one struct type.
   const specElement = this.specArrayLiteralTargets.get(expr);
 
-  const firstType = this.checkExpression(expr.elements[0]!);
+  const elementTypes = expr.elements.map((element) =>
+    this.checkExpression(element),
+  );
+  this.settleEnumSiblings(expr.elements, elementTypes);
+  const firstType = elementTypes[0];
   this.rejectOwningCopy(
     expr.elements[0]!,
     firstType,
@@ -1262,7 +1206,7 @@ export function checkArrayLiteral(
     expr.elements[0]!.location,
   );
   for (let i = 1; i < expr.elements.length; i++) {
-    const elemType = this.checkExpression(expr.elements[i]!);
+    const elemType = elementTypes[i];
     this.rejectOwningCopy(
       expr.elements[i]!,
       elemType,
@@ -1369,7 +1313,14 @@ export function checkStructLiteral(
     }
   }
 
-  if (!symbol || symbol.kind !== "Struct") {
+  const aliased =
+    symbol &&
+    resolveAliasedAggregate.call(this, symbol, expr.genericArgs, expr.location);
+  const decl =
+    symbol?.kind === "Struct"
+      ? (symbol.declaration as AST.StructDecl)
+      : aliased?.declaration;
+  if (decl?.kind !== "StructDecl") {
     throw new CompilerError(
       `Unknown struct '${expr.structName}'`,
       "Ensure the struct is defined.",
@@ -1378,12 +1329,10 @@ export function checkStructLiteral(
     );
   }
 
-  const decl = symbol.declaration as AST.StructDecl;
-
   // Handle generics
   let genericMap: Map<string, AST.TypeNode> | undefined;
   if (decl.genericParams.length > 0) {
-    const providedArgs = expr.genericArgs || [];
+    const providedArgs = aliased?.type.genericArgs ?? expr.genericArgs ?? [];
     // If args are provided, check count
     if (providedArgs.length > 0) {
       if (providedArgs.length !== decl.genericParams.length) {
@@ -1452,7 +1401,13 @@ export function checkStructLiteral(
       );
     }
 
-    const { type: memberType } = memberResult;
+    // The field's type names the struct's own type parameters, which mean
+    // something else, or nothing, in the scope of the literal: they are
+    // replaced before the type is resolved here (BUG-938).
+    const memberType =
+      memberResult.type && genericMap
+        ? this.substituteType(memberResult.type, genericMap)
+        : memberResult.type;
 
     if (memberType) this.noteValueTarget(field.value, memberType);
     const valueType = this.checkExpression(field.value);
@@ -1463,13 +1418,7 @@ export function checkStructLiteral(
       field.value.location,
     );
     if (valueType) {
-      let resolvedMemberType = this.resolveType(memberType);
-      if (genericMap) {
-        resolvedMemberType = this.substituteType(
-          resolvedMemberType,
-          genericMap,
-        );
-      }
+      const resolvedMemberType = this.resolveType(memberType);
       const resolvedValueType =
         this.contextualizeArrayLiteral(field.value, resolvedMemberType) ??
         this.resolveType(valueType);
@@ -1488,14 +1437,8 @@ export function checkStructLiteral(
     }
   }
 
-  return {
-    kind: "BasicType",
-    name: expr.structName,
-    genericArgs: expr.genericArgs || [],
-    pointerDepth: 0,
-    arrayDimensions: [],
-    location: expr.location,
-  };
+  if (aliased) return { ...aliased.type, location: expr.location };
+  return nominalType(decl, expr.genericArgs ?? [], expr.location);
 }
 
 /**
@@ -1546,8 +1489,10 @@ export function checkTernary(
     );
   }
 
-  const thenType = this.checkExpression(expr.trueExpr);
-  const elseType = this.checkExpression(expr.falseExpr);
+  const branches = [expr.trueExpr, expr.falseExpr];
+  const branchTypes = branches.map((branch) => this.checkExpression(branch));
+  this.settleEnumSiblings(branches, branchTypes);
+  const [thenType, elseType] = branchTypes;
 
   // Like match arms, the branches join in one representation; codegen
   // converts each branch to it (BUG-425).
@@ -1583,6 +1528,8 @@ export function checkTernary(
     "out of a conditional branch",
     expr.falseExpr.location,
   );
+  this.rejectOwningSlice(expr.trueExpr, resultType);
+  this.rejectOwningSlice(expr.falseExpr, resultType);
   if (resultType) this.contextualizeArrayLiteral(expr, resultType);
   return resultType;
 }
@@ -2464,7 +2411,13 @@ function checkMatchExprBody(
     if (armType) yieldedValues.push(...armValues);
   }
 
-  this.checkMatchExhaustiveness(expr, enumDecl, valueType);
+  this.checkMatchExhaustiveness(expr, enumDecl);
+
+  // An arm whose variant lacks type arguments takes them from the others.
+  if (!expr.isStatementPosition) {
+    const settled = this.settleMatchArms(expr, yieldedValues);
+    if (settled) return settled;
+  }
 
   // Commit literal array plans only after every arm has a compatible result.
   if (resultType) this.contextualizeArrayLiteral(expr, resultType);

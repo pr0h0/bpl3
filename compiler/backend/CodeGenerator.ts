@@ -18,7 +18,10 @@ import {
   createStringStructDecl,
 } from "../middleend/BuiltinTypes";
 import { StatementGenerator } from "./codegen/StatementGenerator";
-import { isImplicitlyCalledMethodName } from "./codegen/StructEnumGenerator";
+import {
+  isImplicitlyCalledMethodName,
+  type LambdaCaptures,
+} from "./codegen/StructEnumGenerator";
 import { CompilerError } from "../common/CompilerError";
 import { codeGenLog } from "../common/Logger";
 import { DebugInfoGenerator } from "./codegen/DebugInfoGenerator";
@@ -80,8 +83,8 @@ const PRUNABLE_INTERNAL_RUNTIME_GLOBALS = new Set([
 ]);
 
 const PRUNABLE_INTERNAL_RUNTIME_STRUCTS = new Set([
-  "DeferNode",
-  "ExceptionFrame",
+  "__bpl_DeferNode",
+  "__bpl_ExceptionFrame",
   "DivisionByZeroError",
   "NullAccessError",
   "IndexOutOfBoundsError",
@@ -293,6 +296,14 @@ export class CodeGenerator extends StatementGenerator {
       }
     }
     this.collectStructLayouts(program);
+    // A body can match, compare or throw an enum declared after it.
+    for (const stmt of program.statements) {
+      if (stmt.kind !== "EnumDecl") continue;
+      const enumDecl = stmt as AST.EnumDecl;
+      if (enumDecl.genericParams.length === 0) {
+        this.generateEnumType(enumDecl, enumDecl.name);
+      }
+    }
 
     for (const stmt of program.statements) {
       if (stmt.kind === "FunctionDecl" && isRuntimeHelperName(stmt.name)) {
@@ -346,19 +357,19 @@ export class CodeGenerator extends StatementGenerator {
     // Exception Handling Primitives
     // Defer Node
     this.emitDeclaration(
-      `%struct.DeferNode = type { i8*, i8*, %struct.DeferNode*, i64 }`,
+      `%struct.__bpl_DeferNode = type { i8*, i8*, %struct.__bpl_DeferNode*, i64 }`,
     );
     this.emitDeclaration(
-      `@defer_top = external ${runtimeStorage} %struct.DeferNode*`,
+      `@defer_top = external ${runtimeStorage} %struct.__bpl_DeferNode*`,
     );
 
     // jmp_buf is platform dependent. [32 x i64] is 256 bytes, sufficient for x64.
     // Added saved_defer_top to restore defer stack on catch
     this.emitDeclaration(
-      `%struct.ExceptionFrame = type { [32 x i64], %struct.ExceptionFrame*, %struct.DeferNode* }`,
+      `%struct.__bpl_ExceptionFrame = type { [32 x i64], %struct.__bpl_ExceptionFrame*, %struct.__bpl_DeferNode* }`,
     );
     this.emitDeclaration(
-      `@exception_top = external ${runtimeStorage} %struct.ExceptionFrame*`,
+      `@exception_top = external ${runtimeStorage} %struct.__bpl_ExceptionFrame*`,
     );
     this.emitDeclaration(`@exception_value = external ${runtimeStorage} i64`);
     this.emitDeclaration(`@exception_type = external ${runtimeStorage} i32`);
@@ -478,7 +489,8 @@ export class CodeGenerator extends StatementGenerator {
           task();
         }
       }
-    } while (this.emitReferencedDeferredMethods());
+    } while (this.emitReferencedDeferredMethods() || this.completeDebugTypes());
+    this.emitUnwindHelper();
     traceMemory(`emitted ${this.output.length} IR lines`);
 
     if (this.usedLlvmMemIntrinsics.has("memcpy")) {
@@ -561,8 +573,6 @@ export class CodeGenerator extends StatementGenerator {
         );
       }
       cExportNames.add(publicName);
-      // Cached module builds only define aliases in the owning object.
-      if (decl.location.file === "internal") continue;
       const signature = decl.resolvedType as AST.FunctionTypeNode;
       const implementation = this.getMangledName(decl.name, signature);
       const returnType = this.resolveType(signature.returnType);
@@ -1846,13 +1856,7 @@ export class CodeGenerator extends StatementGenerator {
       resolvedType: funcType,
     };
 
-    let captureInfo:
-      | {
-          name: string;
-          fields: { name: string; type: string }[];
-          releaseOnEntry?: boolean;
-        }
-      | undefined;
+    let captureInfo: LambdaCaptures | undefined;
     const captureStructName = expr.captureStructName;
 
     if (captureStructName && expr.capturedVariables) {
@@ -1868,6 +1872,10 @@ export class CodeGenerator extends StatementGenerator {
           return {
             name: decl.name as string,
             type: this.resolveType(type),
+            typeNode: type,
+            location: decl.location,
+            byReference:
+              "captureByReference" in decl && decl.captureByReference === true,
           };
         }),
       };

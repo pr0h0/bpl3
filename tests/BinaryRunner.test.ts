@@ -796,11 +796,13 @@ describe("BinaryRunner", () => {
     const irPath = path.join(tempDir, "program.ll");
     const argsLogPath = path.join(tempDir, "wasm-cc-args.log");
     const runtimeWasmPath = path.join(libDir, "runtime_wasm.ll");
+    const runtimeWasmFormatPath = path.join(libDir, "runtime_wasm_format.c");
     const runtimeWasmHostPath = path.join(libDir, "runtime_wasm_host.ll");
 
     try {
       fs.mkdirSync(libDir, { recursive: true });
       fs.writeFileSync(runtimeWasmPath, "wasm runtime ir\n");
+      fs.writeFileSync(runtimeWasmFormatPath, "int x;\n");
       fs.writeFileSync(runtimeWasmHostPath, "hosted wasm runtime ir\n");
       fs.writeFileSync(irPath, "define i32 @main() { ret i32 0 }\n");
 
@@ -828,6 +830,7 @@ describe("BinaryRunner", () => {
       expect(defaultResult.success).toBe(true);
       let args = fs.readFileSync(argsLogPath, "utf-8").split("\n");
       expect(args).toContain(runtimeWasmPath);
+      expect(args).toContain(runtimeWasmFormatPath);
       expect(args).toContain(runtimeWasmHostPath);
 
       const freestandingResult = compileToBinary(irPath, {
@@ -839,6 +842,7 @@ describe("BinaryRunner", () => {
       expect(freestandingResult.success).toBe(true);
       args = fs.readFileSync(argsLogPath, "utf-8").split("\n");
       expect(args).toContain(runtimeWasmPath);
+      expect(args).toContain(runtimeWasmFormatPath);
       expect(args).not.toContain(runtimeWasmHostPath);
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -880,6 +884,55 @@ describe("BinaryRunner", () => {
       expect(result.error).not.toContain("wasm-ld,");
       expect(fs.existsSync(argsLogPath)).toBe(false);
     } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("warns that a wasm build without a linker writes an unlinked object", () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "bpl-binary-unlinked-wasm-"),
+    );
+    const irPath = path.join(tempDir, "program.ll");
+    const outputPath = path.join(tempDir, "program.wasm");
+    const argsLogPath = path.join(tempDir, "wasm-cc-args.log");
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+
+    try {
+      fs.writeFileSync(irPath, "define i32 @main() { ret i32 0 }\n");
+      delete process.env.BPL_REQUIRE_WASM_LD;
+      process.env.WASM_LD = path.join(tempDir, "missing-wasm-ld");
+      process.env.BPL_WASM_CC = writeNodeCommandShim(
+        path.join(tempDir, "fake-wasm-cc"),
+        [
+          'const fs = require("fs");',
+          "const args = process.argv.slice(2);",
+          `fs.writeFileSync(${JSON.stringify(argsLogPath)}, args.join("\\n"));`,
+          // The driver is also asked for `--version`, without `-o`.
+          'const output = args.lastIndexOf("-o");',
+          'if (output >= 0) fs.writeFileSync(args[output + 1], "object\\n");',
+        ],
+      );
+      console.warn = (...parts: unknown[]) => {
+        warnings.push(parts.join(" "));
+      };
+
+      const result = compileToBinary(irPath, {
+        output: outputPath,
+        skipRuntime: true,
+        target: "wasm32-unknown-unknown",
+      });
+
+      expect(result.success).toBe(true);
+      expect(fs.readFileSync(argsLogPath, "utf-8").split("\n")).toContain("-c");
+      const warning = warnings.join("\n");
+      expect(warning).toContain(
+        `${outputPath} is an unlinked WebAssembly object`,
+      );
+      expect(warning).toContain(`Checked candidates: ${process.env.WASM_LD}`);
+      expect(warning).toContain("BPL_REQUIRE_WASM_LD=1");
+    } finally {
+      console.warn = originalWarn;
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });

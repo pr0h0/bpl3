@@ -13,6 +13,7 @@ const outputPath = join(root, "cli", "EmbeddedResources.generated.ts");
 const LIB_RUNTIME_FILES = [
   "runtime_support.c",
   "runtime_wasm.ll",
+  "runtime_wasm_format.c",
   "runtime_wasm_host.ll",
 ];
 

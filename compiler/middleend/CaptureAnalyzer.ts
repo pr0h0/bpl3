@@ -23,42 +23,11 @@ export class CaptureAnalyzer {
     return this.capturedAssignments;
   }
 
-  /**
-   * Writes that a deferred statement would discard. A `defer` block copies the
-   * values it uses, exactly as a lambda does, so it needs the same rule; the
-   * copy is what lets the unwinder run the block after the frame that
-   * registered it is gone.
-   */
-  public static findDiscardedWrites(
-    statement: AST.Statement,
-  ): { node: AST.ASTNode; name: string }[] {
-    const analyzer = new CaptureAnalyzer({
-      kind: "LambdaExpression",
-      params: [],
-      body: statement,
-      location: statement.location,
-    } as unknown as AST.LambdaExpr);
-    analyzer.analyze();
-    return analyzer.getCapturedAssignments();
-  }
-
   public analyze(): (AST.VariableDecl | AST.Parameter | AST.LambdaParameter)[] {
     this.visit(this.lambdaExpr.body);
-    // Return as VariableDecl[] (casting needed as we store ASTNode). A catch
-    // binding is declared by its clause, whose name is in `variable`, so it
-    // is reported as a variable of the caught type.
-    return Array.from(this.capturedVariables, (declaration) => {
-      if (declaration.kind !== "CatchClause") return declaration;
-      const clause = declaration as AST.CatchClause;
-      return {
-        kind: "VariableDecl",
-        isGlobal: false,
-        isConst: false,
-        name: clause.variable!,
-        typeAnnotation: clause.type!,
-        location: clause.location,
-      } as AST.VariableDecl;
-    }) as (AST.VariableDecl | AST.Parameter | AST.LambdaParameter)[];
+    return Array.from(this.capturedVariables) as (
+      AST.VariableDecl | AST.Parameter | AST.LambdaParameter
+    )[];
   }
 
   private visit(node: AST.ASTNode) {
@@ -136,6 +105,16 @@ export class CaptureAnalyzer {
       case "Defer":
         this.visit((node as AST.DeferStmt).statement);
         break;
+      case "Asm": {
+        const { content, operands = [] } = node as AST.AsmBlockStmt;
+        for (const operand of operands) {
+          // `(=name)` is stored to after the block.
+          if (new RegExp(`\\(=${operand.name}\\b`).test(content))
+            this.noteCapturedAssignment(operand);
+          this.visit(operand);
+        }
+        break;
+      }
       case "Throw":
         this.visit((node as AST.ThrowStmt).expression);
         break;
@@ -241,10 +220,11 @@ export class CaptureAnalyzer {
     this.visit(node.tryBlock);
 
     for (const clause of node.catchClauses) {
-      const catchBindings = clause.variable && clause.type ? [clause] : [];
-      this.withLocalDeclarations(catchBindings, () => {
-        this.visit(clause.body);
-      });
+      const { bindingDeclaration } = clause;
+      this.withLocalDeclarations(
+        bindingDeclaration ? [bindingDeclaration] : [],
+        () => this.visit(clause.body),
+      );
     }
   }
 
@@ -381,7 +361,9 @@ export class CaptureAnalyzer {
           ) {
             return;
           }
-          if (decl.kind === "Extern") return;
+          // `lib.counter = 1` writes a global of the module `lib`.
+          if (decl.kind === "Extern" || (decl.kind as string) === "Import")
+            return;
           this.capturedAssignments.push({
             node: identifier,
             name: identifier.name,
@@ -405,8 +387,9 @@ export class CaptureAnalyzer {
       return;
     }
 
-    // Functions, types and specs are not values: an identifier naming one
-    // (`sizeof(uint)` resolves `uint` to its alias) captures nothing.
+    // Functions, types, specs and imported modules are not values: an
+    // identifier naming one (`sizeof(uint)` resolves `uint` to its alias, and
+    // `lib.LIMIT` names the module `lib`) captures nothing.
     if (
       decl.kind === "FunctionDecl" ||
       decl.kind === "StructDecl" ||
@@ -414,7 +397,8 @@ export class CaptureAnalyzer {
       decl.kind === "Extern" ||
       decl.kind === "TypeAlias" ||
       decl.kind === "SpecDecl" ||
-      decl.kind === "SpecMethod"
+      decl.kind === "SpecMethod" ||
+      decl.kind === "Import"
     ) {
       return;
     }

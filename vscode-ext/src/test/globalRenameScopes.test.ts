@@ -122,7 +122,7 @@ for (const newline of ["\n", "\r\n", "\r"]) {
     ].join(newline);
     expect(TextDocument.applyEdits(doc, edits!)).toBe(expected);
   });
-  test(`unsupported lambda-binding rename cannot rename a global with ${JSON.stringify(newline)}`, () => {
+  test(`renaming a lambda parameter leaves a global of that name alone with ${JSON.stringify(newline)}`, () => {
     const source =
       "global target: int = 1;" +
       newline +
@@ -136,14 +136,14 @@ for (const newline of ["\n", "\r\n", "\r"]) {
     const index = new SymbolIndex(resolve(import.meta.dir, "../../.."));
     const handler = new ASTRenameHandler(new ASTResolver(index), index);
     const position = doc.positionAt(source.lastIndexOf("target") + 1);
-    expect(
-      handler.prepareRename({ textDocument: { uri: doc.uri }, position }, doc),
-    ).toBeNull();
-    expect(
-      handler.rename(
-        { textDocument: { uri: doc.uri }, position, newName: "updated" },
-        doc,
-      ),
-    ).toBeNull();
+    const edits = handler.rename(
+      { textDocument: { uri: doc.uri }, position, newName: "updated" },
+      doc,
+    )?.changes?.[doc.uri];
+    expect(TextDocument.applyEdits(doc, edits!)).toBe(
+      source
+        .replace("|target", "|updated")
+        .replace("return target", "return updated"),
+    );
   });
 }

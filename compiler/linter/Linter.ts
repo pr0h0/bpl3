@@ -11,6 +11,7 @@ const languageHooks = new Set([
 import { CompilerError, DiagnosticSeverity } from "../common/CompilerError";
 import { lexWithGrammar } from "../frontend/GrammarLexer";
 import { TokenType } from "../frontend/TokenType";
+import { interpolatedStringEnd } from "../../grammar/literalScan";
 import { getPrimitiveType } from "../common/PrimitiveTypes";
 
 export interface LintRule {
@@ -488,6 +489,23 @@ function toCase(name: string, pascal: boolean): string {
   return joined || name;
 }
 
+/** The identifiers used in the `${...}` expressions of an interpolated string. */
+function interpolatedNames(literal: string): string[] {
+  const expressions: string[] = [];
+  interpolatedStringEnd(literal, 0, expressions);
+  const names: string[] = [];
+  for (const expression of expressions) {
+    for (const token of lexWithGrammar(expression, "lint.bpl")) {
+      if (token.type === TokenType.Identifier) {
+        names.push(token.lexeme);
+      } else if (token.type === TokenType.InterpolatedStringLiteral) {
+        names.push(...interpolatedNames(token.lexeme));
+      }
+    }
+  }
+  return names;
+}
+
 /**
  * L002: an imported name that no identifier outside the import statements
  * refers to. Matching tokens rather than resolved declarations counts every
@@ -533,11 +551,7 @@ export function findUnusedImports(
       // An interpolated string is one token: its `${...}` names count, and
       // it builds a `String`, which therefore has to be imported.
       used.add("String");
-      for (const [, expression] of token.lexeme.matchAll(/\$\{([^}]*)\}/g)) {
-        for (const [name] of expression!.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
-          used.add(name);
-        }
-      }
+      for (const name of interpolatedNames(token.lexeme)) used.add(name);
     }
   }
 
@@ -610,11 +624,7 @@ function reportUnusedPrivateFunctions(
     if (token.type === TokenType.Identifier) {
       count(token.lexeme);
     } else if (token.type === TokenType.InterpolatedStringLiteral) {
-      for (const [, expression] of token.lexeme.matchAll(/\$\{([^}]*)\}/g)) {
-        for (const [name] of expression!.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
-          count(name);
-        }
-      }
+      for (const name of interpolatedNames(token.lexeme)) count(name);
     }
   }
 

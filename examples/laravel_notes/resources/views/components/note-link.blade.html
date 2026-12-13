@@ -1,0 +1,2 @@
+@props(['note'])
+<li {{ $attributes }}><a href="{{ route('notes.show', $note->id) }}">{{ $note->title }}</a></li>

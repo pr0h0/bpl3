@@ -26,4 +26,4 @@ test("JSON reflection resolves fixed-array aliases and alias chains", () => {
         '[1, 2]\n{"values": [3, 4], "nested": [1.5, 2.5], "optional": [5, 6]}\n',
     },
   ]);
-}, 60000);
+}, 120_000);

@@ -1,18 +1,32 @@
-import [HttpParser] from "bpl-http-parser";
-import [Request], [Response], [HttpMethod] from "./http.bpl";
+import [HttpParser], releaseStrings from "bpl-http-parser";
+import [Request], [Response], [HttpMethod], httpMethodName, knownHttpMethods from "./http.bpl";
 import [Array] from "std/array.bpl";
 import [Map] from "std/map.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
 import strcmp, strncmp, strlen, printf, malloc, free from "./libc.bpl";
 
 export [Router];
 export [RouteHandler];
+export [RouteGuard];
 
 type RouteHandler = Lambda<void>(*Request, *Response);
+# Decides whether a route whose path matched accepts the request, given the
+# route's decoded parameters. A rejected route falls through to later routes,
+# as if its path had not matched.
+type RouteGuard = Lambda<bool>(*Map<string, string>);
+
+frame acceptAllRoutes(_params: *Map<string, string>) ret bool {
+    return true;
+}
 
 struct Route {
     method: HttpMethod,
     path: string,
     handler: RouteHandler,
+    guard: RouteGuard,
+    guarded: bool,
+    # Fallback routes are tried after every other route.
+    fallback: bool,
 }
 
 struct SubRouter {
@@ -26,17 +40,38 @@ frame defaultNotFoundHandler(_req: *Request, res: *Response) {
     res.status(404).send("Cannot match path");
 }
 
+# Returns the mounted path view, or nullptr when the prefix does not match a
+# complete path segment.
+frame mountedPath(prefix: string, path: string) ret string {
+    local size: ulong = strlen(prefix);
+    if (strncmp(path, prefix, size) != 0) {
+        return nullptr;
+    }
+    if (strcmp(prefix, "/") == 0) {
+        return path;
+    }
+    if (path[size] == 0) {
+        return "/";
+    }
+    if (path[size] == '/') {
+        return path + cast<long>(size);
+    }
+    return nullptr;
+}
+
 struct Router {
     routes: Array<Route>,
     middlewares: Array<RouteHandler>,
     subrouters: Array<SubRouter>,
     notFoundHandler: RouteHandler,
+    methodFallback: bool,
     frame new() ret Router {
         local r: Router;
         r.routes = Array<Route>.new(16);
         r.middlewares = Array<RouteHandler>.new(16);
         r.subrouters = Array<SubRouter>.new(4);
         r.notFoundHandler = defaultNotFoundHandler;
+        r.methodFallback = false;
         return r;
     }
 
@@ -68,46 +103,79 @@ struct Router {
         this.notFoundHandler = handler;
     }
 
+    # Whether useNotFound replaced the default 404 handler.
+    frame hasNotFoundHandler(this: *Router) ret bool {
+        return this.notFoundHandler != defaultNotFoundHandler;
+    }
+
     frame get(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.GET;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.GET, path, handler);
     }
 
     frame post(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.POST;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.POST, path, handler);
     }
 
     frame put(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.PUT;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.PUT, path, handler);
     }
 
     frame delete(this: *Router, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = HttpMethod.DELETE;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.on(HttpMethod.DELETE, path, handler);
     }
 
     frame on(this: *Router, method: HttpMethod, path: string, handler: RouteHandler) {
-        local route: Route;
-        route.method = method;
-        route.path = path;
-        route.handler = handler;
-        this.routes.push(route);
+        this.routes.push(Route { method: method, path: path, handler: handler, guard: acceptAllRoutes, guarded: false, fallback: false });
     }
-    # Registers `handler` for GET, POST, PUT, DELETE, PATCH and OPTIONS (HEAD
+
+    # Registers a route that also has to pass `guard` once its path matches.
+    frame onGuarded(this: *Router, method: HttpMethod, path: string, handler: RouteHandler, guard: RouteGuard) {
+        this.routes.push(Route { method: method, path: path, handler: handler, guard: guard, guarded: true, fallback: false });
+    }
+
+    # Points every route registered with the path pointer `previous` at
+    # `path` and guards it with `guard`. Routes borrow their paths, so a
+    # caller that rebuilds a path calls this before releasing the old one.
+    frame retarget(this: *Router, previous: string, path: string, guard: RouteGuard) {
+        loop (local i: int = 0; i < this.routes.len(); i = i + 1) {
+            local route: *Route = this.routes.getRef(i);
+            if (cast<*void>(route.path) == cast<*void>(previous)) {
+                route.path = path;
+                route.guard = guard;
+                route.guarded = true;
+            }
+        }
+    }
+
+    # Marks every route registered with the path pointer `path` as a
+    # fallback, tried only after all other routes, as Laravel's
+    # Route::fallback().
+    frame markFallback(this: *Router, path: string) {
+        loop (local i: int = 0; i < this.routes.len(); i = i + 1) {
+            local route: *Route = this.routes.getRef(i);
+            if (cast<*void>(route.path) == cast<*void>(path)) {
+                route.fallback = true;
+            }
+        }
+    }
+
+    # Whether `route` matches `path`, including its guard. The guard sees the
+    # parameters in a scratch map, so a rejected route leaves none behind.
+    frame accepts(this: *Router, route: *Route, path: string) ret bool {
+        if (!this.matchPath(route.path, path, nullptr)) {
+            return false;
+        }
+        if (!route.guarded) {
+            return true;
+        }
+        local scratch: Map<string, string> = Map<string, string>.new();
+        local scratchOwner: *Map<string, string> = &scratch;
+        defer releaseStrings(scratchOwner);
+        this.matchPath(route.path, path, &scratch);
+        local guard: RouteGuard = route.guard;
+        return guard(&scratch);
+    }
+    # Registers `handler` for GET, POST, PUT, DELETE, PATCH, OPTIONS and QUERY (HEAD
     # falls back to GET).
     frame all(this: *Router, path: string, handler: RouteHandler) {
         this.on(HttpMethod.GET, path, handler);
@@ -116,6 +184,7 @@ struct Router {
         this.on(HttpMethod.DELETE, path, handler);
         this.on(HttpMethod.PATCH, path, handler);
         this.on(HttpMethod.OPTIONS, path, handler);
+        this.on(HttpMethod.QUERY, path, handler);
     }
     frame patch(this: *Router, path: string, handler: RouteHandler) {
         this.on(HttpMethod.PATCH, path, handler);
@@ -148,57 +217,32 @@ struct Router {
         local s_i: int = 0;
         loop (s_i < this.subrouters.len()) {
             local sr: SubRouter = this.subrouters.get(s_i);
-            local prefix_len: ulong = strlen(sr.prefix);
-            local path_len: ulong = strlen(req.path);
-
-            # Check prefix match
-            # Note: strncmp returns 0 on match
-            if (strncmp(req.path, sr.prefix, prefix_len) == 0) {
-                # Check bounds to ensure we match /prefix/ or /prefix exactly
-                # Avoid matching /prefixfoo
-                local is_root: bool = strcmp(sr.prefix, "/") == 0;
-                local is_exact: bool = (path_len == prefix_len);
-                local is_slash: bool = false;
-                if (!is_exact) {
-                    if (req.path[cast<int>(prefix_len)] == '/') {
-                        is_slash = true;
-                    }
+            local childPath: string = mountedPath(sr.prefix, req.path);
+            if (childPath != nullptr) {
+                local oldPath: string = req.path;
+                defer {
+                    req.path = oldPath;
                 }
-                if (is_exact || is_slash || is_root) {
-                    local old_path: string = req.path;
-                    local sub: *Router = cast<*Router>(sr.router);
-
-                    defer {
-                        req.path = old_path;
-                    }
-                    if (is_root) {
-                        req.path = old_path;
-                    } else if (is_exact) {
-                        # /prefix -> /
-                        req.path = "/";
-                    } else {
-                        # /prefix/foo -> /foo
-                        # Offset pointer by prefix_len
-                        # Cast via *char to satisfy type checker
-                        local addr: ulong = cast<ulong>(req.path) + prefix_len;
-                        req.path = cast<string>(cast<*char>(addr));
-                    }
-
-                    if (sub.tryHandle(req, res)) {
-                        req.path = old_path;
-                        return true;
-                    }
-                    req.path = old_path;
+                req.path = childPath;
+                local sub: *Router = cast<*Router>(sr.router);
+                if (sub.tryHandle(req, res)) {
+                    return true;
                 }
             }
             s_i = s_i + 1;
         }
 
+        return this.dispatchRoutes(req, res, false) || this.dispatchRoutes(req, res, true);
+    }
+
+    # Runs the first matching route among the fallback or the other routes.
+    frame dispatchRoutes(this: *Router, req: *Request, res: *Response, fallback: bool) ret bool {
         # Explicit HEAD handlers take priority over GET fallback.
         if (req.method == HttpMethod.HEAD) {
             loop (local h: int = 0; h < this.routes.len(); h = h + 1) {
                 local candidate: Route = this.routes.get(h);
-                if ((candidate.method == HttpMethod.HEAD) && this.matchPath(candidate.path, req.path, &req.params)) {
+                if ((candidate.fallback == fallback) && (candidate.method == HttpMethod.HEAD) && this.accepts(&candidate, req.path)) {
+                    this.matchPath(candidate.path, req.path, &req.params);
                     req.setState("request.route", candidate.path);
                     candidate.handler(req, res);
                     return true;
@@ -208,8 +252,9 @@ struct Router {
         local i: int = 0;
         loop (i < this.routes.len()) {
             local route: Route = this.routes.get(i);
-            if ((route.method == req.method) || ((req.method == HttpMethod.HEAD) && (route.method == HttpMethod.GET))) {
-                if (this.matchPath(route.path, req.path, &req.params)) {
+            if ((route.fallback == fallback) && ((route.method == req.method) || ((req.method == HttpMethod.HEAD) && (route.method == HttpMethod.GET)))) {
+                if (this.accepts(&route, req.path)) {
+                    this.matchPath(route.path, req.path, &req.params);
                     req.setState("request.route", route.path);
                     route.handler(req, res);
                     return true;
@@ -220,8 +265,67 @@ struct Router {
         return false;
     }
 
+    # Opt in to 405/Allow and automatic OPTIONS for known paths. Explicit
+    # routes and middleware still take precedence.
+    frame useMethodFallback(this: *Router) {
+        this.methodFallback = true;
+    }
+
+    frame collectMethods(this: *Router, path: string, methods: *Array<HttpMethod>) {
+        loop (local i: int = 0; i < this.routes.len(); i = i + 1) {
+            local route: Route = this.routes.get(i);
+            if (!methods.contains(route.method) && this.accepts(&route, path)) {
+                methods.push(route.method);
+            }
+        }
+        loop (local i: int = 0; i < this.subrouters.len(); i = i + 1) {
+            local mount: SubRouter = this.subrouters.get(i);
+            local childPath: string = mountedPath(mount.prefix, path);
+            if (childPath != nullptr) {
+                local child: *Router = cast<*Router>(mount.router);
+                child.collectMethods(childPath, methods);
+            }
+        }
+    }
+
+    frame sendMethodFallback(this: *Router, req: *Request, res: *Response) ret bool {
+        local methods: Array<HttpMethod> = Array<HttpMethod>.new(8);
+        local methodsOwner: *Array<HttpMethod> = &methods;
+        defer methodsOwner.destroy();
+        this.collectMethods(req.path, &methods);
+        if (methods.contains(HttpMethod.GET) && !methods.contains(HttpMethod.HEAD)) {
+            methods.push(HttpMethod.HEAD);
+        }
+        local allow: StringBuilder = StringBuilder.new(48);
+        local allowOwner: *StringBuilder = &allow;
+        defer allowOwner.destroy();
+        local verbs: HttpMethod[8] = knownHttpMethods();
+        local separator: string = (req.method == HttpMethod.OPTIONS) ? "," : ", ";
+        loop (local i: int = 0; i < 8; i = i + 1) {
+            if (methods.contains(verbs[i])) {
+                if (allow.len() > 0) {
+                    allow.append(separator);
+                }
+                allow.append(httpMethodName(verbs[i]));
+            }
+        }
+        if (allow.len() == 0) {
+            return false;
+        }
+        res.setHeader("Allow", allow.toString());
+        if (req.method == HttpMethod.OPTIONS) {
+            res.status(200).end();
+        } else {
+            res.status(405).text("Method Not Allowed");
+        }
+        return true;
+    }
+
     frame handle(this: *Router, req: *Request, res: *Response) {
-        if (!this.tryHandle(req, res)) {
+        if (this.tryHandle(req, res)) {
+            return;
+        }
+        if (!this.methodFallback || !this.sendMethodFallback(req, res)) {
             this.notFoundHandler(req, res);
         }
     }
@@ -296,6 +400,9 @@ struct Router {
                 return false;
             }
             free(rest);
+        }
+        if (params == nullptr) {
+            return true;
         }
         # Pass 2: Extract params
         r_idx = 0;

@@ -14,6 +14,7 @@ test("HTTP parser bounds framing, normalizes headers, decodes query segments and
     frame main() ret int {
       local p: ParsedRequest = HttpParser.parse("POST /users?flag&name=a%26b+z&x=1&x=2 HTTP/1.1\\r\\nHost: localhost\\r\\ncOnTeNt-LeNgTh: 3\\r\\n\\r\\nabc");
       if (!p.valid || p.body_length != 3 || strcmp(p.body, "abc") != 0 || strcmp(p.path, "/users") != 0) { return 1; }
+      if (strcmp(p.target, "/users?flag&name=a%26b+z&x=1&x=2") != 0) { return 1; }
       if (strcmp(p.query.get("flag").unwrap(), "") != 0 || strcmp(p.query.get("name").unwrap(), "a&b z") != 0 || strcmp(p.query.get("x").unwrap(), "2") != 0) { return 2; }
       if (strcmp(p.headers.get("host").unwrap(), "localhost") != 0) { return 3; }
       p.destroy(); p.destroy();
@@ -157,7 +158,7 @@ test.skipIf(process.platform !== "linux")(
       const cached = await request([
         `GET /assets/data.bin HTTP/1.1\r\nHost: x\r\nIf-None-Match: ${staticTag}\r\n\r\n`,
       ]);
-      expect(cached.toString("latin1")).toContain("304 Response\r\n");
+      expect(cached.toString("latin1")).toContain("304 Not Modified\r\n");
       expect(cached.subarray(cached.indexOf("\r\n\r\n") + 4)).toHaveLength(0);
       const partial = await request([
         "GET /assets/data.bin HTTP/1.1\r\nHost: x\r\nRange: bytes=1-2\r\n\r\n",
@@ -175,7 +176,7 @@ test.skipIf(process.platform !== "linux")(
       const dated = await request([
         `GET /assets/data.bin HTTP/1.1\r\nHost: x\r\nIf-Modified-Since: ${modified}\r\n\r\n`,
       ]);
-      expect(dated.toString("latin1")).toContain("304 Response\r\n");
+      expect(dated.toString("latin1")).toContain("304 Not Modified\r\n");
       for (const path of [
         "/assets/../private.txt",
         "/assets/%2e%2e/private.txt",

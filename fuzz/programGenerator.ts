@@ -117,8 +117,8 @@ interface Expr {
   eval(env: Env): Value;
 }
 
-/** How a statement left its block: normally, or by break/continue. */
-type Signal = "break" | "continue" | undefined;
+/** How a statement left its block: normally, by break/continue or return. */
+type Signal = "break" | "continue" | { returned: Value } | undefined;
 
 /** A value thrown by the generated program, unwinding the oracle too. */
 class Thrown {
@@ -302,6 +302,21 @@ interface LambdaDef {
   apply?: string;
 }
 
+/**
+ * A function with a statement body: early returns, loops, `defer`, `try`,
+ * and writes to globals, its parameters and one pointer parameter.
+ */
+interface BodyFunction {
+  name: string;
+  params: Place[];
+  /** `(*p)` for a parameter `p: *T`, which no global is passed to. */
+  pointer?: { name: string; place: Place };
+  returnType: ScalarType;
+  body: Stmt[];
+  /** It may throw `int`, `long` or a struct, so calls need a `try`. */
+  throws: boolean;
+}
+
 /** A parent struct and a child overriding its virtual method `vf`. */
 interface Hierarchy {
   parent: string;
@@ -430,6 +445,9 @@ class ProgramBuilder {
   private enumLocals: string[] = [];
   private readonly recursives: Recursive[] = [];
   private readonly lambdas: LambdaDef[] = [];
+  private readonly bodyFunctions: BodyFunction[] = [];
+  /** The return type while generating a `BodyFunction`'s statements. */
+  private returnType: ScalarType | undefined;
   private hierarchy: Hierarchy | undefined;
   /** Output produced while executing (deferred prints). */
   private out: string[] = [];
@@ -563,6 +581,8 @@ class ProgramBuilder {
     private readonly trace = false,
     /** Also run as hosted WebAssembly: adds the target marker. */
     private readonly wasm = false,
+    /** Use interpolated strings, which import `String`. */
+    private readonly interpolation = false,
   ) {}
 
   private int(min: number, max: number): number {
@@ -1062,10 +1082,11 @@ class ProgramBuilder {
         };
       }
       case 11: {
-        const lambda = this.lambdas.find(
+        const candidates = this.lambdas.filter(
           (candidate) => candidate.returnType.name === type.name,
         );
-        if (!lambda) return undefined;
+        if (candidates.length === 0) return undefined;
+        const lambda = this.pick(candidates);
         const arg = guard(this.expr(lambda.param, sub, false));
         // Directly, or passed to `applyK(f: Lambda<R>(P), x: P) ret R`.
         const viaApply = lambda.apply !== undefined && this.chance(0.5);
@@ -1816,8 +1837,14 @@ class ProgramBuilder {
 
   private statement(depth: number): Stmt {
     if (this.loopDepth > 0 && this.chance(0.08)) return this.jump();
-    if (this.loopDepth > 0 && this.chance(0.05)) return this.deferStatement();
-    if (this.resources && this.loopDepth > 0 && this.chance(0.08)) {
+    const inBlock = this.loopDepth > 0 || this.returnType !== undefined;
+    if (this.returnType && this.chance(0.08)) return this.returnStatement();
+    if (this.chance(0.1)) {
+      const call = this.bodyFunctionCall();
+      if (call) return call;
+    }
+    if (inBlock && this.chance(0.05)) return this.deferStatement();
+    if (this.resources && inBlock && this.chance(0.08)) {
       const resource = this.resourceStatement();
       if (resource) return resource;
     }
@@ -2121,21 +2148,18 @@ class ProgramBuilder {
   }
 
   /**
-   * `defer printf(...)` inside a loop body. Deferred code runs against copies
-   * of the values it uses (R-DEFER-5), so it reads plain locals only: no
-   * globals, pointers or calls, which would observe later state.
+   * `defer printf(...)` or `defer { x = x + k; }` inside a loop body.
+   * Deferred code works on the variables themselves (R-DEFER-5): it reads
+   * their values at block exit, and its writes reach them. Calls stay out,
+   * since their side effects would move to block exit.
    */
   private deferStatement(): Stmt {
     const written = this.scope.filter(
-      (place) =>
-        !place.array &&
-        !place.readonly &&
-        place.type.kind === "int" &&
-        (place.code.startsWith("(*") || place.key.startsWith("g")),
+      (place) => !place.array && !place.readonly && place.type.kind === "int",
     );
     if (written.length > 0 && this.chance(0.4)) {
-      // `defer { *p += k; }`: pointers and globals are written at block exit,
-      // to whatever they hold then (R-DEFER-5 allows these writes).
+      // `defer { x += k; }`: locals, pointers and globals are written at
+      // block exit, from whatever they hold then (R-DEFER-5).
       const target = this.pick(written);
       const type = target.type as IntType;
       const delta = BigInt(this.int(1, 9));
@@ -2153,18 +2177,10 @@ class ProgramBuilder {
         },
       };
     }
-    const saved = this.scope;
-    this.scope = saved.filter(
-      (place) =>
-        !place.array &&
-        !place.key.startsWith("g") &&
-        !place.code.startsWith("(*"),
-    );
     this.plainOnly = true;
     const type = this.intType();
     const value = this.expr(type, 2, false);
     this.plainOnly = false;
-    this.scope = saved;
     const label = this.fresh("df");
     return {
       code: (indent) =>
@@ -2174,10 +2190,8 @@ class ProgramBuilder {
       exec: () => {
         throw new Error("defer statements run through execBlock");
       },
-      defer: (env) => {
-        const captured = convert(value.eval(env), type);
-        return () => this.out.push(`${label}=${captured}`);
-      },
+      defer: (env) => () =>
+        this.out.push(`${label}=${convert(value.eval(env), type)}`),
     };
   }
 
@@ -2204,10 +2218,11 @@ class ProgramBuilder {
   private tryStatement(depth: number): Stmt {
     const outermost = this.tryDepth === 0;
     this.tryDepth++;
-    const body = this.block(depth, this.int(1, 3));
-    if (this.chance(0.5)) {
-      body.splice(this.int(0, body.length), 0, this.throwStatement());
-    }
+    const body = this.block(
+      depth,
+      this.int(1, 3),
+      this.chance(0.5) ? () => this.throwStatement() : undefined,
+    );
     this.tryDepth--;
     const thrownTypes: ThrowType[] = [INT, LONG, ...this.throwableStructs()];
     // Struct clauses may name a struct that is never thrown.
@@ -2360,6 +2375,167 @@ class ProgramBuilder {
     };
   }
 
+  /** `if (c) { return e; }`, leaving every loop, `switch` and `try`. */
+  private returnStatement(): Stmt {
+    const type = this.returnType!;
+    const condition = this.boolExpr(2, false);
+    const value = guard(this.expr(type, 2, false));
+    return {
+      code: (indent) =>
+        `${indent}if (${condition.code}) {\n${indent}    return ${value.code};\n${indent}}`,
+      exec: (env) =>
+        condition.eval(env)
+          ? { returned: convert(value.eval(env), type) }
+          : undefined,
+    };
+  }
+
+  private bodyFunction(): string {
+    const name = this.fresh("bf");
+    const params: Place[] = Array.from({ length: this.int(1, 3) }, () => {
+      const param = this.fresh("bp");
+      return { type: this.scalarType(), code: param, key: param };
+    });
+    const pointerName = this.fresh("pp");
+    const pointer = this.chance(0.5)
+      ? {
+          name: pointerName,
+          place: {
+            type: this.intType(),
+            code: `(*${pointerName})`,
+            key: pointerName,
+          } as Place,
+        }
+      : undefined;
+    const returnType = this.scalarType();
+    const throws = this.throwers.length > 0 && this.chance(0.4);
+    this.scope = [
+      ...this.globals,
+      ...params,
+      ...(pointer ? [pointer.place] : []),
+    ];
+    // Reading every parameter first keeps them used, as the language demands.
+    const prints = this.scope
+      .slice(this.globals.length)
+      .map((place) => this.printBlockLocal(place));
+    this.returnType = returnType;
+    // As if inside a `try`: the caller's catches what escapes.
+    this.tryDepth = throws ? 1 : 0;
+    const statements = this.block(3, this.int(2, 5), undefined, {
+      declared: params,
+      last: () => {
+        const value = guard(this.expr(returnType, 3, false));
+        return {
+          code: (indent) => `${indent}return ${value.code};`,
+          exec: (env) => ({ returned: convert(value.eval(env), returnType) }),
+        };
+      },
+    });
+    this.tryDepth = 0;
+    this.returnType = undefined;
+    this.scope = [];
+    const body = [...prints, ...statements];
+    const signature = [
+      ...params.map((param) => `${param.code}: ${param.type.name}`),
+      ...(pointer ? [`${pointer.name}: *${pointer.place.type.name}`] : []),
+    ].join(", ");
+    this.bodyFunctions.push({
+      name,
+      params,
+      pointer,
+      returnType,
+      body,
+      throws,
+    });
+    return `frame ${name}(${signature}) ret ${returnType.name} {\n${body.map((statement) => statement.code("    ")).join("\n")}\n}`;
+  }
+
+  /**
+   * `x = bf(a, &y);` or `{ local r: T = bf(a, &y); print r }`. A call is a
+   * statement of its own, as its writes to globals would make the order of
+   * evaluation inside a larger expression observable.
+   */
+  private bodyFunctionCall(): Stmt | undefined {
+    // Deeper calls would multiply the output.
+    if (this.loopDepth > (this.returnType ? 0 : 1)) return undefined;
+    const pointees = (type: ScalarType) =>
+      this.scope.filter(
+        (place) =>
+          !place.array &&
+          !place.readonly &&
+          !place.key.startsWith("g") &&
+          place.type.name === type.name,
+      );
+    const candidates = this.bodyFunctions.filter(
+      (fn) =>
+        (!fn.throws || this.tryDepth > 0) &&
+        (!fn.pointer || pointees(fn.pointer.place.type).length > 0),
+    );
+    if (candidates.length === 0) return undefined;
+    const fn = this.pick(candidates);
+    const args = fn.params.map((param) =>
+      guard(this.expr(param.type, 2, false)),
+    );
+    const pointee = fn.pointer
+      ? this.pick(pointees(fn.pointer.place.type))
+      : undefined;
+    const codes = args.map((arg) => arg.code);
+    if (pointee) {
+      codes.push(
+        pointee.code.startsWith("(*")
+          ? pointee.code.slice(2, -1)
+          : `&${pointee.code}`,
+      );
+    }
+    const code = `${fn.name}(${codes.join(", ")})`;
+    const call = (env: Env): Value => {
+      const values = args.map((arg, index) =>
+        convert(arg.eval(env), fn.params[index]!.type),
+      );
+      fn.params.forEach((param, index) => env.set(param.key, values[index]!));
+      // Nothing else in the function reaches the pointee, so it can work on
+      // a copy that is written back however the call ends.
+      const copy = fn.pointer?.place.key;
+      if (copy) env.set(copy, env.get(pointee!.key)!);
+      try {
+        return (execBlock(fn.body, env) as { returned: Value }).returned;
+      } finally {
+        if (copy) env.set(pointee!.key, env.get(copy)!);
+      }
+    };
+    const targets = this.scope.filter(
+      (place) =>
+        !place.array &&
+        !place.readonly &&
+        place.type.name === fn.returnType.name,
+    );
+    if (targets.length > 0 && this.chance(0.5)) {
+      const target = this.pick(targets);
+      return {
+        code: (indent) => `${indent}${target.code} = ${code};`,
+        exec: (env) => {
+          const value = call(env);
+          env.set(target.key, value);
+          return undefined;
+        },
+      };
+    }
+    const result = this.fresh("r");
+    const place: Place = { type: fn.returnType, code: result, key: result };
+    const saved = this.scope;
+    this.scope = [...saved, place];
+    const print = this.printBlockLocal(place);
+    this.scope = saved;
+    return {
+      code: (indent) =>
+        `${indent}{\n${indent}    local ${result}: ${fn.returnType.name} = ${code};\n${print.code(`${indent}    `)}\n${indent}}`,
+      exec: (env) => {
+        env.set(result, call(env));
+        return print.exec(env);
+      },
+    };
+  }
+
   /** `if (c) { break; }` or `continue`, only inside a loop. */
   private jump(): Stmt {
     const condition = this.boolExpr(2, false);
@@ -2371,8 +2547,279 @@ class ProgramBuilder {
     };
   }
 
-  private block(depth: number, count: number): Stmt[] {
-    return Array.from({ length: count }, () => this.statement(depth - 1));
+  /**
+   * The statements of a nested block. It may declare locals of its own, which
+   * go out of scope at its end; `extra` is placed at a random position.
+   */
+  private block(
+    depth: number,
+    count: number,
+    extra?: () => Stmt,
+    /** Names the block may not declare, and its last statement. */
+    body?: { declared: readonly Place[]; last: () => Stmt },
+  ): Stmt[] {
+    const saved = this.scope;
+    const extraAt = extra ? this.int(0, count) : -1;
+    const statements: Stmt[] = [];
+    const locals: Place[] = [];
+    const outerLambdas = this.lambdas.length;
+    for (let index = 0; index <= count; index++) {
+      if (index === extraAt) statements.push(extra!());
+      if (index === count) break;
+      if (this.chance(0.08)) statements.push(this.blockLambda());
+      if (this.chance(0.15)) {
+        const { place, statement } = this.blockLocal([
+          ...locals,
+          ...(body?.declared ?? []),
+        ]);
+        locals.push(place);
+        statements.push(statement);
+      }
+      statements.push(this.statement(depth - 1));
+    }
+    // Every local must be used: print what it holds at the end.
+    statements.push(...locals.map((place) => this.printBlockLocal(place)));
+    for (const lambda of this.lambdas.splice(outerLambdas)) {
+      statements.push(this.printLambdaCall(lambda));
+    }
+    if (body) statements.push(body.last());
+    this.scope = saved;
+    return statements;
+  }
+
+  /**
+   * `local bl: Lambda<R>(P) = |x: P| ret R { ... };` inside a block, so a
+   * loop creates it again with new captures on every iteration. It captures
+   * block locals, shadowed names and earlier lambdas by value, its parameter
+   * and local may shadow an outer name (but not each other: they share a
+   * scope), and it may return early.
+   */
+  private blockLambda(): Stmt {
+    const name = this.fresh("bl");
+    const param = this.intType();
+    const returnType = this.scalarType();
+    const saved = this.scope;
+    const captured = saved.filter(
+      (place) => !place.array && !place.code.startsWith("(*"),
+    );
+    const bind = (
+      type: ScalarType,
+      prefix: string,
+      declared?: Place,
+    ): Place => {
+      const key = this.fresh(prefix);
+      const shadowable = this.scope.filter(
+        (place) => place !== declared && /^[a-z]+\d+$/.test(place.code),
+      );
+      const code =
+        shadowable.length > 0 && this.chance(0.4)
+          ? this.pick(shadowable).code
+          : key;
+      const place: Place = { type, code, key, readonly: true };
+      this.scope = [
+        ...this.scope.filter((other) => other.code !== code),
+        place,
+      ];
+      return place;
+    };
+    this.scope = captured;
+    const paramPlace = bind(param, "x");
+    this.inLambdaBody = true;
+    const early = this.chance(0.3)
+      ? {
+          condition: this.boolExpr(2, false),
+          value: guard(this.expr(returnType, 2, false)),
+        }
+      : undefined;
+    const localType = this.scalarType();
+    const init = guard(this.expr(localType, 2, false));
+    const local = this.chance(0.5)
+      ? bind(localType, "y", paramPlace)
+      : undefined;
+    const result = guard(this.expr(returnType, 3, false));
+    this.inLambdaBody = false;
+    this.scope = saved;
+
+    // An unused parameter or local is an error, so drop the local and
+    // underscore the parameter when nothing reads them.
+    const usedLocal = local && result.reads.has(local.code) ? local : undefined;
+    const reads = new Set([
+      ...(early ? union(early.condition.reads, early.value.reads) : []),
+      ...(usedLocal ? init.reads : []),
+      ...[...result.reads].filter((code) => code !== usedLocal?.code),
+    ]);
+    const usesParam = reads.has(paramPlace.code);
+    const lambda: LambdaDef = {
+      name,
+      param,
+      paramName: paramPlace.key,
+      returnType,
+      body: {
+        type: returnType,
+        code: "",
+        constant: false,
+        reads,
+        eval: (env) => {
+          if (early?.condition.eval(env)) return early.value.eval(env);
+          if (usedLocal) {
+            env.set(usedLocal.key, convert(init.eval(env), localType));
+          }
+          return result.eval(env);
+        },
+      },
+      snapshot: new Map(),
+    };
+    this.lambdas.push(lambda);
+    const header = `|${usesParam ? "" : "_"}${paramPlace.code}: ${param.name}| ret ${returnType.name}`;
+    return {
+      code: (indent) =>
+        [
+          `local ${name}: Lambda<${returnType.name}>(${param.name}) = ${header} {`,
+          ...(early
+            ? [
+                `    if (${early.condition.code}) {`,
+                `        return ${early.value.code};`,
+                `    }`,
+              ]
+            : []),
+          ...(usedLocal
+            ? [`    local ${usedLocal.code}: ${localType.name} = ${init.code};`]
+            : []),
+          `    return ${result.code};`,
+          `};`,
+        ]
+          .map((line) => indent + line)
+          .join("\n"),
+      exec: (env) => {
+        lambda.snapshot = new Map(env);
+        return undefined;
+      },
+    };
+  }
+
+  /** `blN=<bl(k)>`: every block lambda is called before its block ends. */
+  private printLambdaCall(lambda: LambdaDef): Stmt {
+    const arg = guard(this.expr(lambda.param, 2, false));
+    const { name, returnType } = lambda;
+    const code = `${name}(${arg.code})`;
+    return {
+      code: (indent) =>
+        indent +
+        this.printValue(
+          name,
+          code,
+          returnType,
+          zeroOf(returnType),
+          [],
+        ).trimStart(),
+      exec: (env) => {
+        const value = this.callLambda(lambda, env, arg.eval(env));
+        this.printValue(name, code, returnType, value, this.out);
+        return undefined;
+      },
+    };
+  }
+
+  /**
+   * `local b: T = e;` inside a block. Half of them take the name of an
+   * enclosing local, parameter or global, which `e` may still read
+   * (R-DECL-10); code before the declaration keeps using the outer one.
+   */
+  private blockLocal(declared: readonly Place[]): {
+    place: Place;
+    statement: Stmt;
+  } {
+    const type = this.scalarType();
+    const init = guard(this.expr(type, 3, false));
+    const key = this.fresh("b");
+    const shadowable = this.scope.filter(
+      (place) =>
+        !place.array &&
+        /^[a-z]+\d+$/.test(place.code) &&
+        !declared.some((other) => other.code === place.code),
+    );
+    const code =
+      shadowable.length > 0 && this.chance(0.5)
+        ? this.pick(shadowable).code
+        : key;
+    const place: Place = { type, code, key };
+    this.scope = [...this.scope.filter((other) => other.code !== code), place];
+    return {
+      place,
+      statement: {
+        code: (indent) =>
+          `${indent}local ${code}: ${type.name} = ${init.code};`,
+        exec: (env) => {
+          env.set(key, convert(init.eval(env), type));
+          return undefined;
+        },
+      },
+    };
+  }
+
+  private printBlockLocal({ type, code, key }: Place): Stmt {
+    if (this.interpolation && this.chance(0.6)) {
+      return this.interpolatedPrint(key, code);
+    }
+    return {
+      code: (indent) => {
+        const line = this.printValue(key, code, type, zeroOf(type), []);
+        return indent + line.trimStart();
+      },
+      exec: (env) => {
+        this.printValue(key, code, type, env.get(key)!, this.out);
+        return undefined;
+      },
+    };
+  }
+
+  /**
+   * Prints `` `label=${name} ${e1} ${e2}` `` through a `String`. `i8` and `u8`
+   * are the character types, which print as text, so they are widened.
+   */
+  private interpolatedPrint(label: string, name: string): Stmt {
+    const named = this.scope.find((place) => place.code === name)!;
+    const read: Expr = {
+      type: named.type,
+      code: name,
+      constant: false,
+      reads: new Set([name]),
+      eval: (env) => env.get(named.key)!,
+    };
+    const exprs = [
+      read,
+      ...Array.from({ length: this.int(0, 2) }, () =>
+        this.expr(this.chance(0.2) ? BOOL : this.intType(), 2, false),
+      ),
+    ];
+    const text = this.fresh("text");
+    const parts = exprs.map(({ type, code }) =>
+      type.kind === "float"
+        ? `\${(${code}) == (${code})}`
+        : type.kind === "int" && type.bits === 8
+          ? `\${cast<int>(${code})}`
+          : `\${${code}}`,
+    );
+    const deferred = this.chance(0.5);
+    return {
+      code: (indent) =>
+        [
+          `local ${text}: String = \`${label}=${parts.join(" ")}\`;`,
+          ...(deferred ? [`defer ${text}.destroy();`] : []),
+          `printf("%s\\n", ${text}.data);`,
+          ...(deferred ? [] : [`${text}.destroy();`]),
+        ]
+          .map((line) => indent + line)
+          .join("\n"),
+      exec: (env) => {
+        const values = exprs.map((expr) => {
+          const value = expr.eval(env);
+          return expr.type.kind === "float" ? value === value : value;
+        });
+        this.out.push(`${label}=${values.join(" ")}`);
+        return undefined;
+      },
+    };
   }
 
   private ifStatement(depth: number): Stmt {
@@ -2522,7 +2969,9 @@ class ProgramBuilder {
         const first = form === 1 ? 0 : 1;
         for (let i = first; i < first + limit; i++) {
           env.set(counter, BigInt(i));
-          if (execBlock(body, env) === "break") break;
+          const signal = execBlock(body, env);
+          if (signal === "break") break;
+          if (typeof signal === "object") return signal;
         }
         return undefined;
       },
@@ -4132,18 +4581,22 @@ class ProgramBuilder {
 
   /**
    * A local that owns a destructor. The destructor runs at block exit, in
-   * reverse order with `defer`, so the oracle treats it as one.
-   *
-   * Not generated where a `throw` could leave its scope: a throw from a
-   * callee skips automatic destructors (a limit documented in
-   * docs/21-constructors-destructors.md), and on a direct throw they run
-   * before `defer` blocks instead of interleaving with them.
+   * reverse order with `defer`, so the oracle treats it as one. Resources
+   * already made for an initializer are destroyed if a later part throws.
    */
   private resourceStatement(): Stmt | undefined {
-    if (this.tryDepth > 0) return undefined;
     const r = this.resources!;
     const arg = () => guard(this.expr(INT, 2, false));
     const id = (expr: Expr, env: Env) => convert(expr.eval(env), INT) as bigint;
+    /** `next` of an initializer that already made the resources `made`. */
+    const after = (made: readonly bigint[], next: () => bigint): bigint => {
+      try {
+        return next();
+      } catch (thrown) {
+        for (const value of [...made].reverse()) this.destroyRs(value);
+        throw thrown;
+      }
+    };
     switch (this.int(0, 3)) {
       case 0: {
         const value = arg();
@@ -4180,8 +4633,8 @@ class ProgramBuilder {
           exec: () => undefined,
           defer: (env) => {
             const first = id(a, env);
-            const second = id(b, env);
-            const label = id(tag, env);
+            const second = after([first], () => id(b, env));
+            const label = after([first, second], () => id(tag, env));
             return () => {
               this.out.push(`${r.ownLabel}=${label},${first},${second}`);
               this.destroyRs(second);
@@ -4199,7 +4652,7 @@ class ProgramBuilder {
           exec: () => undefined,
           defer: (env) => {
             const first = id(a, env);
-            const second = id(b, env);
+            const second = after([first], () => id(b, env));
             return () => {
               this.destroyRs(second);
               this.destroyRs(first);
@@ -4241,6 +4694,7 @@ class ProgramBuilder {
   build(): GeneratedProgram {
     const lines: string[] = [
       ...(this.wasm ? [WASM_MARKER] : []),
+      ...(this.interpolation ? ['import [String] from "std/string.bpl";'] : []),
       "extern printf(fmt: string, ...);",
     ];
     const env: Env = new Map();
@@ -4589,6 +5043,10 @@ class ProgramBuilder {
         `frame ${name}(n: int, acc: ${type.name}) ret ${type.name} {\n    if (n <= 0) {\n        return acc;\n    }\n    return ${name}(n - 1, ${body.code});\n}`,
       );
       this.recursives.push({ name, type, body });
+    }
+
+    for (let index = this.int(0, 2); index > 0; index--) {
+      lines.push(this.bodyFunction());
     }
 
     // main: locals, a struct, an array, then random statements.
@@ -5704,6 +6162,10 @@ function callThrower(thrower: Thrower, x: bigint, limit: bigint): bigint {
   return wrap(x ^ thrower.offset, INT);
 }
 
+function zeroOf(type: ScalarType): Value {
+  return type.kind === "int" ? 0n : type.kind === "bool" ? false : 0;
+}
+
 function union(a: Set<string>, b: Set<string>): Set<string> {
   return new Set([...a, ...b]);
 }
@@ -5744,9 +6206,19 @@ function binary(type: IntType, op: string, left: Expr, right: Expr): Expr {
 /** Generate one program and the stdout it must print. */
 export function generateOracleProgram(
   rng: () => number,
-  options: { trace?: boolean; wasm?: boolean } = {},
+  options: {
+    trace?: boolean;
+    wasm?: boolean;
+    /** Allow interpolated strings, which import the standard library. */
+    interpolation?: boolean;
+  } = {},
 ): GeneratedProgram {
-  return new ProgramBuilder(rng, options.trace, options.wasm).build();
+  return new ProgramBuilder(
+    rng,
+    options.trace,
+    options.wasm,
+    options.interpolation,
+  ).build();
 }
 
 /** The expected stdout recorded in a generated program, if any. */

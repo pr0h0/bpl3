@@ -41,6 +41,7 @@ const OPAQUE_KINDS = new Set<string>([
   "AutoDestroy",
   "RuntimeDeferCleanup",
   "UnwindNodePop",
+  "TemporaryCleanup",
 ]);
 
 function unwrapGroup(expr: AST.Expression): AST.Expression {

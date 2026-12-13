@@ -20,6 +20,7 @@ import { codeGenLog } from "../../common/Logger";
 import { TokenType } from "../../frontend/TokenType";
 import { UnaryExpressionGenerator } from "./UnaryExpressionGenerator";
 import { formatFloatingPointLiteral } from "./FloatingPointLiteral";
+import { owningCopyError } from "../../middleend/OwningCopyError";
 import { lowerImplicitConversion } from "../../middleend/lowering/ImplicitConversions";
 import { loadVTableMethod } from "./calls/VirtualCallEmitter";
 
@@ -78,7 +79,76 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
     this.emit(`${successLabel}:`);
   }
 
+  protected abstract ownsAutoDestroy(type: AST.TypeNode | undefined): boolean;
+  protected abstract hasDestructors(): boolean;
+
   protected generateExpression(expr: AST.Expression): string {
+    if (expr.genericCopy) this.rejectGenericOwningCopy(expr);
+    const value = this.lowerExpression(expr);
+    if (this.hasDestructors() && this.producesOwner(expr)) {
+      this.noteUnowned(expr, value, expr.resolvedType!);
+    }
+    return value;
+  }
+
+  /** The no-copy rule for owning values, applied to one generic instance. */
+  private rejectGenericOwningCopy(
+    expr: AST.Expression,
+    copy: AST.GenericCopy = expr.genericCopy!,
+  ): void {
+    const { type, position, replaces } = copy;
+    if (
+      this.currentTypeMap.size === 0 ||
+      !this.hasDestructors() ||
+      !this.ownsAutoDestroy(type)
+    ) {
+      return;
+    }
+    const concrete = this.substituteType(type, this.currentTypeMap);
+    throw owningCopyError(
+      concrete.kind === "BasicType" ? concrete.name : "tuple",
+      position,
+      replaces,
+      expr.location,
+    );
+  }
+
+  private noteUnowned(
+    expr: AST.Expression,
+    value: string,
+    type: AST.TypeNode,
+  ): void {
+    this.unownedValues.add(value);
+    this.newestUnowned = { expr, value, type };
+  }
+
+  /** Whether `expr` hands over a new value that owns a destructor. */
+  private producesOwner(expr: AST.Expression): boolean {
+    switch (expr.kind) {
+      case "Call":
+      case "StructLiteral":
+      case "TupleLiteral":
+      case "ArrayLiteral":
+      case "Ternary":
+      case "Match":
+        break;
+      case "Binary":
+      case "Unary":
+      case "Index":
+        if (!expr.operatorOverload) return false;
+        break;
+      case "Cast":
+      case "As":
+        // A cast passes its operand on; from a spec or pointer it copies.
+        if (!this.ownsAutoDestroy(expr.expression.resolvedType)) return false;
+        break;
+      default:
+        return false;
+    }
+    return this.ownsAutoDestroy(expr.resolvedType);
+  }
+
+  private lowerExpression(expr: AST.Expression): string {
     switch (expr.kind) {
       case "Literal":
         return this.generateLiteral(expr as AST.LiteralExpr);
@@ -281,25 +351,35 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       const layout = new Map<string, number>();
       const fieldTypes: string[] = [];
 
+      const byReference = (
+        decl: AST.VariableDecl | AST.Parameter | AST.LambdaParameter,
+      ) => "captureByReference" in decl && decl.captureByReference === true;
       expr.capturedVariables.forEach((decl, i) => {
         layout.set(decl.name as string, i);
-        if ("typeAnnotation" in decl && decl.typeAnnotation) {
-          fieldTypes.push(this.resolveType(decl.typeAnnotation));
-        } else if ("type" in decl && decl.type) {
-          // Handle captured parameters which have 'type' instead of 'typeAnnotation'
-          fieldTypes.push(this.resolveType(decl.type));
-        } else if ("resolvedType" in decl && (decl as any).resolvedType) {
-          fieldTypes.push(this.resolveType((decl as any).resolvedType));
-        } else {
-          codeGenLog.debug(`Failed to resolve type for ${decl.name}`, {
-            keys: Object.keys(decl),
-          });
+        if (byReference(decl)) {
+          fieldTypes.push(
+            `${this.resolveType((decl as AST.VariableDecl).typeAnnotation!)}*`,
+          );
+          return;
+        }
+        // A captured parameter has a `type` instead of a `typeAnnotation`.
+        const captureType =
+          ("typeAnnotation" in decl ? decl.typeAnnotation : undefined) ??
+          ("type" in decl ? decl.type : undefined) ??
+          decl.resolvedType;
+        if (!captureType) {
           throw new CompilerError(
             `Cannot resolve type for captured variable ${decl.name}`,
             "",
             decl.location,
           );
         }
+        this.rejectGenericOwningCopy(expr, {
+          type: captureType,
+          position: "into a lambda capture",
+          replaces: false,
+        });
+        fieldTypes.push(this.resolveType(captureType));
       });
 
       this.structLayouts.set(captureStructName, layout);
@@ -341,14 +421,19 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
             },
           );
         }
-        const ident: AST.IdentifierExpr = {
-          kind: "Identifier",
-          name: varName,
-          resolvedDeclaration: decl,
-          resolvedType: resType,
-          location: expr.location,
-        };
-        const val = this.generateExpression(ident);
+        let val: string;
+        if (byReference(decl)) {
+          val = this.localPointers.get(varName)!;
+        } else {
+          const ident: AST.IdentifierExpr = {
+            kind: "Identifier",
+            name: varName,
+            resolvedDeclaration: decl,
+            resolvedType: resType,
+            location: expr.location,
+          };
+          val = this.generateExpression(ident);
+        }
 
         const fieldPtr = this.newRegister();
         this.emit(
@@ -470,7 +555,8 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         this.stringLiterals.set(content, varName);
       }
       const varName = this.stringLiterals.get(content)!;
-      const len = content.length + 1;
+      // The constant holds UTF-8 bytes (BUG-118); reference it with the same type.
+      const len = this.getUtf8ByteLength(content) + 1;
       // Get pointer to first element
       return `getelementptr inbounds ([${len} x i8], [${len} x i8]* ${varName}, i64 0, i64 0)`; // This returns i8*
     }
@@ -557,38 +643,34 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   }
 
   protected generateAssignment(expr: AST.AssignmentExpr): string {
+    const storesViews = this.storesViews;
+    this.storesViews = true;
+    try {
+      return this.lowerAssignment(expr);
+    } finally {
+      this.storesViews = storesViews;
+    }
+  }
+
+  private lowerAssignment(expr: AST.AssignmentExpr): string {
     if (
       expr.assignee.kind === "Index" &&
       expr.assignee.operatorOverload?.methodName === "__set__"
     ) {
       const index = expr.assignee;
-      const overload = index.operatorOverload!;
-      let methodType = overload.methodType;
-      if (!methodType || methodType.paramTypes.length !== 3) {
-        throw this.createError(
-          "Index setter is missing its checked signature",
-          expr,
-        );
-      }
-      methodType = this.substituteType(
-        methodType,
-        this.currentTypeMap,
-      ) as AST.FunctionTypeNode;
-      const thisType = this.resolveType(methodType.paramTypes[0]!);
-      const structName = thisType.replace(/^%struct\./, "").replace(/\*+$/, "");
-      const name = this.getMangledName(
-        `${structName}_${overload.methodDeclaration.name}`,
-        methodType,
+      const { mangledName: name, methodType } = this.resolveOperatorMethod(
+        index.operatorOverload!,
       );
-      const receiver = this.generateCheckedIndexArgument(
+      const thisType = this.resolveType(methodType.paramTypes[0]!);
+      const receiver = this.generateOperatorArgument(
         index.object,
         methodType.paramTypes[0]!,
       );
-      const key = this.generateCheckedIndexArgument(
+      const key = this.generateOperatorArgument(
         index.index,
         methodType.paramTypes[1]!,
       );
-      const value = this.generateCheckedIndexArgument(
+      const value = this.generateOperatorArgument(
         expr.value,
         methodType.paramTypes[2]!,
         true,
@@ -824,6 +906,25 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       return this.generateBoundMethod(expr, boundDeclaration);
     }
 
+    // A namespaced function used as a value is its symbol, like an imported
+    // function identifier; a same-named local must not shadow it (BUG-838).
+    const moduleDeclaration = expr.resolvedDeclaration;
+    if (
+      (expr.object.resolvedType as { kind: string } | undefined)?.kind ===
+        "ModuleType" &&
+      expr.resolvedType?.kind === "FunctionType" &&
+      (moduleDeclaration?.kind === "FunctionDecl" ||
+        moduleDeclaration?.kind === "Extern")
+    ) {
+      if (moduleDeclaration.kind === "Extern") {
+        return `@${this.getCAbiExternWrapper(moduleDeclaration) ?? moduleDeclaration.name}`;
+      }
+      return `@${this.getMangledName(
+        moduleDeclaration.name,
+        expr.resolvedType as AST.FunctionTypeNode,
+      )}`;
+    }
+
     // Handle tuple element access (e.g., tuple.0, tuple.1)
     if (expr.object.resolvedType?.kind === "TupleType") {
       const tupleIndex = Number.parseInt(expr.property, 10);
@@ -839,6 +940,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
 
         const tupleVal = this.generateExpression(expr.object);
         const llvmTupleType = this.resolveType(tupleType);
+        this.spillUnowned(tupleVal, tupleType);
         const reg = this.newRegister();
         this.emit(
           `  ${reg} = extractvalue ${llvmTupleType} ${tupleVal}, ${tupleIndex}`,
@@ -875,6 +977,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       this.emit(
         `  store ${llvmObjType} ${valueReg}, ${llvmObjType}* ${basePtr}`,
       );
+      this.adoptTemporary(basePtr, valueReg, callType);
 
       // Determine struct layout
       let structName = callType.name;
@@ -1001,6 +1104,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         valPtr = this.allocateStackSlot(llvmObjType);
         const val = this.generateExpression(expr.object);
         this.emit(`  store ${llvmObjType} ${val}, ${llvmObjType}* ${valPtr}`);
+        this.adoptTemporary(valPtr, val, objType);
         valPtrType = llvmObjType + "*";
       }
     } else if (objType.pointerDepth > 0) {
@@ -1017,6 +1121,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         const val = this.generateExpression(expr.object);
         valPtr = this.allocateStackSlot(llvmObjType);
         this.emit(`  store ${llvmObjType} ${val}, ${llvmObjType}* ${valPtr}`);
+        this.adoptTemporary(valPtr, val, objType);
         valPtrType = llvmObjType + "*";
       }
     }
@@ -1215,7 +1320,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   }
 
   /** Lower an index operator argument once, retaining an assignment value when needed. */
-  private generateCheckedIndexArgument(
+  protected generateOperatorArgument(
     expression: AST.Expression,
     target: AST.TypeNode,
     captureOriginal = false,
@@ -1229,10 +1334,15 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       source.kind === "BasicType" &&
       target.kind === "BasicType" &&
       target.pointerDepth === source.pointerDepth + 1 &&
-      lowerImplicitConversion(
-        { ...target, pointerDepth: target.pointerDepth - 1 },
-        source,
-      ).kind === "identity";
+      // The checker accepts another struct only when the operand inherits it.
+      ((source.pointerDepth === 0 &&
+        source.arrayDimensions.length === 0 &&
+        this.structMap.has(source.name) &&
+        this.structMap.has(target.name)) ||
+        lowerImplicitConversion(
+          { ...target, pointerDepth: target.pointerDepth - 1 },
+          source,
+        ).kind === "identity");
     const borrowsArray =
       conversion.kind === "array-to-slice" ||
       conversion.kind === "array-to-pointer";
@@ -1266,6 +1376,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         this.emit(
           `  store ${sourceType} ${originalValue}, ${sourceType}* ${address}`,
         );
+        this.adoptTemporary(address, originalValue!, source);
       }
       const pointerType: AST.TypeNode =
         source.kind === "BasicType"
@@ -1332,62 +1443,15 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
   protected generateIndex(expr: AST.IndexExpr): string {
     // Check for operator overload (__get__)
     if (expr.operatorOverload) {
-      const overload = expr.operatorOverload;
-      const method = overload.methodDeclaration;
-
-      // Get the struct name from the target type
-      const targetType = overload.targetType as AST.BasicTypeNode;
-      let methodType =
-        overload.methodType ?? (method.resolvedType as AST.FunctionTypeNode);
-
-      // Handle generic struct method calls
-      if (targetType.genericArgs && targetType.genericArgs.length > 0) {
-        const structDecl = this.structMap.get(targetType.name);
-        if (structDecl && structDecl.genericParams.length > 0) {
-          // Force generation of the monomorphized struct and its methods
-          const substitutedArgs = targetType.genericArgs.map((arg) =>
-            this.substituteType(arg, this.currentTypeMap),
-          );
-          this.resolveMonomorphizedType(structDecl, substitutedArgs);
-
-          // Build context map for generic substitution
-          const contextMap = new Map<string, AST.TypeNode>();
-          for (let i = 0; i < structDecl.genericParams.length; i++) {
-            contextMap.set(
-              structDecl.genericParams[i]!.name,
-              targetType.genericArgs[i]!,
-            );
-          }
-
-          // Substitute types in method signature
-          methodType = this.substituteType(
-            methodType,
-            contextMap,
-          ) as AST.FunctionTypeNode;
-
-          // Update the expression's resolved type to the substituted type
-          // This ensures that subsequent consumers (like generateCall) see the concrete type
-          expr.resolvedType = methodType.returnType;
-        }
-      }
-
-      methodType = this.substituteType(
-        methodType,
-        this.currentTypeMap,
-      ) as AST.FunctionTypeNode;
-      const receiverType = this.resolveType(methodType.paramTypes[0]!);
-      const structName = receiverType
-        .replace(/^%struct\./, "")
-        .replace(/\*+$/, "");
-      const mangledName = this.getMangledName(
-        `${structName}_${method.name}`,
-        methodType,
+      const { mangledName, methodType } = this.resolveOperatorMethod(
+        expr.operatorOverload,
       );
-      const receiver = this.generateCheckedIndexArgument(
+      const receiverType = this.resolveType(methodType.paramTypes[0]!);
+      const receiver = this.generateOperatorArgument(
         expr.object,
         methodType.paramTypes[0]!,
       );
-      const index = this.generateCheckedIndexArgument(
+      const index = this.generateOperatorArgument(
         expr.index,
         methodType.paramTypes[1]!,
       );
@@ -1423,6 +1487,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         llvmType,
       );
       this.emit(`  store ${llvmType} ${value}, ${llvmType}* ${objectAddress}`);
+      this.adoptTemporary(objectAddress, value, objectType);
     }
     const addr = this.generateIndexAddress(expr, false, objectAddress);
     const type = this.resolveType(expr.resolvedType!);
@@ -1524,6 +1589,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
       arrayDimensions: arrayTypeNode.arrayDimensions!.slice(1),
     };
     const elemType = this.resolveType(targetTypeNode);
+    const held: AST.TemporaryCleanupStmt[] = [];
     for (let i = 0; i < expr.elements.length; i++) {
       const elemExpr = expr.elements[i]!;
       const sourceTypeNode = elemExpr.resolvedType!;
@@ -1534,12 +1600,14 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         sourceTypeNode,
         targetTypeNode,
       );
+      this.holdUnowned(held, expr.elements, i);
       const nextVal = this.newRegister();
       this.emit(
         `  ${nextVal} = insertvalue ${type} ${arrayVal}, ${elemType} ${elemVal}, ${i}`,
       );
       arrayVal = nextVal;
     }
+    this.releaseHeld(held);
 
     return arrayVal;
   }
@@ -1597,8 +1665,9 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
     }
 
     // Get struct definition for field type info
-    const baseStructName = expr.structName;
-    const baseStructDef = this.structMap.get(baseStructName);
+    // The literal may name it through a module (`lib.Point`) or an alias.
+    const baseStructDef =
+      this.structMap.get(basicType.name) ?? this.structMap.get(expr.structName);
     let genericContextMap: Map<string, AST.TypeNode> | undefined = undefined;
     if (baseStructDef && basicType.genericArgs.length > 0) {
       genericContextMap = new Map<string, AST.TypeNode>();
@@ -1611,7 +1680,9 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
     // Field values are evaluated in source order, as call arguments and other
     // literals are, and then placed in layout order.
     const evaluated = new Map<string, { value: string; type: string }>();
-    for (const field of expr.fields) {
+    const held: AST.TemporaryCleanupStmt[] = [];
+    const values = expr.fields.map((field) => field.value);
+    for (const [index, field] of expr.fields.entries()) {
       const valExpr = field.value;
       let fieldTypeNode = valExpr.resolvedType!;
       if (baseStructDef) {
@@ -1630,7 +1701,9 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         type: this.resolveType(fieldTypeNode),
         value: this.generateAggregateElementForTarget(valExpr, fieldTypeNode),
       });
+      this.holdUnowned(held, values, index);
     }
+    this.releaseHeld(held);
 
     for (const [fieldName, fieldIndex] of sortedFields) {
       if (fieldName === "__vtable__") {
@@ -1773,6 +1846,7 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
 
     const tupleType = this.resolveType(targetTypeNode);
     let tupleVal = "undef";
+    const held: AST.TemporaryCleanupStmt[] = [];
 
     for (let i = 0; i < expr.elements.length; i++) {
       const elemExpr = expr.elements[i]!;
@@ -1782,12 +1856,17 @@ export abstract class ExpressionGenerator extends UnaryExpressionGenerator {
         elemExpr,
         targetElemTypeNode,
       );
+      this.holdUnowned(held, expr.elements, i);
 
       const nextVal = this.newRegister();
       this.emit(
         `  ${nextVal} = insertvalue ${tupleType} ${tupleVal}, ${targetElemType} ${elemVal}, ${i}`,
       );
       tupleVal = nextVal;
+    }
+    this.releaseHeld(held);
+    if (this.hasDestructors() && this.ownsAutoDestroy(targetTypeNode)) {
+      this.noteUnowned(expr, tupleVal, targetTypeNode);
     }
 
     return tupleVal;

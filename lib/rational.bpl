@@ -110,6 +110,18 @@ struct Rational {
         whose magnitude is representable.
     #/
     frame gcd(a: long, b: long) ret long {
+        local result: long = Rational._gcdSigned(a, b);
+        # The greatest common divisor of the minimum long with itself or zero
+        # is 2^63, which a long cannot hold.
+        if (result < cast<long>(0)) {
+            throw "Rational.gcd result exceeds long";
+        }
+        return result;
+    }
+
+    # gcd, except that a result of 2^63 comes back as the minimum long, which
+    # still divides both operands exactly (`simplify` relies on this).
+    frame _gcdSigned(a: long, b: long) ret long {
         loop (b != cast<long>(0)) {
             # Every integer is divisible by -1. Avoid LONG_MIN % -1,
             # whose quotient is outside long even though its remainder is zero.
@@ -135,7 +147,7 @@ struct Rational {
             this.den = cast<long>(1);
             return;
         }
-        local g: long = Rational.gcd(this.num, this.den);
+        local g: long = Rational._gcdSigned(this.num, this.den);
         this.num = this.num / g;
         this.den = this.den / g;
     }

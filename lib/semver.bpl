@@ -10,7 +10,9 @@
 # `=1.0.0`, `>`, `<=`), caret (`^1.2.3`), tilde (`~1.2.3`), wildcards
 # (`1.x`, `1.2.*`, `*`), hyphen ranges (`1.0.0 - 2.0.0`), whitespace for AND
 # and `||` for OR. A prerelease version only matches comparators that name a
-# prerelease of the same MAJOR.MINOR.PATCH, as in npm.
+# prerelease of the same MAJOR.MINOR.PATCH, as in npm. Components may be any
+# non-negative long; a malformed range always throws, since every set is
+# evaluated.
 
 export [SemVer];
 
@@ -38,6 +40,25 @@ frame _semverSlice(text: string, start: long, end: long) ret String {
     result.data = builder.buffer;
     result.length = builder.length;
     return result;
+}
+
+# Appends a decimal digit to `*value`; false when the result would not fit
+# in a long, whose whole range is accepted.
+frame _semverAppendDigit(value: *long, c: char) ret bool {
+    local digit: long = cast<long>(cast<int>(c) - 48);
+    if (*value > ((cast<long>(9223372036854775807) - digit) / 10)) {
+        return false;
+    }
+    *value = (*value * 10) + digit;
+    return true;
+}
+
+# Throws when a version component cannot be incremented.
+frame _semverIncrement(value: long) ret long {
+    if (value == cast<long>(9223372036854775807)) {
+        throw "SemVer: version component overflow";
+    }
+    return value + 1;
 }
 
 # Validates dot-separated identifiers in [start, end); numeric ones must not
@@ -189,10 +210,9 @@ struct SemVer {
             local start: long = i;
             local value: long = 0;
             loop ((i < n) && _semverDigit(text[i])) {
-                if (value > cast<long>(922337203685477579)) {
+                if (!_semverAppendDigit(&value, text[i])) {
                     return Option<SemVer>.None;
                 }
-                value = (value * 10) + cast<long>(cast<int>(text[i]) - 48);
                 i = i + 1;
             }
             if ((i == start) || (((i - start) > cast<long>(1)) && (text[start] == '0'))) {
@@ -328,20 +348,23 @@ struct SemVer {
         return result;
     }
 
+    # The next major release; throws when MAJOR is the largest long.
     frame bumpMajor(this: *SemVer) ret SemVer {
-        return SemVer.new(this.major + 1, 0, 0);
+        return SemVer.new(_semverIncrement(this.major), 0, 0);
     }
 
+    # The next minor release; throws when MINOR is the largest long.
     frame bumpMinor(this: *SemVer) ret SemVer {
-        return SemVer.new(this.major, this.minor + 1, 0);
+        return SemVer.new(this.major, _semverIncrement(this.minor), 0);
     }
 
-    # The release of a prerelease, or the next patch of a release.
+    # The release of a prerelease, or the next patch of a release (throws
+    # when PATCH is the largest long).
     frame bumpPatch(this: *SemVer) ret SemVer {
         if (this.prerelease.length > 0) {
             return SemVer.new(this.major, this.minor, this.patch);
         }
-        return SemVer.new(this.major, this.minor, this.patch + 1);
+        return SemVer.new(this.major, this.minor, _semverIncrement(this.patch));
     }
 
     # ------------------------------------------------------------- ranges
@@ -354,17 +377,20 @@ struct SemVer {
         }
         local n: long = strlen(range);
         local start: long = 0;
+        # Every set is evaluated, so a malformed range throws whichever
+        # version is tested rather than only when no earlier set matched.
+        local matched: bool = false;
         loop (start <= n) {
             local end: long = start;
             loop ((end < n) && !((range[end] == '|') && ((end + 1) < n) && (range[end + 1] == '|'))) {
                 end = end + 1;
             }
             if (this._satisfiesSet(range, start, end)) {
-                return true;
+                matched = true;
             }
             start = end + 2;
         }
-        return false;
+        return matched;
     }
 
     frame satisfiesString(version: string, range: string) ret bool {
@@ -414,7 +440,8 @@ struct SemVer {
                 # Hyphen range: >= low and <= high (partial high rounds up).
                 local low: bool = this._compareToken(range, tokenStart, tokenEnd, ">=", &allowsPrerelease);
                 local high: bool = this._hyphenHigh(range, tokens[t + 2], tokenEnds[t + 2], &allowsPrerelease);
-                results = results && low && high;
+                # Evaluated before `results` so every token is checked.
+                results = low && high && results;
                 t = t + 3;
                 continue;
             }
@@ -429,11 +456,11 @@ struct SemVer {
                 local opText: String = _semverSlice(range, tokenStart, tokenEnd);
                 local ok: bool = this._compareToken(range, tokens[t + 1], tokenEnds[t + 1], opText.data, &allowsPrerelease);
                 opText.destroy();
-                results = results && ok;
+                results = ok && results;
                 t = t + 2;
                 continue;
             }
-            results = results && this._compareToken(range, tokenStart, tokenEnd, "", &allowsPrerelease);
+            results = this._compareToken(range, tokenStart, tokenEnd, "", &allowsPrerelease) && results;
             t = t + 1;
         }
         if (!results) {
@@ -463,13 +490,24 @@ struct SemVer {
                 break;
             }
             if ((range[i] == 'x') || (range[i] == 'X') || (range[i] == '*')) {
+                # Every part after a wildcard is a wildcard too, as in npm:
+                # "1.x.3" means "1.x" and "x.2" means "*".
                 i = i + 1;
+                loop ((i < end) && (range[i] == '.')) {
+                    i = i + 1;
+                    loop ((i < end) && (_semverDigit(range[i]) || (range[i] == 'x') || (range[i] == 'X') || (range[i] == '*'))) {
+                        i = i + 1;
+                    }
+                }
                 break;
             }
             local digitsStart: long = i;
             local value: long = 0;
             loop ((i < end) && _semverDigit(range[i])) {
-                value = (value * 10) + cast<long>(cast<int>(range[i]) - 48);
+                if (!_semverAppendDigit(&value, range[i])) {
+                    prerelease.destroy();
+                    throw "SemVer range: number too large";
+                }
                 i = i + 1;
             }
             if (i == digitsStart) {
@@ -550,6 +588,11 @@ struct SemVer {
         local major: long = parts[0];
         local minor: long = parts[1];
         local patch: long = parts[2];
+        # A wildcard alone ("*", "x") allows every version, except after
+        # "<" or ">", which then allow none (npm's x-range rule).
+        if (given == 0) {
+            return (strcmp(op, "<") != 0) && (strcmp(op, ">") != 0);
+        }
         # Lower bound "major.minor.patch-0" covers prereleases of a partial
         # version's first release only when explicitly named.
         if ((strcmp(op, "") == 0) || (strcmp(op, "=") == 0)) {

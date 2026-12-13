@@ -1,7 +1,7 @@
 {
   "name": "bpl-auth",
   "version": "0.1.0",
-  "description": "Optional libsodium passwords and SQLite cookie sessions",
+  "description": "Optional Argon2id passwords and SQLite cookie sessions",
   "main": "index.bpl",
   "license": "MIT",
   "dependencies": {
@@ -9,6 +9,7 @@
     "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz",
     "bpl-rate-limit": "file:../bpl-rate-limit/bpl-rate-limit-0.1.0.tgz",
     "bpl-passport-local": "file:../bpl-passport-local/bpl-passport-local-0.1.0.tgz",
-    "bpl-passport": "file:../bpl-passport/bpl-passport-0.1.0.tgz"
+    "bpl-passport": "file:../bpl-passport/bpl-passport-0.1.0.tgz",
+    "bpl-argon2": "file:../bpl-argon2/bpl-argon2-0.1.0.tgz"
   }
 }

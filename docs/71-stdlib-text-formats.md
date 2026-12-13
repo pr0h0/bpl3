@@ -37,9 +37,15 @@ to section `""`; lookups ignore ASCII case, and a repeated key keeps its last
 value. Malformed lines throw `"INI line N: ..."` (the message is allocated).
 
 Lookups: `get` (an `Option<string>` borrowed from the Ini), `getOr`, `has`,
-`getInt` and `getBool` (`true/yes/on/1`, `false/no/off/0`) with fallbacks.
-Changes: `set` and `remove`. `sections()` and `keys(section)` list names in
-first-seen order, `toText()` serializes, and `destroy` releases everything.
+`getInt` (the fallback also for a number outside the `long` range) and
+`getBool` (`true/yes/on/1`, `false/no/off/0`) with fallbacks. Changes: `set`
+and `remove`. `sections()` and `keys(section)` list names in first-seen order,
+and `destroy` releases everything. `toText()` writes text that `parse` reads
+back to the same entries: a value that parsing would trim or unquote is
+written in double quotes. It throws `"INI: ... cannot be written"` for what
+INI text cannot hold: a key that is empty, has edge whitespace, contains `=`,
+`:` or a line break, or starts with `[`, `;` or `#`; a value with a line
+break; or a section name with edge whitespace or a line break.
 
 ## Semantic versions (`std/semver.bpl`)
 
@@ -48,14 +54,20 @@ first-seen order, `toText()` serializes, and `destroy` releases everything.
 value. A `SemVer` has `major`, `minor`, `patch`, and owned `prerelease` and
 `build` Strings released by `destroy`. `compare` and `SemVer.compareStrings`
 apply SemVer precedence: build metadata is ignored, a prerelease sorts before
-its release, and numeric identifiers compare numerically. `toString`,
-`bumpMajor`, `bumpMinor` and `bumpPatch` produce new values.
+its release, and numeric identifiers compare numerically. Each of MAJOR,
+MINOR and PATCH may be any non-negative `long`. `toString`, `bumpMajor`,
+`bumpMinor` and `bumpPatch` produce new values; a bump past the largest
+`long` throws.
 
 `satisfies(range)` and `SemVer.satisfiesString(version, range)` accept npm
 ranges: comparators (`>=1.2.0 <2`), caret (`^1.2.3`, `^0.2.3`), tilde
 (`~1.2.3`), wildcards (`1.x`, `1.2.*`, `*`), hyphen ranges (`1.0.0 - 2.0.0`)
 and `||`. As in npm, a prerelease only matches when a comparator names a
-prerelease of the same version.
+prerelease of the same version. A malformed range, including a number that
+does not fit a `long`, throws whichever version is tested, because every set
+is evaluated. Unlike npm, a hyphen range may be combined with other
+comparators in one set, and a set that matches every version does not hide
+the prereleases another set allows (npm reduces `* || 1.2.3-beta` to `*`).
 
 ```bpl
 import [SemVer] from "std/semver.bpl";
@@ -85,7 +97,7 @@ and OSC sequences and `Ansi.visibleWidth` counts printed codepoints.
 `Table` renders aligned columns for command-line output. Set a header with
 `setHeader(&cells)`, add rows with `addRow(&cells)` or `addStringRow`, choose
 `setAlignment(column, TABLE_ALIGN_LEFT | TABLE_ALIGN_RIGHT |
-TABLE_ALIGN_CENTER)` and `setPadding`, then call `render()` (box drawing),
+TABLE_ALIGN_CENTER)` (a negative column throws) and `setPadding`, then call `render()` (box drawing),
 `renderAscii()` or `renderPlain()` (two-space gaps and a dashed header rule).
 Widths count codepoints and ignore ANSI codes, so coloured cells line up. Rows
 may have fewer cells than the widest row.

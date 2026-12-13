@@ -1,0 +1,7 @@
+{
+  "name": "bpl-argon2",
+  "version": "0.1.0",
+  "description": "PHP-compatible Argon2i/Argon2id password hashes over libsodium, loaded at run time",
+  "main": "index.bpl",
+  "license": "MIT"
+}

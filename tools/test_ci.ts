@@ -26,7 +26,7 @@ export const CI_SAFE_EXCLUDED_TEST_FILES = [
 ] as const;
 
 export const TEST_CI_STEP_TIMEOUT_MS = 20 * 60 * 1000;
-export const CI_SAFE_UNIT_BATCH_SIZE = 100;
+export const CI_SAFE_UNIT_BATCH_SIZE = 50;
 
 export interface TestCiStep {
   name: string;

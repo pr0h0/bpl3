@@ -1,3 +1,4 @@
+import { OWNING_VALUE_COPIED_CODE, owningCopyError } from "./OwningCopyError";
 import { formatDiagnosticType } from "./DiagnosticTypeFormatter";
 import {
   applyAliasValueModifiers,
@@ -22,7 +23,8 @@ import {
 import {
   TypeUtils,
   arrayCastAllowance,
-  haveDistinctNominalDeclarations,
+  namesDeclaration,
+  namesSameType,
   TypeSubstitution,
   NUMERIC_TYPES,
   TYPE_ALIASES,
@@ -53,13 +55,14 @@ export const GENERIC_ARITY_MISMATCH_CODE = "BPL_GENERIC_ARITY_MISMATCH";
 export const TYPE_NOT_FOUND_CODE = "BPL_TYPE_NOT_FOUND";
 export const CAPTURED_VALUE_ASSIGNED_CODE = "BPL_CAPTURED_VALUE_ASSIGNED";
 export const AUTO_DESTROY_ENUM_PAYLOAD_CODE = "BPL_AUTO_DESTROY_ENUM_PAYLOAD";
-export const OWNING_VALUE_COPIED_CODE = "BPL_OWNING_VALUE_COPIED";
 export const SYMBOL_NOT_FOUND_CODE = "BPL_SYMBOL_NOT_FOUND";
 export const VOID_TYPE_INVALID_CODE = "BPL_VOID_TYPE_INVALID";
 export const GLOBAL_INITIALIZER_NOT_CONSTANT_CODE =
   "BPL_GLOBAL_INITIALIZER_NOT_CONSTANT";
 export const VARIADIC_METHOD_UNSUPPORTED_CODE =
   "BPL_VARIADIC_METHOD_UNSUPPORTED";
+export const VARIADIC_ELEMENT_TYPE_UNSUPPORTED_CODE =
+  "BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED";
 export const BUILTIN_TYPE_REDEFINITION_CODE = "BPL_BUILTIN_TYPE_REDEFINITION";
 export const ARRAY_SIZE_INVALID_CODE = "BPL_ARRAY_SIZE_INVALID";
 export const RETURN_TYPE_MISMATCH_CODE = "BPL_RETURN_TYPE_MISMATCH";
@@ -286,6 +289,8 @@ export const RESERVED_BUILTIN_TYPE_NAMES = new Set([
   "Self",
   "TypeInfo",
   "Any",
+  // The parent of every struct that has methods and names no parent.
+  "Type",
 ]);
 
 const STANDARD_LIBRARY_RUNTIME_ERROR_TYPES = new Set([
@@ -585,6 +590,23 @@ function recordedDeclarationSymbol(
   return { name: declaredName, kind, declaration: decl } as Symbol;
 }
 
+/**
+ * Alias symbols by declaration, as their own module defines them. A node
+ * renamed to an alias's declared name is resolved through this wherever it is
+ * read again, as `recordedDeclarationSymbol` does for structs.
+ */
+const aliasSymbols = new WeakMap<AST.TypeAliasDecl, Symbol>();
+
+export function recordAliasSymbol(decl: AST.TypeAliasDecl, symbol: Symbol) {
+  aliasSymbols.set(decl, symbol);
+}
+
+function recordedAliasSymbol(type: AST.BasicTypeNode): Symbol | undefined {
+  const decl = type.resolvedDeclaration;
+  if (decl?.kind !== "TypeAlias" || decl.name !== type.name) return undefined;
+  return aliasSymbols.get(decl);
+}
+
 function canReuseResolvedBasicType(type: AST.BasicTypeNode): boolean {
   const decl = type.resolvedDeclaration;
   if (!decl) {
@@ -667,11 +689,135 @@ export abstract class TypeCheckerBase {
     AST.BasicTypeNode
   >();
 
+  /** Types that the context expects of an enum variant expression. */
+  private enumValueTargets = new WeakMap<AST.Expression, AST.TypeNode>();
+  /** Types that the context expects a match arm's block to yield. */
+  public matchBlockTargets = new WeakMap<AST.BlockStmt, AST.TypeNode>();
+  /**
+   * Variants of generic enums in the current statement whose type arguments
+   * neither the source, the expected type nor the payload has supplied yet.
+   */
+  protected openEnumValues = new Set<AST.Expression>();
+  /** Matches whose arms already supplied type arguments to each other. */
+  private settledMatches = new WeakSet<AST.MatchExpr>();
+
+  /** Type arguments the expected type supplies to a variant of `enumDecl`. */
+  public enumTargetArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+  ): AST.TypeNode[] | undefined {
+    const noted = this.enumValueTargets.get(value);
+    if (!noted || enumDecl.genericParams.length === 0) return undefined;
+    const target = this.resolveType(noted);
+    return target.kind === "BasicType" &&
+      target.pointerDepth === 0 &&
+      target.arrayDimensions.length === 0 &&
+      target.genericArgs.length === enumDecl.genericParams.length &&
+      namesDeclaration(target, enumDecl)
+      ? target.genericArgs
+      : undefined;
+  }
+
+  /**
+   * Record whether a variant expression knows its type arguments. One that
+   * does not must get them from its context before the statement ends.
+   */
+  public noteEnumArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+    known: boolean,
+  ): void {
+    if (known || enumDecl.genericParams.length === 0)
+      this.openEnumValues.delete(value);
+    else this.openEnumValues.add(value);
+  }
+
+  /** Variants `value` may yield that still lack type arguments. */
+  private openEnumYields(value: AST.Expression): AST.Expression[] {
+    if (this.openEnumValues.size === 0) return [];
+    const among = (values: readonly AST.Expression[]) =>
+      values.flatMap((inner) => this.openEnumYields(inner));
+    switch (value.kind) {
+      case "Group":
+        return this.openEnumYields(value.expression);
+      case "Ternary":
+        return among([value.trueExpr, value.falseExpr]);
+      case "ArrayLiteral":
+      case "TupleLiteral":
+        return among(value.elements);
+      case "Match":
+        return value.arms.flatMap(({ body }) =>
+          among(
+            body.kind === "Block"
+              ? (this.matchYieldValues.get(body) ?? [])
+              : [body],
+          ),
+        );
+      default:
+        return this.openEnumValues.has(value) ? [value] : [];
+    }
+  }
+
+  private yieldsOpenEnum(value: AST.Expression): boolean {
+    return this.openEnumYields(value).length > 0;
+  }
+
+  /**
+   * Once the context of an already checked value is known, supply it to the
+   * variants that lack type arguments. Returns the value's type.
+   */
+  public settleEnumValue(
+    value: AST.Expression,
+    type: AST.TypeNode | undefined,
+    target: AST.TypeNode | undefined,
+  ): AST.TypeNode | undefined {
+    if (!target) return type;
+    const open = this.openEnumYields(value);
+    if (open.length === 0) return type;
+    for (const variant of open) this.openEnumValues.delete(variant);
+    this.noteValueTarget(value, target);
+    return this.checkExpression(value);
+  }
+
+  /**
+   * The arms of a match supply type arguments to each other. Returns the
+   * match's type when it had to be checked again.
+   */
+  public settleMatchArms(
+    match: AST.MatchExpr,
+    yielded: readonly AST.Expression[],
+  ): AST.TypeNode | undefined {
+    if (this.settledMatches.has(match) || !this.yieldsOpenEnum(match)) return;
+    const known = yielded.find(
+      (value) => value.resolvedType && !this.yieldsOpenEnum(value),
+    );
+    if (!known) return;
+    this.settledMatches.add(match);
+    return this.settleEnumValue(match, undefined, known.resolvedType);
+  }
+
+  /**
+   * Values that share one type, such as the branches of a conditional or the
+   * operands of `==`, supply type arguments to each other.
+   */
+  public settleEnumSiblings(
+    values: readonly AST.Expression[],
+    types: (AST.TypeNode | undefined)[],
+  ): void {
+    if (this.openEnumValues.size === 0) return;
+    const known = types.find(
+      (type, index) => type && !this.yieldsOpenEnum(values[index]!),
+    );
+    values.forEach((value, index) => {
+      types[index] = this.settleEnumValue(value, types[index], known);
+    });
+  }
+
   /** Generic function names that a call or `<...>` instantiates. */
   public instantiatedGenericReferences = new WeakSet<AST.Expression>();
-  /** Declared function types for identifiers naming overloaded functions. */
+  /** Declared function types for expressions naming overloaded functions. */
   public functionValueTargets = new WeakMap<
-    AST.IdentifierExpr,
+    AST.Expression,
     AST.FunctionTypeNode | AST.LambdaTypeNode
   >();
 
@@ -679,12 +825,43 @@ export abstract class TypeCheckerBase {
    * Before `value` is checked against a declared `target`, record what the
    * target tells the value: an array literal converts each element to a
    * `*Spec` element type, so its elements may point at different structs
-   * (R-SPEC-4), and an overloaded function name picks the overload whose
-   * signature the target names (R-FN-6).
+   * (R-SPEC-4), an overloaded function name picks the overload whose
+   * signature the target names (R-FN-7), and an enum variant written without
+   * type arguments takes them from the target (R-ENUM-1).
    */
   public noteValueTarget(value: AST.Expression, target: AST.TypeNode): void {
     while (value.kind === "Group") value = value.expression;
-    if (value.kind === "Identifier") {
+    if (value.kind === "Ternary") {
+      this.noteValueTarget(value.trueExpr, target);
+      this.noteValueTarget(value.falseExpr, target);
+      return;
+    }
+    if (value.kind === "Match") {
+      for (const { body } of value.arms) {
+        if (body.kind === "Block") this.matchBlockTargets.set(body, target);
+        else this.noteValueTarget(body, target);
+      }
+      return;
+    }
+    if (value.kind === "TupleLiteral") {
+      const tuple = this.resolveType(target);
+      if (tuple.kind === "TupleType" && !tuple.arrayDimensions?.length)
+        value.elements.forEach((element, index) => {
+          const type = tuple.types[index];
+          if (type) this.noteValueTarget(element, type);
+        });
+      return;
+    }
+    if (value.kind === "Call" || value.kind === "EnumStructVariant") {
+      this.enumValueTargets.set(value, target);
+      return;
+    }
+    if (value.kind === "Member") this.enumValueTargets.set(value, target);
+    if (
+      value.kind === "Identifier" ||
+      value.kind === "Member" ||
+      value.kind === "GenericInstantiation"
+    ) {
       const resolvedTarget = this.resolveType(target);
       if (
         resolvedTarget.kind === "FunctionType" ||
@@ -707,11 +884,12 @@ export abstract class TypeCheckerBase {
       arrayDimensions: resolved.arrayDimensions.slice(1),
       location: value.location,
     };
-    if (element.arrayDimensions.length > 0) {
+    if (element.arrayDimensions.length > 0 || element.genericArgs.length > 0)
       for (const inner of value.elements) this.noteValueTarget(inner, element);
-      return;
-    }
-    if (this.isSpecPointerType(element))
+    if (element.arrayDimensions.length > 0) return;
+    // Elements of a `*Spec` array, or of a `*Parent` array (R-STRUCT-8),
+    // each convert to the element type, so they need not share one type.
+    if (this.isSpecPointerType(element) || this.isStructPointerType(element))
       this.specArrayLiteralTargets.set(value, element);
   }
   public modules: Map<string, SymbolTable> = new Map();
@@ -723,11 +901,17 @@ export abstract class TypeCheckerBase {
   public warnings: CompilerError[] = [];
   public collectAllErrors: boolean = true;
   public loopDepth: number = 0;
+  public readonly tryScopes: SymbolTable[] = [];
   public switchDepth: number = 0;
   public inDefer: boolean = false;
   /** Parameters the frame being checked assigns to; see CheckerContext. */
   public reboundParameters: Set<string> = new Set();
   private failedImportSymbolsByFile: Map<string, Set<string>> = new Map();
+  /**
+   * Errors that only repeat a failed import, such as an undefined type
+   * named by it. They still stop the statement but are not reported.
+   */
+  private importCascadeErrors: Set<CompilerError> = new Set();
   private structFieldLookupCache: Map<
     AST.StructDecl,
     Map<string, AST.StructField>
@@ -827,8 +1011,7 @@ export abstract class TypeCheckerBase {
       return;
     }
 
-    const symbol =
-      recordedDeclarationSymbol(type) ?? this.resolveTypeSymbol(typeName);
+    const symbol = this.typeSymbol(type);
     if (
       symbol?.kind === "Struct" ||
       symbol?.kind === "Enum" ||
@@ -847,12 +1030,16 @@ export abstract class TypeCheckerBase {
       );
     }
 
-    throw new CompilerError(
+    const error = new CompilerError(
       `Undefined type '${typeName}'`,
       "The type is not defined. Make sure it's declared as a struct, enum, type alias, or imported from another module.",
       type.location,
       TYPE_NOT_FOUND_CODE,
     );
+    if (this.shouldSuppressUndefinedIdentifier(typeName, type.location)) {
+      this.importCascadeErrors.add(error);
+    }
+    throw error;
   }
 
   private resolveTypeSymbol(typeName: string): Symbol | undefined {
@@ -964,7 +1151,9 @@ export abstract class TypeCheckerBase {
       // bare name can find another module's type of the same name, which is
       // how `ns.Type` lost its module after the qualifier was dropped.
       let resolvedSymbol =
-        recordedDeclarationSymbol(type) ?? this.currentScope.resolve(name);
+        recordedDeclarationSymbol(type) ??
+        recordedAliasSymbol(type) ??
+        this.currentScope.resolve(name);
 
       let isQualifiedTypeName = false;
       let constraintResolvedArgs: AST.TypeNode[] | undefined;
@@ -1058,7 +1247,10 @@ export abstract class TypeCheckerBase {
                 );
               }
 
-              if (param.constraint) {
+              // The type parameter of a signature seen from outside its
+              // function, or a type declared later, is not visible here. The
+              // declaration's own check covers both.
+              if (param.constraint && !this.namesUnseenType(arg)) {
                 const substitutedConstraint = this.substituteType(
                   param.constraint,
                   mapping,
@@ -1080,75 +1272,30 @@ export abstract class TypeCheckerBase {
         }
       }
 
-      if (resolvedSymbol && resolvedSymbol.kind === "Struct") {
-        const declaration = resolvedSymbol.declaration as AST.StructDecl;
+      if (
+        resolvedSymbol &&
+        (resolvedSymbol.kind === "Struct" ||
+          resolvedSymbol.kind === "Enum" ||
+          resolvedSymbol.kind === "Spec")
+      ) {
+        const declaration = resolvedSymbol.declaration as
+          AST.StructDecl | AST.EnumDecl | AST.SpecDecl;
+        // Recorded on the node itself: whoever reads it later, in another
+        // module or in code generation, may know the type by another name.
+        type.name = declaration.name;
+        type.resolvedDeclaration = declaration;
         if (
           type.genericArgs.length === 0 &&
           declaration.genericParams.length === 0
-        ) {
-          type.name = resolvedSymbol.name;
-          type.resolvedDeclaration = declaration;
+        )
           return type;
-        }
 
-        const resolvedArgs =
-          constraintResolvedArgs ??
-          type.genericArgs.map((t) => this.resolveType(t, checkConstraints));
-
-        const basicType = { ...type } as AST.BasicTypeNode;
-        basicType.name = resolvedSymbol.name;
-        basicType.resolvedDeclaration = declaration;
-        basicType.genericArgs = resolvedArgs;
-
-        return basicType;
-      }
-
-      if (resolvedSymbol && resolvedSymbol.kind === "Enum") {
-        const declaration = resolvedSymbol.declaration as AST.EnumDecl;
-        if (
-          type.genericArgs.length === 0 &&
-          declaration.genericParams.length === 0
-        ) {
-          type.name = resolvedSymbol.name;
-          type.resolvedDeclaration = declaration;
-          return type;
-        }
-
-        const resolvedArgs =
-          constraintResolvedArgs ??
-          type.genericArgs.map((t) => this.resolveType(t, checkConstraints));
-
-        // The declaration could not see what a type parameter stands for, so
-        // an owning payload is rejected here, where the argument is known.
-        const basicType = { ...type } as AST.BasicTypeNode;
-        basicType.name = resolvedSymbol.name;
-        basicType.resolvedDeclaration = declaration;
-        basicType.genericArgs = resolvedArgs;
-
-        return basicType;
-      }
-
-      if (resolvedSymbol && resolvedSymbol.kind === "Spec") {
-        const declaration = resolvedSymbol.declaration as AST.SpecDecl;
-        if (
-          type.genericArgs.length === 0 &&
-          declaration.genericParams.length === 0
-        ) {
-          type.name = resolvedSymbol.name;
-          type.resolvedDeclaration = declaration;
-          return type;
-        }
-
-        const resolvedArgs =
-          constraintResolvedArgs ??
-          type.genericArgs.map((t) => this.resolveType(t, checkConstraints));
-
-        const basicType = { ...type } as AST.BasicTypeNode;
-        basicType.name = resolvedSymbol.name;
-        basicType.resolvedDeclaration = declaration;
-        basicType.genericArgs = resolvedArgs;
-
-        return basicType;
+        return {
+          ...type,
+          genericArgs:
+            constraintResolvedArgs ??
+            type.genericArgs.map((t) => this.resolveType(t, checkConstraints)),
+        };
       }
 
       if (
@@ -1172,6 +1319,14 @@ export abstract class TypeCheckerBase {
         }
 
         const decl = resolvedSymbol.declaration as AST.TypeAliasDecl;
+        // Like a struct, an alias imported under another name or through a
+        // namespace is recorded under its declared name: a generic
+        // instantiation and code generation look it up by that name.
+        if (decl?.kind === "TypeAlias" && decl.name !== name) {
+          if (!aliasSymbols.has(decl)) recordAliasSymbol(decl, resolvedSymbol);
+          type.name = decl.name;
+          type.resolvedDeclaration = decl;
+        }
         const isGenericAlias = !!(
           decl &&
           decl.genericParams &&
@@ -1328,7 +1483,8 @@ export abstract class TypeCheckerBase {
   }
 
   getErrors(): CompilerError[] {
-    return this.errors;
+    if (this.importCascadeErrors.size === 0) return this.errors;
+    return this.errors.filter((error) => !this.importCascadeErrors.has(error));
   }
 
   getWarnings(): CompilerError[] {
@@ -2023,10 +2179,9 @@ export abstract class TypeCheckerBase {
     }
 
     if (rt1.kind === "BasicType" && rt2.kind === "BasicType") {
-      if (rt1.name === rt2.name && haveDistinctNominalDeclarations(rt1, rt2))
-        return false;
+      const sameName = namesSameType(rt1, rt2);
       if (
-        rt1.name === rt2.name &&
+        sameName &&
         rt1.name !== "null" &&
         rt1.pointerDepth === 0 &&
         rt2.pointerDepth === 0 &&
@@ -2078,11 +2233,11 @@ export abstract class TypeCheckerBase {
       }
 
       // Exact name match or inheritance
-      if (rt1.name !== rt2.name) {
+      if (!sameName) {
         // Check aliases
         const n1 = TYPE_ALIASES[rt1.name] || rt1.name;
         const n2 = TYPE_ALIASES[rt2.name] || rt2.name;
-        const isAlias = n1 === n2;
+        const isAlias = rt1.name !== rt2.name && n1 === n2;
 
         if (
           !isAlias &&
@@ -2105,31 +2260,29 @@ export abstract class TypeCheckerBase {
 
         // If subtype, check against the instantiated super type
         if (!isAlias) {
-          const superType = this.getSuperType(
-            rt2 as AST.BasicTypeNode,
-            rt1.name,
-          );
-          if (superType) {
-            // Propagate pointer depth and array dimensions from the child type
-            const adjustedSuperType = {
-              ...superType,
-              pointerDepth: superType.pointerDepth + rt2.pointerDepth,
-              arrayDimensions: [
-                ...superType.arrayDimensions,
-                ...rt2.arrayDimensions,
-              ],
-            };
-            return this.areTypesCompatible(
-              rt1,
-              adjustedSuperType,
-              checkConstraints,
+          const superTypes = this.superTypes(rt2, rt1);
+          if (superTypes.length > 0) {
+            return superTypes.some((superType) =>
+              this.areTypesCompatible(
+                rt1,
+                // Keep the pointer depth and dimensions of the child type.
+                {
+                  ...superType,
+                  pointerDepth: superType.pointerDepth + rt2.pointerDepth,
+                  arrayDimensions: [
+                    ...superType.arrayDimensions,
+                    ...rt2.arrayDimensions,
+                  ],
+                },
+                checkConstraints,
+              ),
             );
           }
         }
       }
 
       // Check generic arguments compatibility
-      const symbol1 = this.currentScope.resolve(rt1.name);
+      const symbol1 = this.typeSymbol(rt1);
       let isWildcard = false;
       if (symbol1 && (symbol1.kind === "Struct" || symbol1.kind === "Enum")) {
         const decl = symbol1.declaration as AST.StructDecl | AST.EnumDecl;
@@ -2246,9 +2399,7 @@ export abstract class TypeCheckerBase {
     }
 
     if (rt1.kind === "BasicType" && rt2.kind === "BasicType") {
-      if (rt1.name === rt2.name && haveDistinctNominalDeclarations(rt1, rt2))
-        return false;
-      if (rt1.name !== rt2.name) return false;
+      if (!namesSameType(rt1, rt2)) return false;
       if (rt1.pointerDepth !== rt2.pointerDepth) return false;
       if (rt1.arrayDimensions.length !== rt2.arrayDimensions.length)
         return false;
@@ -2300,57 +2451,85 @@ export abstract class TypeCheckerBase {
 
   // ========== Struct/Type Helpers ==========
 
+  /**
+   * The declaration `type` names: the one recorded on it, or else a lookup of
+   * its possibly qualified name. A resolved type keeps only the last part of
+   * `module.Type`, which need not be visible in the current scope.
+   */
+  public typeSymbol(type: AST.BasicTypeNode): Symbol | undefined {
+    return (
+      recordedDeclarationSymbol(type) ??
+      recordedAliasSymbol(type) ??
+      this.resolveTypeSymbol(type.name)
+    );
+  }
+
+  private namesUnseenType(type: AST.TypeNode): boolean {
+    return (
+      type.kind === "BasicType" &&
+      !RESERVED_BUILTIN_TYPE_NAMES.has(type.name) &&
+      this.typeSymbol(type) === undefined
+    );
+  }
+
   public isStructType(typeName: string): boolean {
     const symbol = this.currentScope.resolve(typeName);
     return symbol !== undefined && symbol.kind === "Struct";
   }
 
-  public getSuperType(
+  /**
+   * Every way `child` is a `parent`, with the type arguments that reach it:
+   * through parent structs, all listed specs and the specs those extend, and
+   * the constraint of a type parameter. A struct may implement one generic
+   * spec for several types.
+   */
+  private superTypes(
     child: AST.BasicTypeNode,
-    parentName: string,
-  ): AST.BasicTypeNode | undefined {
-    if (child.name === parentName) return child;
+    parent: AST.BasicTypeNode,
+    visited: ReadonlySet<AST.ASTNode> = new Set(),
+  ): AST.BasicTypeNode[] {
+    if (namesSameType(child, parent)) return [child];
 
-    const childSymbol = this.currentScope.resolve(child.name);
-    if (!childSymbol || childSymbol.kind !== "Struct") return undefined;
+    const declaration = this.typeSymbol(child)?.declaration;
+    if (!declaration || visited.has(declaration)) return [];
 
-    const childDecl = childSymbol.declaration as AST.StructDecl;
-    if (!childDecl.inheritanceList || childDecl.inheritanceList.length === 0)
-      return undefined;
-
-    const parentType = childDecl.inheritanceList[0] as AST.BasicTypeNode;
-
-    // Instantiate parent type if child is generic
-    let instantiatedParent = parentType;
-    if (
-      childDecl.genericParams.length > 0 &&
-      child.genericArgs.length > 0 &&
-      childDecl.genericParams.length <= child.genericArgs.length
-    ) {
-      const map = new Map<string, AST.TypeNode>();
-      for (let i = 0; i < childDecl.genericParams.length; i++) {
-        map.set(childDecl.genericParams[i]!.name, child.genericArgs[i]!);
-      }
-      instantiatedParent = this.substituteType(
-        parentType,
-        map,
-      ) as AST.BasicTypeNode;
+    let entries: readonly (AST.TypeNode | undefined)[] = [];
+    let params: readonly AST.GenericParam[] = [];
+    if (declaration.kind === "StructDecl") {
+      const struct = declaration as AST.StructDecl;
+      [entries, params] = [struct.inheritanceList, struct.genericParams];
+    } else if (declaration.kind === "SpecDecl") {
+      const spec = declaration as AST.SpecDecl;
+      [entries, params] = [spec.extends, spec.genericParams];
+    } else if ((declaration.kind as string) === "GenericParam") {
+      entries = [(declaration as unknown as AST.GenericParam).constraint];
     }
-
-    if (instantiatedParent.name === parentName) return instantiatedParent;
-
-    return this.getSuperType(instantiatedParent, parentName);
+    const typeMap = new Map(
+      params.flatMap((param, index) => {
+        const argument = child.genericArgs[index];
+        return argument ? [[param.name, argument] as const] : [];
+      }),
+    );
+    const seen = new Set(visited).add(declaration);
+    return entries.flatMap((entry) => {
+      if (entry?.kind !== "BasicType") return [];
+      const resolved = this.resolveType(
+        typeMap.size > 0 ? this.substituteType(entry, typeMap) : entry,
+        false,
+      );
+      return resolved.kind === "BasicType"
+        ? this.superTypes(resolved, parent, seen)
+        : [];
+    });
   }
 
   public isSubtype(
     child: AST.BasicTypeNode,
     parent: AST.BasicTypeNode,
   ): boolean {
-    if (child.name === parent.name)
-      return !haveDistinctNominalDeclarations(child, parent);
+    if (namesSameType(child, parent)) return true;
 
-    const childSymbol =
-      recordedDeclarationSymbol(child) ?? this.currentScope.resolve(child.name);
+    const childSymbol = this.typeSymbol(child);
     if (!childSymbol) return false;
 
     if (childSymbol.kind === "TypeAlias") {
@@ -2361,6 +2540,11 @@ export abstract class TypeCheckerBase {
       ) {
         const gp = aliasDecl as unknown as AST.GenericParam;
         if (gp.constraint && gp.constraint.kind === "BasicType") {
+          // As a type argument, `T` meets every constraint its own constraint
+          // implies. A `*T` converts only as far as a `*Spec` does, because
+          // `T` may be that spec.
+          if (child.pointerDepth === 0)
+            return this.superTypes(gp.constraint, parent).length > 0;
           return this.isSubtype(gp.constraint as AST.BasicTypeNode, parent);
         }
       }
@@ -2378,14 +2562,8 @@ export abstract class TypeCheckerBase {
         if (!first || first.kind !== "BasicType") return false;
         const resolved = this.resolveType(first, false);
         if (resolved.kind !== "BasicType") return false;
-        if (
-          resolved.name === parent.name &&
-          !haveDistinctNominalDeclarations(resolved, parent)
-        )
-          return true;
-        const next =
-          recordedDeclarationSymbol(resolved) ??
-          this.currentScope.resolve(resolved.name);
+        if (namesSameType(resolved, parent)) return true;
+        const next = this.typeSymbol(resolved);
         if (next?.kind !== "Spec") return false;
         spec = next.declaration as AST.SpecDecl;
       }
@@ -2425,14 +2603,8 @@ export abstract class TypeCheckerBase {
       if (entry.kind !== "BasicType") continue;
       const resolvedEntry = this.resolveType(entry, false);
       if (resolvedEntry.kind !== "BasicType") continue;
-      if (
-        resolvedEntry.name === parent.name &&
-        !haveDistinctNominalDeclarations(resolvedEntry, parent)
-      )
-        return true;
-      const entrySymbol =
-        recordedDeclarationSymbol(resolvedEntry) ??
-        this.currentScope.resolve(resolvedEntry.name);
+      if (namesSameType(resolvedEntry, parent)) return true;
+      const entrySymbol = this.typeSymbol(resolvedEntry);
       if (
         entrySymbol &&
         (entrySymbol.kind === "Struct" || entrySymbol.kind === "Spec") &&
@@ -2475,7 +2647,7 @@ export abstract class TypeCheckerBase {
         return undefined;
       }
 
-      const parentSymbol = this.currentScope.resolve(parentType.name);
+      const parentSymbol = this.typeSymbol(parentType);
       if (!parentSymbol || parentSymbol.kind !== "Struct") {
         return undefined;
       }
@@ -2508,6 +2680,17 @@ export abstract class TypeCheckerBase {
   }
 
   /** Whether `type` is `*Spec`, which holds `{ data, vtable }` by value. */
+  /** A single pointer to a struct, which children's pointers convert to. */
+  public isStructPointerType(type: AST.TypeNode | undefined): boolean {
+    if (!type || type.kind !== "BasicType" || type.pointerDepth !== 1) {
+      return false;
+    }
+    const declaration =
+      type.resolvedDeclaration ??
+      this.currentScope.resolve(type.name)?.declaration;
+    return declaration?.kind === "StructDecl";
+  }
+
   public isSpecPointerType(type: AST.TypeNode | undefined): boolean {
     if (!type || type.kind !== "BasicType" || type.pointerDepth < 1) {
       return false;
@@ -2625,7 +2808,11 @@ export abstract class TypeCheckerBase {
         if (argument) specGenerics.set(parameter.name, argument);
       });
       for (const parent of (decl as AST.SpecDecl).extends) {
-        if (parent.kind !== "BasicType" || parent.name === baseType.name)
+        if (
+          parent.kind !== "BasicType" ||
+          (parent.resolvedDeclaration ??
+            this.typeSymbol(parent)?.declaration) === decl
+        )
           continue;
         const parentType =
           specGenerics.size > 0
@@ -2676,7 +2863,7 @@ export abstract class TypeCheckerBase {
 
     // Check implicit inheritance from Type
     if (decl.kind === "StructDecl" && decl.name !== "Type") {
-      const typeSymbol = this.currentScope.resolve("Type");
+      const typeSymbol = this.globalScope.resolve("Type");
       if (typeSymbol && typeSymbol.kind === "Struct") {
         const typeDecl = typeSymbol.declaration as AST.StructDecl;
         const typeMembers = typeDecl.members.filter(
@@ -2811,7 +2998,7 @@ export abstract class TypeCheckerBase {
    * fields, through type aliases and generic arguments. Pointers stop the
    * walk, since a pointer does not own its target.
    */
-  protected findAutoDestroyOwner(
+  public findAutoDestroyOwner(
     type: AST.TypeNode | undefined,
     bindings: Map<string, AST.TypeNode> = new Map(),
     visiting: Set<string> = new Set(),
@@ -2923,47 +3110,26 @@ export abstract class TypeCheckerBase {
   /**
    * True when this expression names existing storage rather than producing a
    * fresh value. Reading one copies what is there; a call or a literal hands
-   * over something new instead. Checked getter and unary overloads follow
-   * call-result transfer rules for concrete, nongeneric operator owners.
+   * over something new instead, and so does an overloaded operator.
    */
-  protected isPlaceExpression(expr: AST.Expression): boolean {
+  public isPlaceExpression(expr: AST.Expression): boolean {
     switch (expr.kind) {
       case "Identifier":
       case "Member":
         return true;
       case "Index":
-        return (
-          expr.operatorOverload?.methodName !== "__get__" ||
-          this.hasGenericOperatorBody(expr.operatorOverload)
-        );
+        return expr.operatorOverload?.methodName !== "__get__";
       case "Group":
         return this.isPlaceExpression((expr as AST.GroupExpr).expression);
       case "Unary":
         // Computing a pointer does not produce a fresh pointee value.
         return (
           (expr as AST.UnaryExpr).operator.type === TokenType.Star &&
-          (!expr.operatorOverload ||
-            this.hasGenericOperatorBody(expr.operatorOverload))
+          !expr.operatorOverload
         );
       default:
         return false;
     }
-  }
-
-  /** Preserve no-copy checks until generic operator bodies have concrete ownership validation. */
-  private hasGenericOperatorBody(overload: {
-    targetType: AST.TypeNode;
-    methodName: string;
-    methodDeclaration: AST.FunctionDecl;
-  }): boolean {
-    const target = this.resolveType(overload.targetType, false);
-    if (target.kind !== "BasicType") return false;
-    return (
-      target.genericArgs.length > 0 ||
-      overload.methodDeclaration.genericParams.length > 0 ||
-      (this.resolveMemberWithContext(target, overload.methodName)?.decl
-        .genericParams.length ?? 0) > 0
-    );
   }
 
   /**
@@ -2980,22 +3146,117 @@ export abstract class TypeCheckerBase {
     location: AST.ASTNode["location"],
     allowFreshValues = true,
   ): void {
-    if (!expr || (allowFreshValues && !this.isPlaceExpression(expr))) return;
+    if (!expr) return;
+    if (allowFreshValues && !this.isPlaceExpression(expr)) {
+      this.rejectOwningSlice(expr, type);
+      return;
+    }
     const owner = this.findAutoDestroyOwner(type ?? expr.resolvedType);
-    if (!owner) return;
+    if (!owner) {
+      // In generic code the answer depends on the type arguments; code
+      // generation asks again for each instance.
+      const copied = type ?? expr.resolvedType;
+      if (copied && this.namesTypeParameter(copied)) {
+        expr.genericCopy = {
+          type: copied,
+          position,
+          replaces: !allowFreshValues,
+        };
+      }
+      return;
+    }
 
     this.addError(
+      owningCopyError(owner.name, position, !allowFreshValues, location),
+    );
+  }
+
+  public namesTypeParameter(type: AST.TypeNode | undefined): boolean {
+    if (type?.kind === "TupleType") {
+      return type.types.some((element) => this.namesTypeParameter(element));
+    }
+    if (type?.kind !== "BasicType" || type.pointerDepth > 0) return false;
+    const declaration = (type.resolvedDeclaration ??
+      this.currentScope.resolve(type.name)?.declaration) as
+      { kind: string } | undefined;
+    return (
+      declaration?.kind === "GenericParam" ||
+      type.genericArgs.some((argument) => this.namesTypeParameter(argument))
+    );
+  }
+
+  /**
+   * Converting a child struct value to its parent keeps the parent part only.
+   * When the child part owns something, nothing is left to destroy it.
+   */
+  public rejectOwningSlice(
+    expr: AST.Expression,
+    target: AST.TypeNode | undefined,
+  ): void {
+    if (!target || !expr.resolvedType) return;
+    const sliced = this.findOwningSlice(expr.resolvedType, target);
+    if (!sliced) return;
+    this.addError(
       new CompilerError(
-        allowFreshValues
-          ? `Cannot copy '${owner.name}', which has an '@[auto_destroy]' destructor, ${position}`
-          : `Cannot assign owning '${owner.name}' ${position}: replacement cleanup is not supported`,
-        allowFreshValues
-          ? "Copying it would leave two owners and free the same resource twice. Pass a pointer to it, or produce a new value instead of copying this one."
-          : "Initialize an owning value in its declaration instead of replacing existing owning storage.",
-        location,
+        `Cannot convert '${sliced.child}' to its parent '${sliced.parent}' by value: the part that is cut off owns a destructor`,
+        "Nothing would destroy that part. Use a pointer to the parent, or keep the whole value.",
+        expr.location,
         OWNING_VALUE_COPIED_CODE,
       ),
     );
+  }
+
+  private findOwningSlice(
+    source: AST.TypeNode,
+    target: AST.TypeNode,
+  ): { child: string; parent: string } | undefined {
+    const child = this.resolveType(source, false);
+    const parent = this.resolveType(target, false);
+    if (child.kind === "TupleType" && parent.kind === "TupleType") {
+      for (const [index, element] of child.types.entries()) {
+        const expected = parent.types[index];
+        const sliced = expected && this.findOwningSlice(element, expected);
+        if (sliced) return sliced;
+      }
+      return undefined;
+    }
+    if (
+      child.kind !== "BasicType" ||
+      parent.kind !== "BasicType" ||
+      child.pointerDepth > 0 ||
+      parent.pointerDepth > 0 ||
+      child.arrayDimensions.length > 0 ||
+      parent.arrayDimensions.length > 0 ||
+      namesSameType(child, parent) ||
+      this.typeSymbol(parent)?.kind !== "Struct" ||
+      !this.findAutoDestroyOwner(child)
+    ) {
+      return undefined;
+    }
+
+    let current: AST.TypeNode | undefined = child;
+    while (current?.kind === "BasicType" && !namesSameType(current, parent)) {
+      const declaration: AST.ASTNode | undefined =
+        this.typeSymbol(current)?.declaration;
+      if (declaration?.kind !== "StructDecl") return undefined;
+      const struct = declaration as AST.StructDecl;
+      const bindings = this.bindGenericArguments(
+        struct.genericParams,
+        current.genericArgs,
+        new Map(),
+      );
+      const ownsMore = struct.members.some((member) =>
+        member.kind === "StructField"
+          ? this.findAutoDestroyOwner(member.type, bindings) !== undefined
+          : member.kind === "FunctionDecl" && member.name === "destroy",
+      );
+      if (ownsMore) return { child: child.name, parent: parent.name };
+      const next: AST.TypeNode | undefined = struct.inheritanceList[0];
+      current = next
+        ? this.resolveType(this.substituteType(next, bindings), false)
+        : undefined;
+    }
+    return undefined;
   }
 
   /**
@@ -3040,17 +3301,18 @@ export abstract class TypeCheckerBase {
     const resolvedSource = this.resolveType(source);
     const resolvedTarget = this.resolveType(target);
 
-    const arrayAllowance = arrayCastAllowance(resolvedSource, resolvedTarget);
-    if (arrayAllowance !== undefined) return arrayAllowance;
-
-    // Allow casting TO Any from anything
+    // Allow casting TO Any from anything, arrays included (R-CONV-11).
     if (
       resolvedTarget.kind === "BasicType" &&
       resolvedTarget.name === "Any" &&
-      resolvedTarget.pointerDepth === 0
+      resolvedTarget.pointerDepth === 0 &&
+      !resolvedTarget.arrayDimensions?.length
     ) {
       return true;
     }
+
+    const arrayAllowance = arrayCastAllowance(resolvedSource, resolvedTarget);
+    if (arrayAllowance !== undefined) return arrayAllowance;
 
     // Allow casting FROM Any to anything (unsafe cast)
     if (
@@ -3276,6 +3538,11 @@ export abstract class TypeCheckerBase {
     for (const file of files) {
       this.failedImportSymbolsByFile.delete(file);
     }
+  }
+
+  /** Keeps an error that only repeats an earlier failure out of reports. */
+  public markImportCascade(error: CompilerError): void {
+    this.importCascadeErrors.add(error);
   }
 
   public shouldSuppressUndefinedIdentifier(

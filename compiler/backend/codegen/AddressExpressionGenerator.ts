@@ -219,6 +219,7 @@ export abstract class AddressExpressionGenerator extends ReflectionGenerator {
         tupleType,
       );
       this.emit(`  store ${tupleType} ${value}, ${tupleType}* ${objectAddr}`);
+      this.adoptTemporary(objectAddr, value, objType);
     } else {
       objectAddr = this.generateAddress(memberExpr.object, skipNullObjectCheck);
     }
@@ -477,6 +478,7 @@ export abstract class AddressExpressionGenerator extends ReflectionGenerator {
       const value = this.generateExpression(object);
       const slot = this.allocateStack(`index_base_${this.labelCount++}`, type);
       this.emit(`  store ${type} ${value}, ${type}* ${slot}`);
+      this.adoptTemporary(slot, value, object.resolvedType);
       return slot;
     }
 
@@ -634,8 +636,9 @@ export abstract class AddressExpressionGenerator extends ReflectionGenerator {
   private generateArrayLiteralAddress(expr: AST.ArrayLiteralExpr): string {
     const type = this.resolveType(expr.resolvedType!);
     const ptr = this.allocateStack(`array_lit_${this.labelCount++}`, type);
-    const val = this.generateArrayLiteral(expr);
+    const val = this.generateExpression(expr);
     this.emit(`  store ${type} ${val}, ${type}* ${ptr}`);
+    this.adoptTemporary(ptr, val, expr.resolvedType, true);
     return ptr;
   }
 

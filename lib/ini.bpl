@@ -50,6 +50,44 @@ frame _iniError(line: int, message: string) ret string {
     return buffer;
 }
 
+# True when `text` starts or ends with a space or tab.
+frame _iniEdgeSpace(text: string) ret bool {
+    local n: long = strlen(text);
+    return (n > cast<long>(0)) && (_iniSpace(text[0]) || _iniSpace(text[n - 1]));
+}
+
+frame _iniHasLineBreak(text: string) ret bool {
+    loop (local i: long = 0; text[i] != cast<char>(0); i = i + 1) {
+        if ((text[i] == '\n') || (text[i] == '\r')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+# Whether `key` reads back unchanged as the key of a `key = value` line.
+frame _iniKeyWritable(key: string) ret bool {
+    if ((key[0] == cast<char>(0)) || _iniEdgeSpace(key) || (key[0] == '[') || (key[0] == ';') || (key[0] == '#')) {
+        return false;
+    }
+    loop (local i: long = 0; key[i] != cast<char>(0); i = i + 1) {
+        if ((key[i] == '=') || (key[i] == ':') || (key[i] == '\n') || (key[i] == '\r')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+# Whether parsing would change `value`: edge whitespace is trimmed and one
+# pair of matching quotes is removed, so such values are written quoted.
+frame _iniNeedsQuotes(value: string) ret bool {
+    local n: long = strlen(value);
+    if (_iniEdgeSpace(value)) {
+        return true;
+    }
+    return (n >= cast<long>(2)) && ((value[0] == '"') || (value[0] == '\'')) && (value[n - 1] == value[0]);
+}
+
 struct Ini {
     entries: Array<IniEntry>,
     sectionOrder: Array<String>,
@@ -209,7 +247,8 @@ struct Ini {
         return this._find(section, key) >= 0;
     }
 
-    # Integer value; `fallback` when missing or not an integer.
+    # Integer value; `fallback` when missing, not an integer or outside the
+    # range of a long.
     frame getInt(this: *Ini, section: string, key: string, fallback: long) ret long {
         local index: int = this._find(section, key);
         if (index < 0) {
@@ -229,19 +268,28 @@ struct Ini {
         if (i == n) {
             return fallback;
         }
-        local value: long = 0;
+        # Accumulate the magnitude, which reaches 2^63 for the minimum.
+        local limit: ulong = cast<ulong>(9223372036854775807);
+        if (negative) {
+            limit = limit + cast<ulong>(1);
+        }
+        local magnitude: ulong = 0;
         loop (i < n) {
             local c: char = text[i];
             if ((c < '0') || (c > '9')) {
                 return fallback;
             }
-            value = (value * 10) + cast<long>(cast<int>(c) - 48);
+            local digit: ulong = cast<ulong>(cast<int>(c) - 48);
+            if (magnitude > ((limit - digit) / cast<ulong>(10))) {
+                return fallback;
+            }
+            magnitude = (magnitude * cast<ulong>(10)) + digit;
             i = i + 1;
         }
         if (negative) {
-            return -value;
+            return cast<long>(cast<ulong>(0) - magnitude);
         }
-        return value;
+        return cast<long>(magnitude);
     }
 
     # true/yes/on/1 and false/no/off/0 (case-insensitive); otherwise `fallback`.
@@ -302,26 +350,55 @@ struct Ini {
         loop (local i: int = 0; i < this.entries.length; i = i + 1) {
             local entry: *IniEntry = &this.entries.data[i];
             if (StringUtils.equalsIgnoreCase(entry.section.data, section)) {
+                if (!_iniKeyWritable(entry.key.data)) {
+                    throw "INI: key cannot be written";
+                }
+                if (_iniHasLineBreak(entry.value.data)) {
+                    throw "INI: value cannot be written";
+                }
                 out.append(entry.key.data);
                 out.append(" = ");
-                out.append(entry.value.data);
+                if (_iniNeedsQuotes(entry.value.data)) {
+                    out.appendChar('"');
+                    out.append(entry.value.data);
+                    out.appendChar('"');
+                } else {
+                    out.append(entry.value.data);
+                }
                 out.appendChar('\n');
             }
         }
     }
 
-    # Serializes global keys first, then each section in first-seen order.
+    /#
+        Serializes global keys first, then each section in first-seen order,
+        as text that `parse` reads back to the same entries: values that
+        parsing would trim or unquote are written in double quotes. Throws
+        "INI: ... cannot be written" for a key that is empty, has edge
+        whitespace, contains '=', ':' or a line break or starts with '[',
+        ';' or '#', a value with a line break, or a section name with edge
+        whitespace or a line break.
+    #/
     frame toText(this: *Ini) ret String {
         local out: StringBuilder = StringBuilder.new(64);
-        this._appendSection(&out, "");
-        loop (local s: int = 0; s < this.sectionOrder.length; s = s + 1) {
-            if (out.length > 0) {
-                out.appendChar('\n');
+        try {
+            this._appendSection(&out, "");
+            loop (local s: int = 0; s < this.sectionOrder.length; s = s + 1) {
+                local name: string = this.sectionOrder.data[s].data;
+                if (_iniEdgeSpace(name) || _iniHasLineBreak(name)) {
+                    throw "INI: section name cannot be written";
+                }
+                if (out.length > 0) {
+                    out.appendChar('\n');
+                }
+                out.appendChar('[');
+                out.append(name);
+                out.append("]\n");
+                this._appendSection(&out, name);
             }
-            out.appendChar('[');
-            out.append(this.sectionOrder.data[s].data);
-            out.append("]\n");
-            this._appendSection(&out, this.sectionOrder.data[s].data);
+        } catch (message: string) {
+            out.destroy();
+            throw message;
         }
         local result: String;
         result.data = out.buffer;

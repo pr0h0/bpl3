@@ -14,6 +14,8 @@ import [FS], [File] from "std/fs.bpl";
 | `FS.exists(path: string) ret bool`                       | Checks native metadata without opening the file; follows symlinks                   |
 | `FS.stat(path: string) ret FileInfo`                     | Checked metadata for the resolved target; follows symlinks                          |
 | `FS.lstat(path: string) ret FileInfo`                    | Checked metadata using native `lstat`; can inspect a symlink itself                 |
+| `FS.mode(path: string) ret int`                          | Permission bits (`0`–`07777`) of the resolved target; throws `IOError` on failure   |
+| `FS.chmod(path: string, mode: int) ret bool`             | Sets the permission bits, as POSIX `chmod`; false on failure                        |
 | `FS.writeFile(path: string, data: string) ret bool`      | Opens with `"wb"`, writes NUL-terminated text, then closes                          |
 | `FS.readFile(path: string) ret String`                   | Reads a stream into an owned String; native failures throw `IOError`                |
 | `FS.mkdir(path: string) ret bool`                        | Calls POSIX `mkdir(path, 511)`; false includes already-existing directories         |

@@ -688,8 +688,10 @@ bpl uninstall package-name
 
 See the [Package Management Guide](docs/25-package-management.md) for details.
 
-For web applications, see the [web package guide](packages/README.md) and the
-[runnable college task board](examples/college_web/README.md).
+The [web package guide](packages/README.md) covers BPL’s HTTP, database, and
+validation packages. [BPL Laravel](packages/bpl-laravel/README.md) adds named
+routes, service providers, and a scaffolded SQLite Notes app. The [college
+task board](examples/college_web/README.md) demonstrates the underlying packages.
 
 ### Shell Completion
 

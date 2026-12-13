@@ -41,3 +41,50 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-961: floorMod(minimum long, -1) aborted with a division-overflow trap
+// instead of returning 0, and floorDiv aborted instead of throwing.
+it("floor division handles the minimum long by -1", () => {
+  expectCorrectnessSuite([
+    {
+      name: "math-floor-minimum",
+      expectedStdout:
+        "mod 0 0 0\nMath.floorDiv result exceeds long\ndiv 9223372036854775807 -9223372036854775808\n",
+      source: `import [Math] from "std/math.bpl";
+extern printf(fmt: string, ...);
+frame main() ret int {
+    local minimum: long = cast<long>(-9223372036854775807) - 1;
+    printf("mod %ld %ld %ld\\n", Math.floorMod(minimum, cast<long>(-1)), Math.floorMod(cast<long>(5), cast<long>(-1)), Math.floorMod(cast<long>(-5), cast<long>(-1)));
+    try { Math.floorDiv(minimum, cast<long>(-1)); } catch (m: string) { printf("%s\\n", m); }
+    printf("div %ld %ld\\n", Math.floorDiv(minimum + 1, cast<long>(-1)), Math.floorDiv(minimum, cast<long>(1)));
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);
+
+// BUG-966: hypot, the vector lengths and Complex.abs always scaled by the
+// largest component, so exact integer results came out an ulp off.
+it("returns exact hypotenuses for exact sums of squares", () => {
+  expectCorrectnessSuite([
+    {
+      name: "hypot-exact",
+      expectedStdout: "123 195 27 455 27 inf nan 1.4142135623730951\n",
+      source: `import [Math] from "std/math.bpl";
+import [Vec2] from "std/vec2.bpl";
+import [Vec3] from "std/vec3.bpl";
+import [Complex] from "std/complex.bpl";
+extern printf(fmt: string, ...);
+frame main() ret int {
+    local v: Vec2 = Vec2.new(99.0, 168.0);
+    local w: Vec3 = Vec3.new(12.0, 12.0, 21.0);
+    local c: Complex = Complex.new(231.0, 392.0);
+    local big: float = Math.powInt(10.0, 300);
+    printf("%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\\n", Math.hypot(27.0, 120.0), v.length(), w.length(), c.abs(), Math.hypot3(-12.0, 12.0, -21.0), Math.hypot3(1.0 / 0.0, Math.sqrt(-1.0), 1.0), Math.hypot(Math.sqrt(-1.0), 2.0), Math.hypot(big, big) / big);
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

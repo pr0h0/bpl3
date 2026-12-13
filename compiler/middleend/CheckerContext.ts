@@ -15,11 +15,36 @@ export interface CheckerContext {
   matchYieldValues: WeakMap<AST.BlockStmt, AST.Expression[]>;
   specArrayLiteralTargets: WeakMap<AST.ArrayLiteralExpr, AST.BasicTypeNode>;
   noteValueTarget(value: AST.Expression, target: AST.TypeNode): void;
+  matchBlockTargets: WeakMap<AST.BlockStmt, AST.TypeNode>;
+  enumTargetArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+  ): AST.TypeNode[] | undefined;
+  noteEnumArguments(
+    value: AST.Expression,
+    enumDecl: AST.EnumDecl,
+    known: boolean,
+  ): void;
+  settleEnumValue(
+    value: AST.Expression,
+    type: AST.TypeNode | undefined,
+    target: AST.TypeNode | undefined,
+  ): AST.TypeNode | undefined;
+  settleMatchArms(
+    match: AST.MatchExpr,
+    yielded: readonly AST.Expression[],
+  ): AST.TypeNode | undefined;
+  settleEnumSiblings(
+    values: readonly AST.Expression[],
+    types: (AST.TypeNode | undefined)[],
+  ): void;
   instantiatedGenericReferences: WeakSet<AST.Expression>;
   functionValueTargets: WeakMap<
-    AST.IdentifierExpr,
+    AST.Expression,
     AST.FunctionTypeNode | AST.LambdaTypeNode
   >;
+  /** The scope around each `try` whose body is being checked. */
+  readonly tryScopes: SymbolTable[];
   loopDepth: number;
   switchDepth: number;
   inDefer: boolean;
@@ -106,20 +131,14 @@ export interface CheckerContext {
   getEnumVariantIndex(expr: AST.Expression): number | undefined;
 
   // Overload & Member Resolution
-  resolveIndexOperator(
+  resolveOperator(
     targetType: AST.TypeNode,
-    methodName: "__get__" | "__set__",
+    methodName: string,
     paramTypes: AST.TypeNode[],
     rejections?: { constantAddress?: boolean },
   ):
     | { declaration: AST.FunctionDecl; signature: AST.FunctionTypeNode }
     | undefined;
-  findOperatorOverload(
-    targetType: AST.TypeNode,
-    methodName: string,
-    paramTypes: AST.TypeNode[],
-    rejections?: { constantAddress?: boolean },
-  ): AST.FunctionDecl | undefined;
   resolveOverload(
     name: string,
     candidates: Symbol[],
@@ -133,6 +152,15 @@ export interface CheckerContext {
     declaration: AST.ASTNode;
     genericArgs?: AST.TypeNode[];
   };
+  findAutoDestroyOwner(
+    type: AST.TypeNode | undefined,
+  ): AST.StructDecl | undefined;
+  isPlaceExpression(expr: AST.Expression): boolean;
+  namesTypeParameter(type: AST.TypeNode | undefined): boolean;
+  rejectOwningSlice(
+    expr: AST.Expression,
+    target: AST.TypeNode | undefined,
+  ): void;
   rejectOwningCopy(
     expr: AST.Expression | undefined,
     type: AST.TypeNode | undefined,
@@ -159,7 +187,6 @@ export interface CheckerContext {
   checkMatchExhaustiveness(
     expr: AST.MatchExpr,
     enumDecl: AST.EnumDecl | undefined,
-    valueType?: AST.TypeNode,
   ): void;
   checkPattern(
     pattern: AST.Pattern,

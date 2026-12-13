@@ -73,7 +73,7 @@ Only choose programs whose effects are appropriate for automated local tests.
 Normative statements in [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) start with a
 bold rule marker such as `**[R-TYPE-1]**`. The prefix names the area (`R-LEX`,
 `R-TYPE`, `R-ARR`, `R-CONV`, `R-ABI`, `R-EXTERN`, `R-SLICE`, `R-DECL`, `R-FN`,
-`R-STRUCT`, `R-SPEC`, `R-ENUM`, `R-CTRL`, `R-DEFER`, `R-EXC`, `R-EXPR`,
+`R-STRUCT`, `R-DTOR`, `R-SPEC`, `R-ENUM`, `R-CTRL`, `R-DEFER`, `R-EXC`, `R-EXPR`,
 `R-LAMBDA`, `R-MATCH`, `R-MOD`, `R-ASM`), and the number is unique within the
 area. Sections without markers and sections labelled _Informative_ are not
 normative.

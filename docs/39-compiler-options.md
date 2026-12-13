@@ -296,8 +296,8 @@ stable `id: "sanitizer-runtime-support"` and reports
 
 `bpl doctor` also validates path safety for `BPL_HOME` and bundled runtime
 resources. The BPL home path and runtime files such as
-`lib/runtime_support.o`, `lib/runtime_wasm.ll`, and
-`lib/runtime_wasm_host.ll` must not be reached through symlinked parent path
+`lib/runtime_support.o`, `lib/runtime_wasm.ll`, `lib/runtime_wasm_format.c`,
+and `lib/runtime_wasm_host.ll` must not be reached through symlinked parent path
 components. Final broken symlinks, directories, and missing files keep their
 specific diagnostics, while parent symlink failures point to the offending path
 component.
@@ -881,8 +881,9 @@ Built-in type redefinition failures use `BPL_BUILTIN_TYPE_REDEFINITION`. This
 covers type aliases, structs, enums, and specs named after reserved primitive
 types. For example, `struct bool { ... }` reports
 `Cannot redefine builtin type 'bool'` with the hint
-`Builtin type names are reserved.`. The guard is limited to reserved primitive
-type names, so standard-library wrapper structs such as `Long` remain valid.
+`Builtin type names are reserved.`. The guard covers the primitive type names,
+`Self`, `Any`, `TypeInfo` and the root struct `Type`, so
+standard-library wrapper structs such as `Long` remain valid.
 Reproduce the type-checker and JSON contracts with:
 
 ```bash
@@ -1037,7 +1038,7 @@ bun test tests/TypeCheckerBinaryOperatorMisuse.test.ts
 bun test tests/CLIJsonParseability.test.ts -t "binary operator misuse"
 ```
 
-A method whose `this` parameter is neither the struct nor a pointer to it reports `BPL_METHOD_RECEIVER_TYPE_MISMATCH`. Throwing or catching an array or tuple reports `BPL_EXCEPTION_TYPE_UNSUPPORTED`. Unary operator misuse failures use `BPL_DEREFERENCE_TARGET_INVALID`, `BPL_LOGICAL_NOT_OPERAND_TYPE_MISMATCH`, `BPL_BITWISE_NOT_OPERAND_TYPE_MISMATCH`, `BPL_UNARY_NEGATION_OPERAND_TYPE_MISMATCH`, and `BPL_UNARY_PLUS_UNSUPPORTED`. This covers invalid dereference targets, non-boolean logical-not operands, non-integer bitwise-not operands, non-numeric negation operands, and unsupported primitive unary plus. Representative messages include `Cannot dereference non-pointer type int`, `Logical not requires boolean operand`, `Bitwise not requires integer operand`, `Unary operator '-' cannot be applied to type 'string'`, and `Unary plus operator '+' is not supported`. The corresponding hints include `Dereference requires a pointer type.`, `Ensure the operand is a boolean expression.`, `Ensure the operand is an integer.`, `Negation requires a numeric type.`, and `Simply remove the '+' prefix.`. Valid pointer dereference, logical-not, bitwise-not, and numeric negation forms remain accepted; primitive unary plus remains rejected as a no-op. Reproduce the type-checker and JSON contracts with:
+A method whose `this` parameter is neither the struct nor a pointer to it, or an override that takes `this` by value where the inherited method takes it by pointer (or the reverse), reports `BPL_METHOD_RECEIVER_TYPE_MISMATCH`. Throwing or catching an array or tuple reports `BPL_EXCEPTION_TYPE_UNSUPPORTED`. Unary operator misuse failures use `BPL_DEREFERENCE_TARGET_INVALID`, `BPL_LOGICAL_NOT_OPERAND_TYPE_MISMATCH`, `BPL_BITWISE_NOT_OPERAND_TYPE_MISMATCH`, `BPL_UNARY_NEGATION_OPERAND_TYPE_MISMATCH`, and `BPL_UNARY_PLUS_UNSUPPORTED`. This covers invalid dereference targets, non-boolean logical-not operands, non-integer bitwise-not operands, non-numeric negation operands, and unsupported primitive unary plus. Representative messages include `Cannot dereference non-pointer type int`, `Logical not requires boolean operand`, `Bitwise not requires integer operand`, `Unary operator '-' cannot be applied to type 'string'`, and `Unary plus operator '+' is not supported`. The corresponding hints include `Dereference requires a pointer type.`, `Ensure the operand is a boolean expression.`, `Ensure the operand is an integer.`, `Negation requires a numeric type.`, and `Simply remove the '+' prefix.`. Valid pointer dereference, logical-not, bitwise-not, and numeric negation forms remain accepted; primitive unary plus remains rejected as a no-op. Reproduce the type-checker and JSON contracts with:
 
 ```bash
 bun test tests/TypeCheckerUnaryOperatorMisuse.test.ts
@@ -1411,7 +1412,7 @@ in the language specification):
 | `hot` / `cold`        | Marks the function as frequently or rarely called, which steers code layout and inlining.                                     |
 | `noreturn`            | The function never returns; it must be `ret void`.                                                                            |
 | `nounwind`            | The function never throws.                                                                                                    |
-| `optnone`             | Turns off optimization of this function.                                                                                      |
+| `optnone`             | Turns off optimization of this function, which is then never inlined.                                                         |
 | `optsize` / `minsize` | Optimizes this function for size, `minsize` more aggressively.                                                                |
 | `unchecked`           | Omits bounds, null and stack-depth checks (see above).                                                                        |
 | `nsw`                 | Signed `+ - * <<`, `++`, `--` and negation do not wrap; overflow is undefined (see below).                                    |
@@ -1486,9 +1487,10 @@ does not assign the global. Otherwise the loop reads the global itself.
 
 The built-in constants `__TARGET_WASM__`, `__TARGET_LINUX__`,
 `__TARGET_MACOS__`, `__TARGET_WINDOWS__` and `__TARGET_POINTER_BITS__` describe
-the build target (rule R-DECL-11). When an `if` condition uses only these
-constants, literals, `!`, `&&`, `||` and comparisons, only the branch for the
-target is compiled, so the other branch can call functions the target lacks:
+the build target (rule R-DECL-11). When an `if` condition names at least one
+of these constants and uses nothing but them, literals, `!`, `&&`, `||` and
+comparisons, only the branch for the target is compiled, so the other branch
+can call functions the target lacks (`if (true)` alone still compiles both):
 
 ```bpl
 extern malloc(size: ulong) ret *void;
@@ -1744,11 +1746,11 @@ bpl build main.bpl --cache
 
 Cached modules are stored in `.bpl-cache/`. Cache entries include the compiler
 module-cache format version, target, optimization level, compiler driver,
-sysroot, and extra clang flags. Compiler cache keys also include DWARF and tree
-shaking settings plus a fingerprint of compiler sources and grammar (source
-installation) or the standalone executable. The fingerprint is computed once per
-compiler process. Dependency interface keys still preserve reuse after unrelated
-private dependency changes. Stale cache-format manifests are ignored automatically.
+sysroot, and extra clang flags. An object is keyed on its generated LLVM IR, so
+it is reused exactly when its code did not change: an edit recompiles its own
+module, and another one only if the types or signatures it uses changed too. An
+updated compiler recompiles only the objects it generates differently. Stale
+cache-format manifests are ignored automatically.
 Symlinked, broken-symlink, or symlink-parent
 `.bpl-cache` paths are rejected before cached object writes, manifest writes,
 and cache cleaning. Cached-object lookups and cache stats ignore object files
@@ -1757,8 +1759,13 @@ cache files. Cached linked executable outputs also reject symlinked parent path
 components before compiler-driver invocation or final rename. Use `bpl clean` to
 clear cache manually.
 With one compilation job, cached builds emit a combined program object. With
-`--jobs` greater than one, the compiler emits separate module objects and
-compiles them in a bounded parallel job pool.
+`--jobs` greater than one, the compiler splits the program into one object per
+module that defines functions, plus one for global variables and other shared
+definitions, and compiles them in a bounded parallel job pool. An instance of a
+generic function belongs to the module that declares the function. Separate
+objects cannot inline each other's functions, so use one job, or no cache, for a
+release build.
+WebAssembly targets ignore `--cache`.
 
 ## WebAssembly Output
 
@@ -1767,7 +1774,9 @@ linker path instead of native Linux/macOS linker flags. If `wasm-ld`/`ld.lld`
 is available, BPL links a standalone no-entry module and includes the
 freestanding `runtime_wasm.ll` shim. If the linker is unavailable, BPL still
 emits a relocatable wasm object so CI and cross-toolchains can consume the
-artifact without requiring a host-native wasm linker.
+artifact without requiring a host-native wasm linker, and warns that the
+output is an unlinked object (it imports its memory, so it cannot be
+instantiated) and which linker candidates it checked.
 Set `BPL_REQUIRE_WASM_LD=1` to make a missing wasm linker a hard error; CI uses
 this mode so wasm runtime execution cannot silently downgrade to object-only
 coverage.
@@ -1830,19 +1839,20 @@ basic `printf`/`dprintf`/`write`/`puts`/`putchar`, argv access, `exit`, and
 checked BPL runtime errors through those imports. That import list is a tested
 contract across `lib/runtime_wasm_host.ll`, the browser playground adapter, and
 the wasm runtime test harness, so adding or removing hosted wasm imports should
-update all three surfaces together. Hosted `printf`, `fprintf`, and `dprintf`
-implement a small browser-safe formatting subset: `%s` for null-terminated
-strings, `%d`/`%i` for signed 32-bit integers, `%u` for unsigned 32-bit
-integers, `%x`/`%X` for unsigned 32-bit hex, `%ld`/`%lld`, `%lu`/`%llu` and
-`%lx`/`%llx`/`%lX`/`%llX` for 64-bit integers (BPL `long`/`ulong`; `l` and
-`ll` both read 64 bits), one-digit `%Nd` and `%0Nd` integer widths, `%c` for
-one byte, `%f`/`%.Nf` for fixed-point doubles with one-digit precision, and
-`%%` for a literal percent sign. Unsupported format specifiers are emitted literally with their leading
-`%` so output remains predictable. Edge cases are also stable: null `%s`
-arguments print `(null)`; a dangling `%` prints as `%`; unsupported specifiers
-do not consume varargs. Use native targets or a richer host/runtime adapter for
-full libc formatting such as multi-digit widths, scientific notation, or
-locale-sensitive output. `wasm32-wasi`,
+update all three surfaces together.
+
+Formatting does not depend on a C library. `snprintf` and `sprintf`, and so
+the `toString()` of numbers and interpolated strings, work in freestanding and
+hosted modules; hosted `printf`, `fprintf` and `dprintf` format the same way.
+They support the conversions `d i u x X o c s p f F e E g G` and `%%` with C's
+flags, widths, precisions (including `*`) and the `h`/`hh` lengths, and round
+doubles exactly. `l`, `ll`, `z`, `j` and `t` read 64 bits, the size of BPL's
+`long` on every target. Any other specifier is printed literally, with its
+leading `%`, and reads no argument; null `%s` arguments print `(null)`, and a
+dangling `%` prints as `%`. Output never depends on a locale. In freestanding
+modules `printf` itself prints nothing, as there is no host to print to.
+
+`wasm32-wasi`,
 `wasm32-wasip1`, and
 target triples with an `emscripten` component select hosted mode by default;
 `wasm32-unknown-unknown` stays freestanding unless `--wasm-runtime host` is

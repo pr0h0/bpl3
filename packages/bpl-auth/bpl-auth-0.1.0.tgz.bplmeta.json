@@ -3,14 +3,14 @@
   "name": "bpl-auth",
   "version": "0.1.0",
   "archiveFile": "bpl-auth-0.1.0.tgz",
-  "archiveSha256": "ff5ba2dcdd80ef477ebcde73fc3bc63bcf11cdc9a9fbf3d98519c7fb37db33bd",
-  "packageHash": "059cba338dafb009b45a89023f87ddcf217a5345e0a3f17338735a10f1d23468",
-  "sizeBytes": 6718,
-  "createdAt": "2026-11-01T02:33:14.623Z",
+  "archiveSha256": "dcec3abaf1404dcef56ed41cce8d2c85842f44482f6b3c0018e497a5ef4779ea",
+  "packageHash": "b4a003882d5e3847ebe56f6d2bd16a6e3da5f9e7e938f428631a446a47a1f0e2",
+  "sizeBytes": 6831,
+  "createdAt": "2026-12-10T16:15:06.120Z",
   "manifest": {
     "name": "bpl-auth",
     "version": "0.1.0",
-    "description": "Optional libsodium passwords and SQLite cookie sessions",
+    "description": "Optional Argon2id passwords and SQLite cookie sessions",
     "main": "index.bpl",
     "license": "MIT",
     "dependencies": {
@@ -18,7 +18,8 @@
       "bpl-sqlite": "file:../bpl-sqlite/bpl-sqlite-0.1.0.tgz",
       "bpl-rate-limit": "file:../bpl-rate-limit/bpl-rate-limit-0.1.0.tgz",
       "bpl-passport-local": "file:../bpl-passport-local/bpl-passport-local-0.1.0.tgz",
-      "bpl-passport": "file:../bpl-passport/bpl-passport-0.1.0.tgz"
+      "bpl-passport": "file:../bpl-passport/bpl-passport-0.1.0.tgz",
+      "bpl-argon2": "file:../bpl-argon2/bpl-argon2-0.1.0.tgz"
     }
   }
 }

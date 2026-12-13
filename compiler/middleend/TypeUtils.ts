@@ -34,7 +34,12 @@ export function implicitlyAddressesConstant(
   );
 }
 
-export { haveDistinctNominalDeclarations } from "../common/NominalTypeIdentity";
+export {
+  haveDistinctNominalDeclarations,
+  namesDeclaration,
+  namesSameType,
+  nominalType,
+} from "../common/NominalTypeIdentity";
 
 export const INTEGER_TYPES = PRIMITIVE_INTEGER_NAMES;
 export const NUMERIC_TYPES = PRIMITIVE_NAMES;

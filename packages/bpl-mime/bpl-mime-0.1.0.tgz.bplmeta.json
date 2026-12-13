@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-mime",
+  "version": "0.1.0",
+  "archiveFile": "bpl-mime-0.1.0.tgz",
+  "archiveSha256": "666abcf96b07613847c0b60a60238d0cd918463c20233869edd459cc77719617",
+  "packageHash": "39f2b25e25ec9c38806c50d7b63140c7c1b8c4d42a2c73042c9517228091d51f",
+  "sizeBytes": 7123,
+  "createdAt": "2026-12-10T15:41:16.521Z",
+  "manifest": {
+    "name": "bpl-mime",
+    "version": "0.1.0",
+    "description": "MIME email messages: encoded headers, quoted-printable bodies, alternatives and attachments",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

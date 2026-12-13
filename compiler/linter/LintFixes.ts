@@ -48,6 +48,7 @@ export function fixUnusedImports(
 ): string | undefined {
   const unused = findUnusedImports(program, source);
   if (unused.length === 0) return undefined;
+  const newlineText = source.match(/\r\n|\r|\n/)?.[0] ?? "\n";
   // Edit from the end so earlier offsets stay valid.
   const edits = unused
     .map(({ statement, names }) => {
@@ -59,8 +60,9 @@ export function fixUnusedImports(
         : statement.items.filter(
             (item) => !names.includes(item.alias ?? item.name),
           );
-      const lineStart = source.lastIndexOf("\n", start - 1) + 1;
-      const before = source.slice(lineStart, start);
+      // LF, CRLF and a lone CR each end a line.
+      const before = source.slice(0, start).match(/[^\r\n]*$/)![0];
+      const lineStart = start - before.length;
       if (remaining.length > 0) {
         // Comments inside the import survive above its rewritten form.
         const indent = before.trim() === "" ? before : "";
@@ -71,7 +73,7 @@ export function fixUnusedImports(
           text: [
             ...comments,
             renderImport({ ...statement, items: remaining }),
-          ].join(`\n${indent}`),
+          ].join(newlineText + indent),
         };
       }
       // Delete the whole line when the import is alone on it, and otherwise

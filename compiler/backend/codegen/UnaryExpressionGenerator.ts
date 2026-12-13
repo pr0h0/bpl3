@@ -18,6 +18,7 @@ import { TokenType } from "../../frontend/TokenType";
 import { hashString } from "../../common/HashUtils";
 import { lowerImplicitConversion } from "../../middleend/lowering/ImplicitConversions";
 import { MatchExpressionGenerator } from "./MatchExpressionGenerator";
+import { isAggregateType } from "./utils";
 
 export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator {
   protected abstract generateExpression(expr: AST.Expression): string;
@@ -26,23 +27,14 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
   protected generateUnary(expr: AST.UnaryExpr): string {
     // Check for operator overload (only for prefix operators)
     if (expr.operatorOverload && expr.isPrefix) {
-      const overload = expr.operatorOverload;
-      const method = overload.methodDeclaration;
-
-      const targetType = overload.targetType as AST.BasicTypeNode;
-
-      const { mangledName, resolvedMethodType } = this.resolveOperatorMethod(
-        method,
-        targetType,
+      const { mangledName, methodType } = this.resolveOperatorMethod(
+        expr.operatorOverload,
       );
-      const thisArg = this.prepareOperatorReceiver(
-        expr.operand,
-        resolvedMethodType.paramTypes[0]!,
-      );
-      const returnType = this.resolveType(resolvedMethodType.returnType);
+      const receiver = methodType.paramTypes[0]!;
+      const { value } = this.generateOperatorArgument(expr.operand, receiver);
       const resultReg = this.newRegister();
       this.emit(
-        `  ${resultReg} = call ${returnType} @${mangledName}(${thisArg})`,
+        `  ${resultReg} = call ${this.resolveType(methodType.returnType)} @${mangledName}(${this.resolveType(receiver)} ${value})`,
       );
       return resultReg;
     }
@@ -163,8 +155,15 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     return pair;
   }
 
+  /**
+   * The methods of a spec in table order, parents first. Their types are
+   * written in the type parameters of `specDecl`, also for the methods of a
+   * generic parent (`spec Both : Getter<long>`). A method reached by several
+   * parents has one entry, the first, so that the table still starts with the
+   * first parent's.
+   */
   protected getAllSpecMethods(specDecl: AST.SpecDecl): AST.SpecMethod[] {
-    let methods: AST.SpecMethod[] = [];
+    const methods: AST.SpecMethod[] = [];
 
     if (specDecl.extends) {
       for (const parentType of specDecl.extends) {
@@ -178,14 +177,36 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
             parentSpec = parentType.resolvedDeclaration as AST.SpecDecl;
           }
           if (parentSpec) {
-            methods = methods.concat(this.getAllSpecMethods(parentSpec));
+            const typeMap = new Map(
+              parentSpec.genericParams.flatMap((param, index) => {
+                const argument = parentType.genericArgs[index];
+                return argument ? [[param.name, argument] as const] : [];
+              }),
+            );
+            for (const method of this.getAllSpecMethods(parentSpec))
+              methods.push(
+                typeMap.size === 0
+                  ? method
+                  : {
+                      ...method,
+                      params: method.params.map((param) => ({
+                        ...param,
+                        type: this.substituteType(param.type, typeMap),
+                      })),
+                      returnType:
+                        method.returnType &&
+                        this.substituteType(method.returnType, typeMap),
+                    },
+              );
           }
         }
       }
     }
 
-    methods = methods.concat(specDecl.methods);
-    return methods;
+    const names = new Set<string>();
+    return [...methods, ...specDecl.methods].filter(
+      ({ name }) => !names.has(name) && names.add(name),
+    );
   }
 
   protected getOrGenerateSpecVTable(
@@ -218,21 +239,20 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       throw new Error(`Cannot find spec declaration for ${specName}`);
     }
 
-    // Construct unique vtable name including generic args
+    // Construct unique vtable name including generic args. LLVM type names are
+    // not enough: `int` and `uint` are both `i32`.
     let vtableName = `__vtable_${structName}`;
     if (structType.genericArgs.length > 0) {
       const args = structType.genericArgs
-        .map((a) => this.resolveType(a))
-        .join("_")
-        .replace(/[^a-zA-Z0-9_]/g, "_");
+        .map((a) => this.mangleType(a))
+        .join("_");
       vtableName += `_${args}`;
     }
     vtableName += `_${specName}`;
     if (specType.genericArgs.length > 0) {
       const args = specType.genericArgs
-        .map((a) => this.resolveType(a))
-        .join("_")
-        .replace(/[^a-zA-Z0-9_]/g, "_");
+        .map((a) => this.mangleType(a))
+        .join("_");
       vtableName += `_${args}`;
     }
 
@@ -421,13 +441,15 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
 
     // Pack data
     let dataVal = "0";
-    if (srcType.startsWith("%struct.") && !srcType.endsWith("*")) {
-      // Struct value passed to Any -> spill to stack and store pointer
+    if (isAggregateType(srcType)) {
+      // A struct, enum, tuple, lambda or array value is spilled to the stack
+      // and the Any holds its address (BUG-930).
       const spill = this.allocateStack(
         `any_spill_${this.labelCount++}`,
         srcType,
       );
       this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+      this.adoptTemporary(spill, val, srcTypeNode, true);
 
       const cast = this.newRegister();
       this.emit(`  ${cast} = ptrtoint ${srcType}* ${spill} to i64`);
@@ -450,17 +472,17 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       } else {
         dataVal = val;
       }
-    } else {
-      // Extend to 64-bit
+    } else if (srcType === "float") {
+      // Registers are numbered in the order they are defined (BUG-930).
+      const i32val = this.newRegister();
+      this.emit(`  ${i32val} = bitcast float ${val} to i32`);
       const cast = this.newRegister();
-      if (srcType === "float") {
-        const i32val = this.newRegister();
-        this.emit(`  ${i32val} = bitcast float ${val} to i32`);
-        this.emit(`  ${cast} = zext i32 ${i32val} to i64`);
-      } else {
-        // Integer types
-        this.emit(`  ${cast} = zext ${srcType} ${val} to i64`);
-      }
+      this.emit(`  ${cast} = zext i32 ${i32val} to i64`);
+      dataVal = cast;
+    } else {
+      // Narrower integer types extend to 64 bits.
+      const cast = this.newRegister();
+      this.emit(`  ${cast} = zext ${srcType} ${val} to i64`);
       dataVal = cast;
     }
 
@@ -484,6 +506,14 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     destTypeNode: AST.TypeNode,
   ): string {
     if (srcType === destType) return val;
+
+    // Inside a generic instantiation the nodes may still name a type
+    // parameter. The conversion depends on what it stands for: `*T` becomes a
+    // `*Spec` only with the method table of the concrete struct.
+    if (this.currentTypeMap.size > 0) {
+      srcTypeNode = this.substituteType(srcTypeNode, this.currentTypeMap);
+      destTypeNode = this.substituteType(destTypeNode, this.currentTypeMap);
+    }
 
     let effectiveSource = srcTypeNode;
     let effectiveDest = destTypeNode;
@@ -713,6 +743,14 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       return this.generateAnyConstruction(val, srcType, srcTypeNode);
     }
 
+    // Case: cast from Any reads its payload as the target type, as a `T(v)`
+    // match arm does. It is unchecked: test `value is T` first (BUG-931).
+    if (srcType === "%struct.Any") {
+      const data = this.newRegister();
+      this.emit(`  ${data} = extractvalue %struct.Any ${val}, 1`);
+      return this.decodeAnyData(data, destType);
+    }
+
     // Special: casting literal null to a struct/object value should become zeroinitializer
     // Detect by value literal and destination being a non-pointer struct type
     if (
@@ -748,6 +786,7 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
     if (destType === srcType + "*") {
       const ptr = this.allocateStackSlot(srcType);
       this.emit(`  store ${srcType} ${val}, ${srcType}* ${ptr}`);
+      this.adoptTemporary(ptr, val, srcTypeNode, true);
       return ptr;
     }
 
@@ -769,6 +808,7 @@ export abstract class UnaryExpressionGenerator extends MatchExpressionGenerator 
       if (!srcType.endsWith("*")) {
         const alloca = this.allocateStackSlot(srcType);
         this.emit(`  store ${srcType} ${val}, ${srcType}* ${alloca}`);
+        this.adoptTemporary(alloca, val, srcTypeNode, true);
         const castPtr = this.newRegister();
         this.emit(`  ${castPtr} = bitcast ${srcType}* ${alloca} to i8*`);
         objPtr = castPtr;

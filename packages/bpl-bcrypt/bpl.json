@@ -1,0 +1,7 @@
+{
+  "name": "bpl-bcrypt",
+  "version": "0.1.0",
+  "description": "PHP-compatible $2y$ bcrypt password hashes over libxcrypt, loaded at run time",
+  "main": "index.bpl",
+  "license": "MIT"
+}

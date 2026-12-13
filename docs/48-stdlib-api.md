@@ -709,6 +709,22 @@ git object ids.
 - `Sha1.hexBytes(data: *u8, length: long) ret string`
 - `Sha1.hex(text: string) ret string`
 
+### Md5 (`std/md5.bpl`)
+
+MD5 digests (RFC 1321), with the same interface as `Sha1` and 16-byte
+digests; `hexBytes` and `hex` return a caller-owned 32-character string, the
+value of PHP's `md5()`. MD5 is broken for collision resistance, so use it only
+for checksums and for keys that existing formats define with it, never for
+signatures or passwords.
+
+- `Md5.new() ret Md5`
+- `context.init()`
+- `context.update(data: *u8, length: long)`
+- `context.finish(digest: *u8)` — writes 16 bytes
+- `Md5.digest(data: *u8, length: long, digest: *u8)`
+- `Md5.hexBytes(data: *u8, length: long) ret string`
+- `Md5.hex(text: string) ret string`
+
 ### Sha256 (`std/sha256.bpl`)
 
 SHA-256 digests (FIPS 180-4), implemented in BPL with no external library.
@@ -989,8 +1005,12 @@ These APIs are not a portable Windows environment abstraction.
   key is allowed. Keys are letters, digits, `_` and `.`, not starting with a
   digit. A value is unquoted (an inline ` #` starts a comment and surrounding
   spaces are dropped), single-quoted (literal) or double-quoted (with `\n`,
-  `\t`, `\"` and `\\` escapes); values span one line. Variables already
-  set are kept unless `overrideExisting` is true.
+  `\t`, `\"` and `\\` escapes); values span one line. Unquoted and
+  double-quoted values expand `${NAME}` like phpdotenv: to the process value
+  when it is kept, otherwise the last earlier definition in the file. An
+  undefined name stays literal, and `\${` inside double quotes is a literal
+  `${`. Variables already set are kept unless `overrideExisting` is true; a
+  key repeated in the file takes its last value.
 
 ---
 

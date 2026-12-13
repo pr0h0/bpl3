@@ -20,6 +20,11 @@ local fromA: Wrap<int> = ...;      # a.bpl's Wrap
 local fromB: b.Wrap<int> = ...;    # b.bpl's Wrap
 ```
 
+The same holds for specs, parent structs and constraints, and for a type that is
+imported under an alias: whatever the local name, it is the type its module
+declares. A struct may even extend another module's struct of the same name with
+`import Item as BaseItem` and `struct Item: BaseItem`.
+
 Importing one item does not compile the rest of its module. Code generation
 keeps only what the program reaches: unused functions are dropped, unused
 structs and enums keep their layout but get no methods or vtables, and a used
@@ -72,6 +77,12 @@ Aliases are supported for bare value imports:
 
 ```bpl
 import add as sum from "./math.bpl";
+```
+
+Types can be renamed the same way, written without brackets:
+
+```bpl
+import Point as ScreenPoint from "./geometry.bpl";
 ```
 
 ## Export Syntax

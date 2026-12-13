@@ -30,8 +30,8 @@ feature inventory here or leaving implemented features in a pending section.
 
 ## Larger follow-ups
 
-True frontend per-module IR generation is needed to use the bounded backend
-compilation pool throughout normal builds. Complex C header/ABI support needs
+Cached builds reuse objects but still check and generate the whole program, so
+incremental checking is the next step for build times. Complex C header/ABI support needs
 more capable binding generation. Automatic ownership, default/named arguments,
 visibility extensions, a remote registry, portable networking, threading, and
 other new syntax remain in the TODO.md backlog.

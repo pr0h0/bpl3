@@ -70,6 +70,12 @@ for (const newline of ["\n", "\r\n", "\r"]) {
       name: "target",
       at: "target:",
     },
+    {
+      // BUG-957: the attribute list holds identifiers of its own.
+      source: "frame run(@[noalias] target: *int) { *target = 1; }",
+      name: "target",
+      at: "target:",
+    },
   ];
   for (const { source, name, at } of declarations) {
     test(`prepare rename selects declaration name ${source.length > 200 ? "long alias header" : JSON.stringify(source)} with ${JSON.stringify(newline)}`, () => {
@@ -132,3 +138,25 @@ for (const newline of ["\n", "\r\n", "\r"]) {
     });
   }
 }
+
+// BUG-957: renaming a parameter from a use also renames an attributed
+// declaration.
+test("rename edits an attributed parameter declaration", () => {
+  const source =
+    "frame upd(@[noalias] p: *int, @[noalias] q: *int) ret int {\n    *p += *q;\n    return *p;\n}\n";
+  withFile(source, (doc, handler) => {
+    const result = handler.rename(
+      {
+        textDocument: { uri: doc.uri },
+        position: doc.positionAt(source.indexOf("*p +=") + 1),
+        newName: "renamed",
+      },
+      doc,
+    );
+    const renamed = TextDocument.applyEdits(
+      doc,
+      result?.changes?.[doc.uri] ?? [],
+    );
+    expect(renamed).toBe(source.replace(/\bp\b/g, "renamed"));
+  });
+});

@@ -9,6 +9,7 @@ extern malloc(size: long) ret *void;
 extern free(ptr: *void) ret void;
 extern strlen(str: string) ret long;
 extern strcpy(dest: string, src: string) ret string;
+extern strcmp(a: string, b: string) ret int;
 extern atoi(str: string) ret int;
 extern __bpl_read_file(path: string, data: *string, length: *int) ret int;
 
@@ -42,9 +43,55 @@ frame envCopy(text: string, start: int, end: int) ret string {
     return output;
 }
 
+# The value `${name}` expands to while loading: the process value when it
+# exists and is kept (not `overrideExisting`), else the last earlier
+# definition in the file, else the process value. Returns nullptr when the
+# variable is undefined.
+frame envLookup(name: string, keys: *Array<string>, values: *Array<string>, overrideExisting: bool) ret string {
+    local external: string = getenv(name);
+    if ((external != nullptr) && !overrideExisting) {
+        return external;
+    }
+    local k: int = keys.len() - 1;
+    loop (k >= 0) {
+        if (strcmp(keys.get(k), name) == 0) {
+            return values.get(k);
+        }
+        k = k - 1;
+    }
+    return external;
+}
+
+# Expands phpdotenv's `${NAME}` (NAME of letters, digits, `_` and `.`) at
+# `text[at]` into `builder` and returns the position after it, or -1 when no
+# variable starts there. An undefined variable is kept literally.
+frame envExpand(text: string, at: int, end: int, builder: *StringBuilder, keys: *Array<string>, values: *Array<string>, overrideExisting: bool) ret int {
+    if (((at + 3) > end) || (text[at] != '$') || (text[at + 1] != '{')) {
+        return -1;
+    }
+    local close: int = at + 2;
+    loop ((close < end) && envKeyChar(text[close], false)) {
+        close = close + 1;
+    }
+    if ((close == (at + 2)) || (close >= end) || (text[close] != '}')) {
+        return -1;
+    }
+    local name: string = envCopy(text, at + 2, close);
+    local value: string = envLookup(name, keys, values, overrideExisting);
+    free(cast<*void>(name));
+    if (value == nullptr) {
+        loop (local i: int = at; i <= close; i = i + 1) {
+            builder.appendChar(text[i]);
+        }
+    } else {
+        builder.append(value);
+    }
+    return close + 1;
+}
+
 # Parses the dotenv line `text[start..end)` into `keys` and `values`.
 # Returns false for a malformed line; blank and comment lines add nothing.
-frame envParseLine(text: string, start: int, end: int, keys: *Array<string>, values: *Array<string>) ret bool {
+frame envParseLine(text: string, start: int, end: int, keys: *Array<string>, values: *Array<string>, overrideExisting: bool) ret bool {
     local at: int = start;
     loop ((at < end) && envSpace(text[at])) {
         at = at + 1;
@@ -90,6 +137,13 @@ frame envParseLine(text: string, start: int, end: int, keys: *Array<string>, val
                 at = at + 1;
                 break;
             }
+            if ((quote == '"') && (c == '$')) {
+                local expanded: int = envExpand(text, at, end, &builder, keys, values, overrideExisting);
+                if (expanded >= 0) {
+                    at = expanded;
+                    continue;
+                }
+            }
             if ((quote == '"') && (c == '\\') && ((at + 1) < end)) {
                 local next: char = text[at + 1];
                 if (next == 'n') {
@@ -125,7 +179,19 @@ frame envParseLine(text: string, start: int, end: int, keys: *Array<string>, val
         loop ((valueEnd > at) && envSpace(text[valueEnd - 1])) {
             valueEnd = valueEnd - 1;
         }
-        value = envCopy(text, at, valueEnd);
+        local builder: StringBuilder = StringBuilder.new(16);
+        loop (at < valueEnd) {
+            local expanded: int = envExpand(text, at, valueEnd, &builder, keys, values, overrideExisting);
+            if (expanded >= 0) {
+                at = expanded;
+            } else {
+                builder.appendChar(text[at]);
+                at = at + 1;
+            }
+        }
+        local built: string = builder.toString();
+        value = envCopy(built, 0, cast<int>(strlen(built)));
+        builder.destroy();
     }
     keys.push(envCopy(text, keyStart, keyEnd));
     values.push(value);
@@ -173,9 +239,13 @@ struct Env {
     comments are skipped, `export ` before a key is allowed, and a value may
     be unquoted (an inline ` #` starts a comment; surrounding spaces are
     removed), single-quoted (taken literally) or double-quoted (`\n`, `\t`,
-    `\"` and `\\` escapes). Variables that are already set are kept unless
-    `overrideExisting` is true. Returns -1, setting nothing, when the file
-    cannot be read or a line is malformed.
+    `\"` and `\\` escapes). Unquoted and double-quoted values expand
+    `${NAME}` as phpdotenv does: to the kept process value, else the last
+    earlier definition in the file; an undefined name stays literal and
+    `\${` in double quotes is a literal `${`. Variables that are already set
+    are kept unless `overrideExisting` is true; a key repeated in the file
+    takes its last value. Returns -1, setting nothing, when the file cannot
+    be read or a line is malformed.
     #/
     frame loadFile(path: string, overrideExisting: bool) ret int {
         local text: string = nullptr;
@@ -193,19 +263,23 @@ struct Env {
                 if ((lineEnd > lineStart) && (text[lineEnd - 1] == '\r')) {
                     lineEnd = lineEnd - 1;
                 }
-                if (!envParseLine(text, lineStart, lineEnd, &keys, &values)) {
+                if (!envParseLine(text, lineStart, lineEnd, &keys, &values, overrideExisting)) {
                     valid = false;
                     break;
                 }
                 lineStart = i + 1;
             }
         }
+        # Variables defined before the load are kept unless overriding; a
+        # key repeated in the file takes its last value, as in phpdotenv.
+        local external: Array<bool> = Array<bool>.new(keys.len());
+        loop (local e: int = 0; e < keys.len(); e = e + 1) {
+            external.push(Env.has(keys.get(e)));
+        }
         local count: int = 0;
         loop (local k: int = 0; k < keys.len(); k = k + 1) {
             if (valid) {
-                # setenv without overwrite succeeds without setting, so a
-                # variable that is already set is skipped and not counted.
-                if (overrideExisting || !Env.has(keys.get(k))) {
+                if (overrideExisting || !external.get(k)) {
                     if (Env.set(keys.get(k), values.get(k))) {
                         count = count + 1;
                     }
@@ -214,6 +288,7 @@ struct Env {
             free(cast<*void>(keys.get(k)));
             free(cast<*void>(values.get(k)));
         }
+        external.destroy();
         keys.destroy();
         values.destroy();
         free(cast<*void>(text));

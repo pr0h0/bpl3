@@ -1,7 +1,9 @@
 import { PRIMITIVE_TYPES, getPrimitiveType } from "../../common/PrimitiveTypes";
 import type { AST } from "../..";
-import { CompilerError } from "../../common/CompilerError";
+import { CompilerError, type SourceLocation } from "../../common/CompilerError";
 import { codeGenLog } from "../../common/Logger";
+import type { DebugInfoGenerator } from "./DebugInfoGenerator";
+import { DebugTypes } from "./DebugTypes";
 import { StructEnumGenerator } from "./StructEnumGenerator";
 import { getCAbiKind } from "./abi/CAbi";
 import { TypeSubstitution } from "../../middleend/TypeUtils";
@@ -15,21 +17,9 @@ import {
   isIntegerType as isLLVMIntegerType,
 } from "./utils";
 
-/**
- * DWARF basic type information: [displayName, sizeInBits, encoding]
- * Encoding values: 2=boolean, 4=float, 5=signed, 6=signed_char, 7=unsigned, 8=unsigned_char
- */
-const DWARF_BASIC_TYPES: Record<string, [string, number, number]> =
-  Object.fromEntries(
-    Object.entries(PRIMITIVE_TYPES).map(([name, info]) => [
-      name,
-      [
-        info.debugName,
-        info.kind === "boolean" ? 8 : info.bits,
-        info.debugEncoding,
-      ],
-    ]),
-  );
+/** Exception type id bit marking a heap-boxed (struct) payload. */
+export const BOXED_EXCEPTION_TYPE = 0x40000000;
+
 const SIMPLE_BUILTIN_LLVM_TYPES: Record<string, string> = {
   ...Object.fromEntries(
     Object.entries(PRIMITIVE_TYPES).map(([name, info]) => [
@@ -90,11 +80,45 @@ export function isRuntimeHelperName(name: string): boolean {
 export abstract class TypeGenerator extends StructEnumGenerator {
   /** Whether a type is a `*Spec`, held by value as `{ data, vtable }`. */
   protected isSpecPointerType(type: AST.TypeNode | undefined): boolean {
-    if (type?.kind !== "BasicType" || type.pointerDepth !== 1) return false;
-    if (type.arrayDimensions.length > 0) return false;
+    if (type && this.currentTypeMap.size > 0)
+      type = this.substituteType(type, this.currentTypeMap);
     return (
-      this.getSpecDeclarationForType({ ...type, pointerDepth: 0 }) !== undefined
+      type?.kind === "BasicType" &&
+      type.pointerDepth === 1 &&
+      this.namesBareSpec({ ...type, pointerDepth: 0 })
     );
+  }
+
+  /** Whether a type names a spec itself, also as an alias or parameter. */
+  private namesBareSpec(type: AST.TypeNode): boolean {
+    if (
+      type.kind !== "BasicType" ||
+      type.pointerDepth > 0 ||
+      type.arrayDimensions.length > 0
+    )
+      return false;
+    const mapped = this.currentTypeMap.get(type.name);
+    if (mapped)
+      return (
+        !(mapped.kind === "BasicType" && mapped.name === type.name) &&
+        this.namesBareSpec(mapped)
+      );
+    if (this.getSpecDeclarationForType(type)) return true;
+    const alias = this.typeAliasMap.get(type.name);
+    return alias !== undefined && this.namesBareSpec(alias.type);
+  }
+
+  /**
+   * The LLVM type of `levels` pointers to `type`. A `*Spec` is the pair that
+   * stands for the spec itself, so its first level adds nothing (R-SPEC-4).
+   */
+  private addPointerLevels(
+    llvmType: string,
+    type: AST.TypeNode,
+    levels: number,
+  ): string {
+    const added = levels > 0 && this.namesBareSpec(type) ? levels - 1 : levels;
+    return llvmType + "*".repeat(added);
   }
 
   /** The spec declaration a type node denotes, if it denotes one. */
@@ -273,6 +297,15 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     return elementPtr;
   }
 
+  /** Gives a value that is only read from its register a place to be cleaned. */
+  protected spillUnowned(value: string, type: AST.TypeNode | undefined): void {
+    if (!type || !this.unownedValues.has(value)) return;
+    const llvmType = this.resolveType(type);
+    const slot = this.allocateStackSlot(llvmType);
+    this.emit(`  store ${llvmType} ${value}, ${llvmType}* ${slot}`);
+    this.adoptTemporary(slot, value, type);
+  }
+
   protected emitSliceFromArrayValue(
     val: string,
     sourceArrayType: ArrayTypeNode,
@@ -284,6 +317,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
       sourceType,
     );
     this.emit(`  store ${sourceType} ${val}, ${sourceType}* ${spill}`);
+    this.adoptTemporary(spill, val, sourceArrayType, true);
     return this.emitSliceFromArrayAddress(
       spill,
       sourceArrayType,
@@ -301,6 +335,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
       sourceType,
     );
     this.emit(`  store ${sourceType} ${val}, ${sourceType}* ${spill}`);
+    this.adoptTemporary(spill, val, sourceArrayType, true);
     return this.emitPointerFromArrayAddress(spill, sourceArrayType);
   }
 
@@ -331,635 +366,134 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     return result;
   }
 
-  protected getDwarfTypeId(type: AST.TypeNode, depth: number = 0): number {
-    if (!this.generateDwarf) return 0;
-    if (depth > 50) {
-      // Avoid infinite recursion for deeply nested generic types
-      return 0; // void
-    }
+  private debugTypes: DebugTypes | undefined;
+  private debugTypesOwner: DebugInfoGenerator | undefined;
 
+  /** The debug metadata node describing a type; 0 stands for `void`. */
+  protected getDwarfTypeId(type: AST.TypeNode): number {
+    if (!this.generateDwarf) return 0;
+    if (!this.debugTypes || this.debugTypesOwner !== this.debugInfoGenerator) {
+      this.debugTypesOwner = this.debugInfoGenerator;
+      this.debugTypes = this.createDebugTypes();
+    }
     // Inside a monomorphized body, `T` must describe the concrete type; an
     // unsubstituted parameter has no DWARF type and crashes clang (BUG-429).
-    if (depth === 0 && this.currentTypeMap.size > 0) {
-      type = this.substituteType(type, this.currentTypeMap);
-    }
-
-    const resolvedName = this.resolveType(type);
-    const pointerBits = this.getLayoutCalculator().get("i8*").size * 8;
-
-    // Pointers
-    if (resolvedName.endsWith("*")) {
-      // We need to find the pointee type.
-      // This is tricky because resolveType returns a string.
-      // We need to inspect the AST node.
-      if (type.kind === "BasicType") {
-        if (type.pointerDepth > 0) {
-          // Create a copy of the type with one less pointer depth
-          const pointeeType: AST.BasicTypeNode = {
-            ...type,
-            pointerDepth: type.pointerDepth - 1,
-          };
-          const pointeeId = this.getDwarfTypeId(pointeeType, depth + 1);
-          return this.debugInfoGenerator.createPointerType(
-            pointeeId,
-            pointerBits,
-          );
-        }
-      }
-      // Fallback for other pointer types (e.g. function pointers, or if we can't deduce)
-      // Just use void*
-      const voidId = 0;
-      return this.debugInfoGenerator.createPointerType(voidId, pointerBits);
-    }
-
-    // Basic Types
-    let primitiveName = "";
-    if (type.kind === "BasicType") {
-      // Check for type aliases
-      if (this.typeAliasMap.has(type.name)) {
-        const aliasDecl = this.typeAliasMap.get(type.name)!;
-
-        // If it's a generic alias, we need to substitute args
-        if (aliasDecl.genericParams && aliasDecl.genericParams.length > 0) {
-          if (type.genericArgs && type.genericArgs.length > 0) {
-            const typeMap = new Map<string, AST.TypeNode>();
-            for (let i = 0; i < aliasDecl.genericParams.length; i++) {
-              if (i < type.genericArgs.length) {
-                typeMap.set(
-                  aliasDecl.genericParams[i]!.name,
-                  type.genericArgs[i]!,
-                );
-              }
-            }
-            const substituted = this.substituteType(aliasDecl.type, typeMap);
-            return this.getDwarfTypeId(substituted, depth + 1);
-          }
-        }
-
-        // Non-generic alias or generic alias used without args
-        return this.getDwarfTypeId(aliasDecl.type, depth + 1);
-      }
-
-      primitiveName = type.name;
-    }
-
-    // Check primitive type using lookup table
-    if (
-      primitiveName &&
-      type.kind === "BasicType" &&
-      type.arrayDimensions.length === 0
-    ) {
-      const dwarfInfo = DWARF_BASIC_TYPES[primitiveName];
-      if (dwarfInfo) {
-        return this.debugInfoGenerator.createBasicType(
-          dwarfInfo[0],
-          dwarfInfo[1],
-          dwarfInfo[2],
-        );
-      }
-      if (primitiveName === "void") {
-        return 0;
-      }
-    }
-
-    // Fallback using resolvedName (for non-BasicTypes or unresolved aliases)
-    const resolvedDwarfInfo = DWARF_BASIC_TYPES[resolvedName];
-    if (resolvedDwarfInfo) {
-      return this.debugInfoGenerator.createBasicType(
-        resolvedDwarfInfo[0],
-        resolvedDwarfInfo[1],
-        resolvedDwarfInfo[2],
-      );
-    }
-    if (resolvedName === "void") {
-      return 0;
-    }
-
-    // Function Types (Raw Pointers)
-    if (type.kind === "FunctionType") {
-      // Treat as void* for now in debug info
-      return this.debugInfoGenerator.createPointerType(0, pointerBits);
-    }
-
-    // Lambda Types (Closures)
-    if (type.kind === "LambdaType") {
-      const voidPtrId = this.debugInfoGenerator.createPointerType(
-        0,
-        pointerBits,
-      );
-      const fileId = this.debugInfoGenerator.getFileNodeId(
-        this.currentFilePath,
-      );
-
-      // Create members for { i8*, i8* }
-      const funcMember = this.debugInfoGenerator.createMemberType(
-        "func_ptr",
-        fileId,
-        0,
-        pointerBits,
-        0,
-        voidPtrId,
-      );
-      const envMember = this.debugInfoGenerator.createMemberType(
-        "env_ptr",
-        fileId,
-        0,
-        pointerBits,
-        pointerBits,
-        voidPtrId,
-      );
-
-      const lambdaType = type as AST.LambdaTypeNode;
-      const retName = this.resolveType(lambdaType.returnType);
-      const paramNames = lambdaType.paramTypes
-        .map((p) => this.resolveType(p))
-        .join("_");
-      const closureName = `Closure_${retName}_${paramNames}`.replace(
-        /[^a-zA-Z0-9_]/g,
-        "_",
-      );
-
-      return this.debugInfoGenerator.createStructType(
-        closureName,
-        pointerBits * 2,
-        fileId,
-        0,
-        [funcMember, envMember],
-      );
-    }
-
-    // Arrays
-    if (
-      type.kind === "BasicType" &&
-      type.arrayDimensions &&
-      type.arrayDimensions.length > 0
-    ) {
-      const size = type.arrayDimensions[0];
-      if (size === null) {
-        // Dynamic array / Slice
-        // Struct { data: T*, len: i64 }
-
-        // Element type (rest of dimensions)
-        let elementTypeNode: AST.BasicTypeNode;
-        if (type.arrayDimensions.length > 1) {
-          elementTypeNode = {
-            ...type,
-            arrayDimensions: type.arrayDimensions.slice(1),
-          };
-        } else {
-          elementTypeNode = {
-            ...type,
-            arrayDimensions: [],
-          };
-        }
-
-        const elementTypeId = this.getDwarfTypeId(elementTypeNode, depth + 1);
-        const ptrTypeId = this.debugInfoGenerator.createPointerType(
-          elementTypeId,
-          pointerBits,
-        );
-        const i64TypeId = this.debugInfoGenerator.createBasicType(
-          "long",
-          64,
-          5,
-        );
-
-        const fileId = this.debugInfoGenerator.getFileNodeId(
-          this.currentFilePath,
-        );
-
-        const sliceLayout = this.getTypeLayout(type);
-        // Create members
-        const dataMember = this.debugInfoGenerator.createMemberType(
-          "data",
-          fileId,
-          0,
-          pointerBits,
-          0,
-          ptrTypeId,
-        );
-        const lenMember = this.debugInfoGenerator.createMemberType(
-          "len",
-          fileId,
-          0,
-          64,
-          sliceLayout.offsets![1]! * 8,
-          i64TypeId,
-        );
-
-        // Use a safe name for the slice type
-        const elementTypeName = this.resolveType(elementTypeNode).replace(
-          /[^a-zA-Z0-9_]/g,
-          "_",
-        );
-
-        return this.debugInfoGenerator.createStructType(
-          `slice_${elementTypeName}`,
-          sliceLayout.size * 8,
-          fileId,
-          0,
-          [dataMember, lenMember],
-        );
-      }
-
-      // Element type
-      let elementTypeNode: AST.BasicTypeNode;
-      if (type.arrayDimensions.length > 1) {
-        elementTypeNode = {
-          ...type,
-          arrayDimensions: type.arrayDimensions.slice(1),
-        };
-      } else {
-        elementTypeNode = {
-          ...type,
-          arrayDimensions: [],
-        };
-      }
-
-      const elementTypeId = this.getDwarfTypeId(elementTypeNode, depth + 1);
-      const elementSizeInBits = this.getTypeSizeInBits(elementTypeNode);
-      const sizeInBits = size! * elementSizeInBits;
-      const alignInBits = this.getTypeLayout(elementTypeNode).alignment * 8;
-
-      return this.debugInfoGenerator.createArrayType(
-        size!,
-        elementTypeId,
-        sizeInBits,
-        alignInBits,
-      );
-    }
-
-    // Structs
-    if (type.kind === "BasicType") {
-      const structDecl = this.structMap.get(type.name);
-      if (structDecl) {
-        // Check if we already created this struct type to avoid recursion
-        // DebugInfoGenerator caches by name, but we need to compute elements.
-        // We can use a placeholder or forward declaration if needed, but for now let's just compute.
-
-        // We need to compute fields.
-        let fields = this.getAllStructFields(structDecl);
-        let structName = structDecl.name;
-
-        // Handle generics
-        if (
-          type.genericArgs &&
-          type.genericArgs.length > 0 &&
-          structDecl.genericParams
-        ) {
-          const typeMap = new Map<string, AST.TypeNode>();
-          for (let i = 0; i < structDecl.genericParams.length; i++) {
-            if (i < type.genericArgs.length) {
-              typeMap.set(
-                structDecl.genericParams[i]!.name,
-                type.genericArgs[i]!,
-              );
-            }
-          }
-
-          fields = fields.map((field) => ({
-            ...field,
-            type: this.substituteType(field.type, typeMap),
-          }));
-
-          // Update struct name for DWARF to avoid collision with generic template
-          const argNames = type.genericArgs
-            .map((arg) => this.mangleType(arg))
-            .join("_");
-          structName = `${structDecl.name}_${argNames}`;
-        }
-
-        // Check cache to avoid recursion
-        if (this.debugInfoGenerator.hasType(`struct:${structName}`)) {
-          return this.debugInfoGenerator.getType(`struct:${structName}`)!;
-        }
-
-        const fileId = this.debugInfoGenerator.getFileNodeId(
-          structDecl.location.file,
-        );
-
-        // Create Forward Declaration to handle recursion
-        this.debugInfoGenerator.createForwardDecl(
-          "DW_TAG_structure_type",
-          structName,
-          fileId,
-          structDecl.location?.startLine || 0,
-        );
-
-        const elements: number[] = [];
-        let offset = 0;
-
-        const layout = this.getTypeLayout(type);
-        const hiddenFields =
-          (layout.offsets?.length ?? fields.length) - fields.length;
-        for (let i = 0; i < fields.length; i++) {
-          const field = fields[i]!;
-          const fieldTypeId = this.getDwarfTypeId(field.type, depth + 1);
-          const size = this.getTypeSizeInBits(field.type);
-          offset = layout.offsets![i + hiddenFields]! * 8;
-
-          const memberId = this.debugInfoGenerator.createMemberType(
-            field.name,
-            fileId,
-            field.location?.startLine || 0,
-            size,
-            offset,
-            fieldTypeId,
-          );
-          elements.push(memberId);
-        }
-
-        return this.debugInfoGenerator.createStructType(
-          structName,
-          layout.size * 8, // Includes tail padding and the hidden vtable.
-          fileId,
-          structDecl.location?.startLine || 0,
-          elements,
-          true, // Force update
-        );
-      }
-    }
-
-    // Tuples
-    if (type.kind === "TupleType") {
-      const tupleType = type as AST.TupleTypeNode;
-      const elements: number[] = [];
-      const layout = this.getTypeLayout(type);
-      const fileId = this.debugInfoGenerator.getFileNodeId(
-        this.currentFilePath,
-      );
-
-      for (let i = 0; i < tupleType.types.length; i++) {
-        const fieldType = tupleType.types[i]!;
-        const fieldTypeId = this.getDwarfTypeId(fieldType, depth + 1);
-        const fieldSize = this.getTypeSizeInBits(fieldType);
-
-        const memberId = this.debugInfoGenerator.createMemberType(
-          `_${i}`,
-          fileId,
-          0,
-          fieldSize,
-          layout.offsets![i]! * 8,
-          fieldTypeId,
-        );
-        elements.push(memberId);
-      }
-
-      return this.debugInfoGenerator.createStructType(
-        `tuple_${elements.length}`, // Simplified name
-        layout.size * 8,
-        fileId,
-        0,
-        elements,
-      );
-    }
-
-    // Enums
-    if (type.kind === "BasicType") {
-      let enumDecl = this.enumDeclMap.get(type.name);
-
-      // Try to use resolved declaration if name lookup failed
-      if (
-        !enumDecl &&
-        type.resolvedDeclaration &&
-        type.resolvedDeclaration.kind === "EnumDecl"
-      ) {
-        enumDecl = type.resolvedDeclaration as AST.EnumDecl;
-      }
-
-      // Fallback: try stripping namespace
-      if (!enumDecl && type.name.includes(".")) {
-        const parts = type.name.split(".");
-        const simpleName = parts[parts.length - 1]!;
-        enumDecl = this.enumDeclMap.get(simpleName);
-      }
-
-      if (enumDecl) {
-        const fileId = this.debugInfoGenerator.getFileNodeId(
-          enumDecl.location.file,
-        );
-
-        let enumName = enumDecl.name;
-        let maxSize = 0;
-
-        // Handle generics
-        if (
-          type.genericArgs &&
-          type.genericArgs.length > 0 &&
-          enumDecl.genericParams
-        ) {
-          const argNames = type.genericArgs
-            .map((arg) => this.mangleType(arg))
-            .join("_");
-          enumName = `${enumDecl.name}_${argNames}`;
-
-          // Check cache to avoid recursion
-          if (this.debugInfoGenerator.hasType(`struct:${enumName}`)) {
-            return this.debugInfoGenerator.getType(`struct:${enumName}`)!;
-          }
-
-          // No forward declaration needed for Enums as we erase payload to bytes
-          // and don't reference the type recursively in the DWARF structure.
-
-          const i32TypeId = this.debugInfoGenerator.createBasicType(
-            "int",
-            32,
-            5,
-          );
-          const i8TypeId = this.debugInfoGenerator.createBasicType(
-            "char",
-            8,
-            8,
-          );
-
-          // Calculate payload size
-          let payloadSize = 0;
-          if (this.enumDataSizes.has(enumName)) {
-            payloadSize = this.enumDataSizes.get(enumName)!;
-          } else {
-            // Substitute types to calculate size
-            const typeMap = new Map<string, AST.TypeNode>();
-            const basicType = type as AST.BasicTypeNode;
-            for (let i = 0; i < enumDecl.genericParams.length; i++) {
-              if (i < basicType.genericArgs.length) {
-                typeMap.set(
-                  enumDecl.genericParams[i]!.name,
-                  basicType.genericArgs[i]!,
-                );
-              }
-            }
-
-            const substitutedDecl: AST.EnumDecl = {
-              ...enumDecl,
-              variants: enumDecl.variants.map((v) => {
-                if (!v.dataType) return v;
-                if (v.dataType.kind === "EnumVariantTuple") {
-                  return {
-                    ...v,
-                    dataType: {
-                      ...v.dataType,
-                      types: v.dataType.types.map((t) =>
-                        this.substituteType(t, typeMap),
-                      ),
-                    },
-                  };
-                } else if (v.dataType.kind === "EnumVariantStruct") {
-                  return {
-                    ...v,
-                    dataType: {
-                      ...v.dataType,
-                      fields: v.dataType.fields.map((f) => ({
-                        ...f,
-                        type: this.substituteType(f.type, typeMap),
-                      })),
-                    },
-                  };
-                }
-                return v;
-              }),
-            };
-
-            payloadSize = this.calculateEnumMaxSize(substitutedDecl);
-            this.enumDataSizes.set(enumName, payloadSize);
-          }
-
-          const elements: number[] = [];
-          const tagMember = this.debugInfoGenerator.createMemberType(
-            "tag",
-            fileId,
-            enumDecl.location.startLine,
-            32,
-            0,
-            i32TypeId,
-          );
-          elements.push(tagMember);
-
-          if (payloadSize > 0) {
-            const payloadArrayTypeId = this.debugInfoGenerator.createArrayType(
-              payloadSize,
-              i8TypeId,
-              payloadSize * 8,
-              8,
-            );
-
-            // Payload offset includes padding required by its alignment.
-            const payloadMember = this.debugInfoGenerator.createMemberType(
-              "payload",
-              fileId,
-              enumDecl.location.startLine,
-              payloadSize * 8,
-              this.getTypeLayout(type).offsets![1]! * 8,
-              payloadArrayTypeId,
-            );
-            elements.push(payloadMember);
-          }
-
-          return this.debugInfoGenerator.createStructType(
-            enumName,
-            this.getTypeSizeInBits(type),
-            fileId,
-            enumDecl.location.startLine,
-            elements,
-          );
-        }
-        // Non-generic
-        if (this.debugInfoGenerator.hasType(`struct:${enumName}`)) {
-          return this.debugInfoGenerator.getType(`struct:${enumName}`)!;
-        }
-
-        // No forward declaration needed for Enums
-
-        let size = this.enumDataSizes.get(type.name);
-        if (size === undefined) {
-          size = this.calculateEnumMaxSize(enumDecl);
-          this.enumDataSizes.set(type.name, size);
-        }
-        maxSize = size;
-
-        // Create DWARF struct
-        // Tag plus aligned payload storage; expose payload bytes in DWARF.
-        const elements: number[] = [];
-
-        // Tag (i32)
-        const intTypeId = this.debugInfoGenerator.createBasicType("int", 32, 5);
-        const tagMember = this.debugInfoGenerator.createMemberType(
-          "tag",
-          fileId,
-          enumDecl.location.startLine,
-          32,
-          0,
-          intTypeId,
-        );
-        elements.push(tagMember);
-
-        // Data (array of i8) - only if maxSize > 0
-        if (maxSize > 0) {
-          const u8TypeId = this.debugInfoGenerator.createBasicType(
-            "unsigned char",
-            8,
-            8,
-          );
-          const arrayTypeId = this.debugInfoGenerator.createArrayType(
-            maxSize,
-            u8TypeId,
-            maxSize * 8,
-            8,
-          );
-
-          const dataMember = this.debugInfoGenerator.createMemberType(
-            "data",
-            fileId,
-            enumDecl.location.startLine,
-            maxSize * 8,
-            this.getTypeLayout(type).offsets![1]! * 8,
-            arrayTypeId,
-          );
-          elements.push(dataMember);
-        }
-
-        const totalSize = this.getTypeSizeInBits(type);
-
-        return this.debugInfoGenerator.createStructType(
-          enumName,
-          totalSize,
-          fileId,
-          enumDecl.location.startLine,
-          elements,
-          false, // No forward declaration to overwrite
-        );
-      }
-    }
-
-    // Anything else (e.g. built-in structs such as `Any`) gets an opaque
-    // type of the right size: a variable typed `null` crashes clang.
-    let sizeInBits = 0;
-    try {
-      sizeInBits = this.getTypeSizeInBits(type);
-    } catch {
-      sizeInBits = 0;
-    }
-    return this.debugInfoGenerator.createStructType(
-      resolvedName.replace(/^%struct\./, "").replace(/[^a-zA-Z0-9_]/g, "_"),
-      sizeInBits,
-      this.debugInfoGenerator.getFileNodeId(this.currentFilePath),
-      0,
-      [],
+    return this.debugTypes.describe(
+      this.currentTypeMap.size > 0
+        ? this.substituteType(type, this.currentTypeMap)
+        : type,
     );
   }
 
-  protected getTypeIdFromNode(type: AST.TypeNode): number {
-    const typeName = this.resolveType(type); // Get LLVM type name as key
+  /**
+   * Tells debuggers where a variable of the current scope is stored.
+   * `argument` is the number of a parameter. Storage that holds the address of
+   * the variable instead of its value is marked with `indirect`.
+   */
+  protected describeLocal(
+    variable: {
+      name: string;
+      llvmType: string;
+      address: string;
+      type: AST.TypeNode;
+      location: SourceLocation;
+    },
+    { argument, indirect }: { argument?: number; indirect?: boolean } = {},
+  ): void {
+    if (!this.generateDwarf || this.currentSubprogramId === -1) return;
+    const { name, llvmType, address, type, location } = variable;
+    const line = location.startLine;
+    const id = this.debugInfoGenerator.createLocalVariable({
+      name,
+      argument,
+      fileId: this.debugInfoGenerator.getFileNodeId(
+        location.file || this.currentFilePath,
+      ),
+      line,
+      typeId: this.getDwarfTypeId(type),
+      scopeId: this.currentDebugScopeId,
+    });
+    const locationId = this.debugInfoGenerator.createLocation(
+      line,
+      location.startColumn || 0,
+      this.currentDebugScopeId,
+    );
+    this.emit(
+      `  call void @llvm.dbg.declare(metadata ${llvmType}* ${address}, metadata !${id}, metadata !DIExpression(${indirect ? "DW_OP_deref" : ""})), !dbg !${locationId}`,
+    );
+  }
 
-    // Primitives
-    if (typeName === "i32") return 1;
-    if (typeName === "i1") return 2;
-    if (typeName === "double") return 3;
-    if (typeName === "i8*") return 4;
-
-    if (!this.typeIdMap.has(typeName)) {
-      this.typeIdMap.set(typeName, this.nextTypeId++);
+  /**
+   * Runs `generate` with a debugger scope of its own, so that a debugger
+   * knows which of several variables with one name is meant at each place.
+   */
+  protected withDebugScope<T>(location: SourceLocation, generate: () => T): T {
+    if (!this.generateDwarf || this.currentSubprogramId === -1)
+      return generate();
+    const outer = this.currentDebugScopeId;
+    this.currentDebugScopeId = this.debugInfoGenerator.createLexicalBlock(
+      outer,
+      this.debugInfoGenerator.getFileNodeId(
+        location.file || this.currentFilePath,
+      ),
+      location.startLine,
+      location.startColumn || 0,
+    );
+    try {
+      return generate();
+    } finally {
+      this.currentDebugScopeId = outer;
     }
-    return this.typeIdMap.get(typeName)!;
+  }
+
+  /** Describes the types that debug information mentions by name so far. */
+  protected completeDebugTypes(): boolean {
+    return this.generateDwarf && (this.debugTypes?.complete() ?? false);
+  }
+
+  private createDebugTypes(): DebugTypes {
+    return new DebugTypes(this.debugInfoGenerator, {
+      alias: (name) => this.typeAliasMap.get(name),
+      struct: (name) => this.structMap.get(name),
+      enum: (name) => this.enumDeclMap.get(name),
+      currentFile: () => this.currentFilePath,
+      llvmType: (type) => this.resolveType(type),
+      llvmBody: (name) => {
+        const body = this.findLlvmTypeBody(name);
+        return body === "opaque" ? undefined : body;
+      },
+      layout: (llvmType) => this.getLayoutCalculator().get(llvmType),
+      structFields: (decl) => this.getAllStructFields(decl),
+      substitute: (type, typeMap) =>
+        typeMap.size > 0 ? this.substituteType(type, typeMap) : type,
+      mangle: (types) => this.mangleTypeList(types),
+    });
+  }
+
+  protected getTypeIdFromNode(type: AST.TypeNode): number {
+    const llvmType = this.resolveType(type);
+    // A clause handles exactly its own type. Named types have their own LLVM
+    // name; scalars, pointers to them and callables that differ only in the
+    // source language, such as int and uint, share an LLVM type.
+    const key = llvmType.startsWith("%")
+      ? llvmType
+      : this.mangleType(this.resolveInstantiatedValueType(type));
+    let id = this.typeIdMap.get(key);
+    if (id === undefined) {
+      id = this.nextTypeId++;
+      this.typeIdMap.set(key, id);
+    }
+    // Thrown aggregates travel in a heap box; the tag lets every handler,
+    // including catch-alls, release it.
+    return this.isBoxedException(llvmType) ? id | BOXED_EXCEPTION_TYPE : id;
+  }
+
+  /**
+   * Structs, enums and fat pointers do not fit the 64-bit exception slot, so
+   * a throw carries them in a heap box. Pointers and scalars travel directly.
+   */
+  protected isBoxedException(llvmType: string): boolean {
+    return /^[%{]/.test(llvmType) && !llvmType.endsWith("*");
   }
 
   protected getAllStructFields(decl: AST.StructDecl): AST.StructField[] {
@@ -1143,9 +677,23 @@ export abstract class TypeGenerator extends StructEnumGenerator {
       // Check for type aliases
       if (this.typeAliasMap.has(type.name)) {
         const aliasDecl = this.typeAliasMap.get(type.name)!;
-        // Only resolve non-generic aliases here to avoid complexity with generic args substitution in mangling
-        if (!aliasDecl.genericParams || aliasDecl.genericParams.length === 0) {
-          const aliasedMangled = this.mangleType(aliasDecl.type);
+        const parameters = aliasDecl.genericParams ?? [];
+        // A generic alias is mangled as the type it stands for with its
+        // arguments, so `Twin<int>` and `Pair<int, int>` name one LLVM type.
+        if (parameters.length === type.genericArgs.length) {
+          const aliased =
+            parameters.length === 0
+              ? aliasDecl.type
+              : this.substituteType(
+                  aliasDecl.type,
+                  new Map(
+                    parameters.map((parameter, index) => [
+                      parameter.name,
+                      type.genericArgs[index]!,
+                    ]),
+                  ),
+                );
+          const aliasedMangled = this.mangleType(aliased);
 
           // Add pointers and arrays from the current usage
           let suffix = "";
@@ -1167,6 +715,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
           name = "u32";
           break;
         case "float":
+        case "f64":
           name = "double";
           break;
         case "bool":
@@ -1590,9 +1139,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
           // Apply diff to baseTypeStr
           let llvmType = baseTypeStr;
           if (ptrDiff > 0) {
-            for (let i = 0; i < ptrDiff; i++) {
-              llvmType += "*";
-            }
+            llvmType = this.addPointerLevels(llvmType, aliasTarget, ptrDiff);
           } else if (ptrDiff < 0) {
             for (let i = 0; i < -ptrDiff; i++) {
               if (llvmType.endsWith("*")) {
@@ -1622,14 +1169,12 @@ export abstract class TypeGenerator extends StructEnumGenerator {
             );
           }
 
-          let mappedLlvmType = this.resolveType(mapped);
-
-          for (let i = 0; i < basicType.pointerDepth; i++) {
-            mappedLlvmType += "*";
-          }
-
           return this.applyArrayDimensions(
-            mappedLlvmType,
+            this.addPointerLevels(
+              this.resolveType(mapped),
+              mapped,
+              basicType.pointerDepth,
+            ),
             basicType.arrayDimensions,
           );
         }
@@ -1650,25 +1195,24 @@ export abstract class TypeGenerator extends StructEnumGenerator {
                 );
               }
               const substituted = this.substituteType(aliasDecl.type, typeMap);
-              let substitutedLlvmType = this.resolveType(substituted);
-
-              for (let i = 0; i < basicType.pointerDepth; i++) {
-                substitutedLlvmType += "*";
-              }
               return this.applyArrayDimensions(
-                substitutedLlvmType,
+                this.addPointerLevels(
+                  this.resolveType(substituted),
+                  substituted,
+                  basicType.pointerDepth,
+                ),
                 basicType.arrayDimensions,
               );
             }
           }
 
           // Non-generic alias or generic alias used without args (if allowed/resolved)
-          let aliasLlvmType = this.resolveType(aliasDecl.type);
-          for (let i = 0; i < basicType.pointerDepth; i++) {
-            aliasLlvmType += "*";
-          }
           return this.applyArrayDimensions(
-            aliasLlvmType,
+            this.addPointerLevels(
+              this.resolveType(aliasDecl.type),
+              aliasDecl.type,
+              basicType.pointerDepth,
+            ),
             basicType.arrayDimensions,
           );
         }
@@ -1967,7 +1511,16 @@ export abstract class TypeGenerator extends StructEnumGenerator {
         type.resolvedDeclaration?.kind === "TypeAlias"
           ? type.resolvedDeclaration
           : this.typeAliasMap.get(type.name);
-      if (!alias || visiting.has(alias)) return type;
+      if (!alias) {
+        if (type.genericArgs.length === 0) return type;
+        return {
+          ...type,
+          genericArgs: type.genericArgs.map((argument) =>
+            this.resolveInstantiatedValueType(argument, visiting),
+          ),
+        };
+      }
+      if (visiting.has(alias)) return type;
       const argumentsMap = new Map<string, AST.TypeNode>();
       alias.genericParams.forEach((parameter, index) => {
         const argument = type.genericArgs[index];
@@ -2098,6 +1651,12 @@ export abstract class TypeGenerator extends StructEnumGenerator {
         return false;
       });
     }
+
+    this.rejectSpecArgumentWithOtherTable(
+      baseStruct.genericParams,
+      genericArgs,
+      baseStruct.location,
+    );
 
     // 1. Mangle Name
     const argNames = genericArgs
@@ -2244,7 +1803,7 @@ export abstract class TypeGenerator extends StructEnumGenerator {
 
       // Compute vtable layout for the instantiated struct
       // This handles generic inheritance correctly by resolving parent types
-      this.computeVTableLayout(mangledName);
+      this.computeVTableLayout(mangledName, baseStruct.name);
 
       this.generateStruct(instantiatedStruct, mangledName);
 
@@ -2521,6 +2080,40 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     return `${baseName}_${argNames}`;
   }
 
+  /**
+   * A `*Spec` converts only to its first parents, whose methods lead its
+   * table (R-SPEC-4). Code generic over `T: Parent` may convert `*T` to
+   * `*Parent`, so `T` cannot be a spec that has `Parent` in another position.
+   * The checker rejects that argument directly; this catches one forwarded
+   * from a function constrained by the child spec.
+   */
+  private rejectSpecArgumentWithOtherTable(
+    params: readonly AST.GenericParam[],
+    args: readonly AST.TypeNode[],
+    location: AST.ASTNode["location"],
+  ): void {
+    params.forEach((param, index) => {
+      const arg = args[index];
+      if (!param.constraint || arg?.kind !== "BasicType") return;
+      const wanted = this.getSpecDeclarationForType(param.constraint);
+      const given = this.getSpecDeclarationForType(arg);
+      if (!wanted || !given || arg.pointerDepth > 0) return;
+      const seen = new Set<AST.SpecDecl>();
+      let spec: AST.SpecDecl | undefined = given;
+      while (spec && spec !== wanted && !seen.has(spec)) {
+        seen.add(spec);
+        const first: AST.TypeNode | undefined = spec.extends[0];
+        spec = first && this.getSpecDeclarationForType(first);
+      }
+      if (spec === wanted) return;
+      throw new CompilerError(
+        `Spec '${given.name}' cannot be the type argument '${param.name}', constrained by '${wanted.name}'`,
+        `'*${given.name}' does not convert to '*${wanted.name}', which is not its first parent. Pass the implementing struct instead.`,
+        location,
+      );
+    });
+  }
+
   protected resolveMonomorphizedFunction(
     decl: AST.FunctionDecl,
     genericArgs: AST.TypeNode[],
@@ -2530,6 +2123,12 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     // 1. Substitute generic args in case they are also generic
     const concreteArgs = genericArgs.map((arg) =>
       this.substituteType(arg, this.currentTypeMap),
+    );
+
+    this.rejectSpecArgumentWithOtherTable(
+      decl.genericParams,
+      concreteArgs,
+      decl.location,
     );
 
     // 2. Create Instance Map
@@ -2607,98 +2206,5 @@ export abstract class TypeGenerator extends StructEnumGenerator {
     map: Map<string, AST.TypeNode>,
   ): AST.TypeNode {
     return TypeSubstitution.substituteType(type, map);
-  }
-
-  protected emitParentDestroy(
-    parentStruct: AST.StructDecl,
-    currentMethod: AST.FunctionDecl,
-  ) {
-    // Find parent type
-    let parentType: AST.TypeNode | undefined;
-    if (parentStruct.inheritanceList) {
-      for (const t of parentStruct.inheritanceList) {
-        if (t.kind === "BasicType") {
-          // Check if it is a struct (skip Specs)
-          if (
-            this.structMap.has(t.name) ||
-            (t.resolvedDeclaration &&
-              t.resolvedDeclaration.kind === "StructDecl")
-          ) {
-            parentType = t;
-            break;
-          }
-        }
-      }
-    }
-
-    if (!parentType) return;
-
-    // Resolve parent type name
-    const parentTypeName = this.resolveType(parentType);
-
-    // Extract struct name
-    let structName = parentTypeName;
-    if (structName.startsWith("%struct.")) {
-      structName = structName.substring(8);
-    }
-    while (structName.endsWith("*")) {
-      structName = structName.slice(0, -1);
-    }
-
-    const destroyMethodName = `${structName}_destroy`;
-
-    // Get 'this' parameter (first parameter)
-    const thisParamName = currentMethod.params[0]!.name;
-    const thisPtrAddr = this.localPointers.get(thisParamName);
-
-    if (!thisPtrAddr) {
-      // Should not happen if generateFunction set it up
-      throw new CompilerError(
-        "Could not find 'this' pointer for parent destroy call",
-        "Internal compiler error.",
-        currentMethod.location,
-      );
-    }
-
-    const thisType = this.resolveType(
-      (currentMethod.resolvedType as AST.FunctionTypeNode).paramTypes[0]!,
-    );
-    const thisPtr = this.newRegister();
-    this.emit(`  ${thisPtr} = load ${thisType}, ${thisType}* ${thisPtrAddr}`);
-
-    // Bitcast to parent pointer type
-    const parentPtrType = parentTypeName + "*";
-    const casted = this.newRegister();
-    this.emit(
-      `  ${casted} = bitcast ${thisType} ${thisPtr} to ${parentPtrType}`,
-    );
-
-    // Call parent destroy
-    let callName = destroyMethodName;
-    let shouldCall = true;
-
-    // Try to find the parent struct and its destroy method to get the correct mangled name
-    const parentDecl = this.structMap.get(structName);
-    if (parentDecl) {
-      const destroyMethod = parentDecl.members.find(
-        (m) => m.kind === "FunctionDecl" && m.name === "destroy",
-      ) as AST.FunctionDecl | undefined;
-
-      if (!destroyMethod) {
-        shouldCall = false;
-      } else if (
-        destroyMethod.resolvedType &&
-        destroyMethod.resolvedType.kind === "FunctionType"
-      ) {
-        callName = this.getMangledName(
-          destroyMethodName,
-          destroyMethod.resolvedType,
-        );
-      }
-    }
-
-    if (shouldCall) {
-      this.emit(`  call void @${callName}(${parentPtrType} ${casted})`);
-    }
   }
 }

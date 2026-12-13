@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-cron",
+  "version": "0.1.0",
+  "archiveFile": "bpl-cron-0.1.0.tgz",
+  "archiveSha256": "cdb81857f0bc933c7f87d04b25ca6c7f7c6342607ccbdcc2bfe7addbb98b4da9",
+  "packageHash": "4cd6404a2a6b17d713c3f1437f246b48550a37a8ccb2d561db9a4ba87b831a59",
+  "sizeBytes": 6536,
+  "createdAt": "2026-12-10T15:26:04.773Z",
+  "manifest": {
+    "name": "bpl-cron",
+    "version": "0.1.0",
+    "description": "Cron expressions as Laravel's scheduler reads them (dragonmantank/cron-expression)",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

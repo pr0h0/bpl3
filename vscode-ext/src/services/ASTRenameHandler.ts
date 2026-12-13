@@ -328,6 +328,11 @@ export class ASTRenameHandler {
   /** Exported names need workspace-wide edits, even from their defining file. */
   private isExportedRenameTarget(node: AST.ASTNode, filePath: string): boolean {
     const symbol = this.analyzeSymbol(node, filePath);
+    if (symbol?.type === "spec-method")
+      return this.isSpecReachableFromExports(
+        symbol.node as AST.SpecMethod,
+        filePath,
+      );
     if (!symbol || symbol.scope !== "global") return false;
     const name = this.getSymbolName(symbol.node);
     return (
@@ -342,6 +347,53 @@ export class ASTRenameHandler {
     );
   }
 
+  /**
+   * Whether an exported declaration names the spec of `method`, directly or
+   * through other declarations of the file. Another module may then implement
+   * the method or call it, also when the spec itself is not exported.
+   */
+  private isSpecReachableFromExports(
+    method: AST.SpecMethod,
+    filePath: string,
+  ): boolean {
+    const statements =
+      this.astResolver.getCachedAST(filePath)?.statements ?? [];
+    const spec = statements.find(
+      (statement): statement is AST.SpecDecl =>
+        statement.kind === "SpecDecl" &&
+        (statement as AST.SpecDecl).methods.includes(method),
+    );
+    const source = this.astResolver.getSource(filePath);
+    if (!spec || source === null) return true;
+    const document = TextDocument.create(filePath, "bpl", 0, source);
+    const declarations = new Map<string, AST.ASTNode[]>();
+    const reached = new Set<string>();
+    for (const statement of statements) {
+      if (statement.kind === "Export") {
+        for (const item of statement.items) reached.add(item.name);
+      } else if ("name" in statement && typeof statement.name === "string") {
+        const same = declarations.get(statement.name) ?? [];
+        declarations.set(statement.name, [...same, statement]);
+      }
+    }
+    // A set visits the names added while it is iterated.
+    for (const name of reached) {
+      for (const { location } of declarations.get(name) ?? []) {
+        const text = document.getText(
+          Range.create(
+            location.startLine - 1,
+            location.startColumn - 1,
+            location.endLine - 1,
+            location.endColumn - 1,
+          ),
+        );
+        for (const [word] of text.matchAll(/[A-Za-z_]\w*/g))
+          if (declarations.has(word)) reached.add(word);
+      }
+    }
+    return reached.has(spec.name);
+  }
+
   private isValidRenameIdentifier(name: string): boolean {
     return (
       /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
@@ -349,13 +401,25 @@ export class ASTRenameHandler {
     );
   }
 
-  /** Map declarations and uses to their owning match-arm binding. */
-  private patternOwners(
+  /** Map declarations and uses to their match-arm binding or lambda parameter. */
+  private bindingOwners(
     ast: AST.ASTNode,
     name: string,
-  ): Map<AST.ASTNode, AST.Pattern> {
-    const owners = new Map<AST.ASTNode, AST.Pattern>();
+  ): Map<AST.ASTNode, AST.Pattern | AST.LambdaParameter> {
+    const owners = new Map<AST.ASTNode, AST.Pattern | AST.LambdaParameter>();
     const visit = (node: AST.ASTNode): void => {
+      if (node.kind === "LambdaExpression") {
+        const lambda = node as AST.LambdaExpr;
+        const parameter = lambda.params.find((param) => param.name === name);
+        if (parameter) {
+          owners.set(parameter, parameter);
+          for (const reference of collectUnshadowedValueReferences(
+            lambda.body,
+            name,
+          ))
+            owners.set(reference, parameter);
+        }
+      }
       if (node.kind === "Match") {
         for (const arm of (node as AST.MatchExpr).arms) {
           const bindings: AST.Pattern[] = [];
@@ -406,18 +470,22 @@ export class ASTRenameHandler {
     const ast = this.astResolver.getCachedAST(filePath);
     const name = this.getSymbolName(node);
     if (!ast || !name) return [];
-    const owners = this.patternOwners(ast, name);
+    const owners = this.bindingOwners(ast, name);
     const owner = owners.get(node);
     if (owner) {
-      if (owner.kind !== "PatternIdentifier") return [];
+      if (
+        owner.kind !== "PatternIdentifier" &&
+        owner.kind !== "LambdaParameter"
+      )
+        return [];
       return [...owners].flatMap(([reference, binding]) => {
         const range =
           binding === owner ? this.getNodeRange(reference, document) : null;
         return range ? [Location.create(document.uri, range)] : [];
       });
     }
-    // Legacy collectors must never attribute pattern declarations or uses to
-    // an outer local, parameter or catch binding with the same spelling.
+    // Legacy collectors must never attribute these declarations or uses to an
+    // outer local, parameter or catch binding with the same spelling.
     const key = (range: Range): string =>
       `${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`;
     const patternRanges = new Set(
@@ -1437,10 +1505,11 @@ export class ASTRenameHandler {
 
     const patternName = this.getSymbolName(node);
     const patternOwner = patternName
-      ? this.patternOwners(ast, patternName).get(node)
+      ? this.bindingOwners(ast, patternName).get(node)
       : undefined;
     if (patternOwner) {
-      return patternOwner.kind === "PatternIdentifier"
+      return patternOwner.kind === "PatternIdentifier" ||
+        patternOwner.kind === "LambdaParameter"
         ? {
             type: "pattern-binding",
             scope: "function",
@@ -1998,6 +2067,7 @@ export class ASTRenameHandler {
       node.kind === "EnumDecl" ||
       node.kind === "VariableDecl" ||
       node.kind === "Parameter" ||
+      node.kind === "LambdaParameter" ||
       node.kind === "PatternIdentifier"
     );
   }
@@ -2155,9 +2225,28 @@ export class ASTRenameHandler {
           : tokens.findIndex((token) => token.type === keyword);
       if (keyword !== undefined && anchor < 0) return null;
       // Comments, attributes and declaration modifiers are not name tokens.
-      const nameToken = tokens
-        .slice(anchor + 1)
-        .find((candidate) => candidate.type === TokenType.Identifier);
+      // An attribute list such as `@[noalias]` before a parameter holds
+      // identifiers of its own, so skip each `@[ ... ]` group.
+      let nameToken: (typeof tokens)[number] | undefined;
+      for (let at = anchor + 1; at < tokens.length; at++) {
+        const candidate = tokens[at]!;
+        if (
+          candidate.lexeme === "@" &&
+          tokens[at + 1]?.type === TokenType.LeftBracket
+        ) {
+          let depth = 0;
+          for (at++; at < tokens.length; at++) {
+            if (tokens[at]!.type === TokenType.LeftBracket) depth++;
+            if (tokens[at]!.type === TokenType.RightBracket && --depth === 0)
+              break;
+          }
+          continue;
+        }
+        if (candidate.type === TokenType.Identifier) {
+          nameToken = candidate;
+          break;
+        }
+      }
       if (!nameToken || nameToken.lexeme !== name) return null;
       const line = location.startLine + nameToken.line - 2;
       const character =
@@ -2211,6 +2300,8 @@ export class ASTRenameHandler {
       }
       case "Parameter":
         return (node as AST.Parameter).name;
+      case "LambdaParameter":
+        return (node as AST.LambdaParameter).name;
       case "PatternIdentifier":
         return (node as AST.PatternIdentifier).name;
       default:

@@ -210,7 +210,7 @@ frame main() ret int {
 }
 ```
 
-**Implementation:** The `as` operator checks the vtable at runtime. If the pointer's actual type matches the target type, it returns the casted pointer; otherwise, it returns `nullptr`.
+**Implementation:** The `as` operator checks the vtable at runtime. If the object is exactly the target type, it returns the casted pointer; otherwise, it returns `nullptr`. Generic arguments count: a `Box<int>` is not a `Box<uint>`. Converting to the pointer's own type or to a parent needs no check and always succeeds.
 
 ### Combining `is` and `as`
 

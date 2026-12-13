@@ -202,7 +202,8 @@ describe("Defer Statement", () => {
     `;
     const ir = compile(source);
 
-    expect(ir).toMatch(/%struct.lambda_.*_ctx = type { i32 }/);
+    // The deferred block captures the outer local's address (R-DEFER-5).
+    expect(ir).toMatch(/%struct.lambda_.*_ctx = type { i32\* }/);
   });
 
   it("should keep deferred loop init declarations from capturing shadowed outer locals", () => {

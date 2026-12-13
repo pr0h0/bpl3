@@ -1,4 +1,5 @@
 import type { AST } from "../..";
+import type { SourceLocation } from "../../common/CompilerError";
 import { codeGenLog } from "../../common/Logger";
 import { BaseCodeGenerator, getDataLayoutForTarget } from "./BaseCodeGenerator";
 import { LLVMTypeLayout, alignTo, type TypeLayout } from "./LLVMTypeLayout";
@@ -28,6 +29,19 @@ const IMPLICITLY_CALLED_METHOD_NAMES = new Set([
   "cleanup",
 ]);
 
+/** What a lambda or deferred block finds in its context argument. */
+export interface LambdaCaptures {
+  name: string;
+  fields: {
+    name: string;
+    type: string;
+    typeNode: AST.TypeNode;
+    location: SourceLocation;
+    byReference?: boolean;
+  }[];
+  releaseOnEntry?: boolean;
+}
+
 export abstract class StructEnumGenerator extends BaseCodeGenerator {
   protected getStructFieldStorageType(field: AST.StructField): AST.TypeNode {
     // Generic storage can need the original callable alias for pointer
@@ -52,11 +66,7 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
   protected abstract generateFunction(
     decl: AST.FunctionDecl,
     parentStruct?: AST.StructDecl | AST.EnumDecl,
-    captureInfo?: {
-      name: string;
-      fields: { name: string; type: string }[];
-      releaseOnEntry?: boolean;
-    },
+    captureInfo?: LambdaCaptures,
   ): void;
 
   protected abstract resolveType(type: AST.TypeNode): string;
@@ -147,7 +157,11 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
       });
   }
 
-  protected computeVTableLayout(name: string): string[] {
+  /**
+   * The vtable entries of struct `name`. An instantiated generic struct is
+   * named as a parent by its declaration, `declaredName`.
+   */
+  protected computeVTableLayout(name: string, declaredName = name): string[] {
     if (this.vtableLayouts.has(name)) return this.vtableLayouts.get(name)!;
 
     const decl = this.structMap.get(name);
@@ -205,7 +219,8 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
         otherDecl.inheritanceList &&
         otherDecl.inheritanceList.some(
           (t) =>
-            t.kind === "BasicType" && (t as AST.BasicTypeNode).name === name,
+            t.kind === "BasicType" &&
+            (t as AST.BasicTypeNode).name === declaredName,
         ),
     );
 
@@ -574,36 +589,42 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
 
   /** Body of a named LLVM type such as `%struct.Point`. */
   protected resolveLlvmTypeBody(name: string): string {
-    {
-      // Prefer the exact emitted representation (aliases, slices and closures
-      // have already been lowered here).
-      const prefix = `${name} = type `;
-      const emitted = this.declarationsOutput.find((line) =>
-        line.startsWith(prefix),
-      );
-      if (emitted) return emitted.slice(prefix.length).trim();
-      if (name.startsWith("%struct.")) {
-        const decl = this.structMap.get(name.slice(8));
-        if (decl) {
-          this.computeVTableLayout(decl.name);
-          const fields = this.getAllStructFields(decl).map((field) =>
-            this.resolveType(field.type),
-          );
-          if (this.vtableLayouts.get(decl.name)?.length) fields.unshift("i8*");
-          return `{ ${fields.length ? fields.join(", ") : "i8"} }`;
-        }
-      }
-      if (name.startsWith("%enum.")) {
-        const decl = this.enumDeclMap.get(name.slice(6));
-        if (decl) {
-          const payload = this.getEnumPayloadLayout(decl);
-          return payload.size
-            ? `{ i32, [${payload.size / payload.alignment} x i${payload.alignment * 8}] }`
-            : "{ i32 }";
-        }
-      }
+    const body = this.findLlvmTypeBody(name);
+    if (body === undefined)
       throw new Error(`Missing LLVM layout declaration: ${name}`);
+    return body;
+  }
+
+  /** Like `resolveLlvmTypeBody`; undefined when nothing defined the type. */
+  protected findLlvmTypeBody(name: string): string | undefined {
+    // Prefer the exact emitted representation (aliases, slices and closures
+    // have already been lowered here).
+    const prefix = `${name} = type `;
+    const emitted = this.declarationsOutput.find((line) =>
+      line.startsWith(prefix),
+    );
+    if (emitted) return emitted.slice(prefix.length).trim();
+    if (name.startsWith("%struct.")) {
+      const decl = this.structMap.get(name.slice(8));
+      if (decl) {
+        this.computeVTableLayout(decl.name);
+        const fields = this.getAllStructFields(decl).map((field) =>
+          this.resolveType(field.type),
+        );
+        if (this.vtableLayouts.get(decl.name)?.length) fields.unshift("i8*");
+        return `{ ${fields.length ? fields.join(", ") : "i8"} }`;
+      }
     }
+    if (name.startsWith("%enum.")) {
+      const decl = this.enumDeclMap.get(name.slice(6));
+      if (decl) {
+        const payload = this.getEnumPayloadLayout(decl);
+        return payload.size
+          ? `{ i32, [${payload.size / payload.alignment} x i${payload.alignment * 8}] }`
+          : "{ i32 }";
+      }
+    }
+    return undefined;
   }
 
   protected getTypeLayout(type: AST.TypeNode): TypeLayout {
@@ -656,9 +677,11 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
     return this.getTypeLayout(type).size * 8;
   }
 
-  protected generateEnum(decl: AST.EnumDecl, mangledName?: string) {
-    const enumName = mangledName || decl.name;
-
+  /**
+   * Emit the type of an enum and record its layout and variants. Function
+   * bodies need these, so they exist before any body is generated.
+   */
+  protected generateEnumType(decl: AST.EnumDecl, enumName: string): void {
     // Avoid re-emitting
     if (this.generatedStructs.has(enumName)) return;
     this.generatedStructs.add(enumName);
@@ -701,6 +724,11 @@ export abstract class StructEnumGenerator extends BaseCodeGenerator {
       variantInfo.set(v.name, { index: i, dataType: v.dataType });
     });
     this.enumVariants.set(enumName, variantInfo);
+  }
+
+  protected generateEnum(decl: AST.EnumDecl, mangledName?: string) {
+    const enumName = mangledName || decl.name;
+    this.generateEnumType(decl, enumName);
 
     // Generate methods
     // Only generate methods for non-generic enums.

@@ -56,3 +56,41 @@ it("captures a catch variable in deferred code and lambdas", () => {
     },
   ]);
 }, 60000);
+
+// BUG-928: the outer lambda did not know its own catch variable when only a
+// lambda inside it used it, and captured a variable from around it instead.
+it("a nested lambda captures the outer lambda's catch variable", () => {
+  expectCorrectnessSuite([
+    {
+      name: "catch binding of a lambda captured by a lambda inside it",
+      validateLlvm: true,
+      expectedStdout: "8 14\n",
+      source: `
+      extern printf(fmt: string, ...);
+      frame main() ret int {
+          local e: long = cast<long>(99);
+          local hidden: Lambda<int>() = || ret int {
+              try {
+                  throw 7;
+              } catch (e: int) {
+                  local inner: Lambda<int>() = || ret int { return e + 1; };
+                  return inner();
+              }
+              return 0;
+          };
+          local fresh: Lambda<int>() = || ret int {
+              try {
+                  throw 7;
+              } catch (code: int) {
+                  local inner: Lambda<int>() = || ret int { return code * 2; };
+                  return inner();
+              }
+              return 0;
+          };
+          printf("%d %d\\n", hidden(), fresh());
+          return cast<int>(e) - 99;
+      }
+    `,
+    },
+  ]);
+}, 60000);

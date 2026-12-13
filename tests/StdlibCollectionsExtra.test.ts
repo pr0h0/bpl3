@@ -336,3 +336,38 @@ frame main() ret int {
   return 0;
 }`);
 }, 120000);
+
+// BUG-958: with parallel edges, bfs placed a repeated target at its newest
+// edge instead of where it was first inserted.
+it("visits parallel edges in insertion order", () => {
+  expectCorrectnessSuite([
+    {
+      name: "graph-parallel-bfs",
+      expectedStdout: "bfs 5 3 2 1 0 4\ndfs 5 3 1 4 0 2\n",
+      source: `extern printf(fmt: string, ...);
+import [Graph] from "std/graph.bpl";
+import [Array] from "std/array.bpl";
+frame show(label: string, order: Array<int>) {
+    printf("%s", label);
+    loop (local i: int = 0; i < order.len(); i = i + 1) { printf(" %d", order.get(i)); }
+    printf("\\n");
+    order.destroy();
+}
+frame main() ret int {
+    local g: Graph = Graph.undirectedGraph(6);
+    g.addEdge(4, 1, 8);
+    g.addEdge(5, 3, 2);
+    g.addEdge(3, 1, 0);
+    g.addEdge(3, 0, 0);
+    g.addEdge(3, 2, 8);
+    g.addEdge(5, 2, 1);
+    g.addEdge(3, 1, 7);
+    show("bfs", g.bfs(5));
+    show("dfs", g.dfs(5));
+    g.destroy();
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

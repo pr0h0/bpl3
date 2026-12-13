@@ -10,6 +10,18 @@ export interface ASTNode {
   location: SourceLocation;
   resolvedType?: TypeNode;
   documentation?: string;
+  genericCopy?: GenericCopy;
+}
+
+/**
+ * A copy in generic code of a value whose type names a type parameter. Each
+ * instance checks that the concrete type owns no destructor.
+ */
+export interface GenericCopy {
+  type: TypeNode;
+  position: string;
+  /** An assignment, which would drop the previous value undestroyed. */
+  replaces: boolean;
 }
 
 export interface GenericParam {
@@ -46,6 +58,18 @@ export interface TupleTypeNode extends ASTNode {
   arrayDimensions?: (number | null)[];
 }
 
+/**
+ * The declared types of a generic method and the type arguments of its
+ * receiver. The method's own type arguments are applied together with them:
+ * one after the other, a receiver argument naming a caller's type parameter
+ * `T` would be taken for the method's `T`.
+ */
+export interface MethodBinding {
+  readonly returnType: TypeNode;
+  readonly paramTypes: readonly TypeNode[];
+  readonly typeArguments: ReadonlyMap<string, TypeNode>;
+}
+
 export interface FunctionTypeNode extends ASTNode {
   kind: "FunctionType";
   returnType: TypeNode;
@@ -54,6 +78,7 @@ export interface FunctionTypeNode extends ASTNode {
   declaration?: FunctionDecl;
   isConst?: boolean;
   overloads?: FunctionTypeNode[];
+  methodBinding?: MethodBinding;
   arrayDimensions?: (number | null)[];
 }
 
@@ -64,6 +89,7 @@ export interface LambdaTypeNode extends ASTNode {
   isVariadic?: boolean;
   isConst?: boolean;
   captures?: (VariableDecl | Parameter | LambdaParameter)[];
+  methodBinding?: MethodBinding;
   arrayDimensions?: (number | null)[];
 }
 
@@ -118,6 +144,11 @@ export interface LiteralExpr extends ASTNode {
   value: string | number | boolean | bigint | null;
   raw: string;
   type: "string" | "number" | "bool" | "char" | "null" | "nullptr" | "unit";
+  /**
+   * Set on the text between the holes of an interpolated string, whose raw
+   * spelling has no quotes; a string literal inside a hole lacks it.
+   */
+  interpolationText?: boolean;
 }
 
 export interface InterpolatedStringExpr extends ASTNode {
@@ -138,15 +169,24 @@ export interface IdentifierExpr extends ASTNode {
     | LambdaParameter;
 }
 
+/** The method an operator expression calls. */
+export interface OperatorOverload {
+  methodName: string;
+  targetType: TypeNode;
+  methodDeclaration: FunctionDecl;
+  /**
+   * Its signature for the operand's type, receiver first. An inherited method
+   * has its parent's receiver.
+   */
+  methodType: FunctionTypeNode;
+}
+
 export interface BinaryExpr extends ASTNode {
   kind: "Binary";
   left: Expression;
   operator: Token;
   right: Expression;
-  operatorOverload?: {
-    methodName: string;
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
+  operatorOverload?: OperatorOverload & {
     swapOperands?: boolean;
     negateResult?: boolean;
   };
@@ -157,11 +197,7 @@ export interface UnaryExpr extends ASTNode {
   operator: Token;
   operand: Expression;
   isPrefix: boolean;
-  operatorOverload?: {
-    methodName: string;
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
-  };
+  operatorOverload?: OperatorOverload;
 }
 
 export interface CallExpr extends ASTNode {
@@ -173,32 +209,24 @@ export interface CallExpr extends ASTNode {
   /** Enum tuple construction stores arguments in the resulting value. */
   enumVariantInfo?: EnumStructVariantExpr["enumVariantInfo"];
   variadicPacked?: boolean;
-  operatorOverload?: {
-    methodName: string; // "__call__"
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
-  };
+  /** `__call__` */
+  operatorOverload?: OperatorOverload;
 }
 
 export interface MemberExpr extends ASTNode {
   kind: "Member";
   object: Expression;
   property: string;
-  /** Defining global for namespace member access, including re-exports. */
-  resolvedDeclaration?: VariableDecl;
+  /** Defining global or function for namespace member access, including re-exports. */
+  resolvedDeclaration?: VariableDecl | FunctionDecl | ExternDecl;
 }
 
 export interface IndexExpr extends ASTNode {
   kind: "Index";
   object: Expression;
   index: Expression;
-  operatorOverload?: {
-    methodName: string; // "__get__" or "__set__"
-    targetType: TypeNode;
-    methodDeclaration: FunctionDecl;
-    /** Resolved signature for a checked index operator call. */
-    methodType?: FunctionTypeNode;
-  };
+  /** `__get__` or `__set__` */
+  operatorOverload?: OperatorOverload;
 }
 
 export interface ArrayLiteralExpr extends ASTNode {
@@ -221,6 +249,8 @@ export interface TupleLiteralExpr extends ASTNode {
 export interface EnumStructVariantExpr extends ASTNode {
   kind: "EnumStructVariant";
   enumName: string;
+  /** Written type arguments (`Result<int, string>.Err { ... }`). */
+  genericArgs?: TypeNode[];
   variantName: string;
   fields: { name: string; value: Expression }[];
   /** Type checker metadata for code generation */
@@ -327,6 +357,11 @@ export interface PatternEnumTuple extends ASTNode {
   variantName: string;
   /** Set by the type checker; used for exhaustiveness analysis. */
   resolvedEnum?: EnumDecl;
+  /**
+   * Set by the type checker for a `Type(value)` pattern on an `Any`: the
+   * type it names, resolved through import aliases and module names.
+   */
+  heldType?: TypeNode;
   bindings: Pattern[];
   genericArgs?: TypeNode[];
 }
@@ -450,6 +485,11 @@ export interface VariableDecl extends ASTNode {
   name: string | DestructuringPattern[]; // Simple name or (possibly nested) destructuring
   typeAnnotation?: TypeNode;
   initializer?: Expression;
+  /**
+   * A defer callback's capture of an enclosing local: the capture holds the
+   * local's address, so deferred code reads and writes the variable itself.
+   */
+  captureByReference?: boolean;
 }
 
 export interface FunctionAttribute extends ASTNode {
@@ -650,6 +690,8 @@ export interface CatchClause extends ASTNode {
   kind: "CatchClause";
   variable: string | null; // null for catch-all
   type: TypeNode | null; // null for catch-all
+  /** Set by the type checker for a clause that names the caught value. */
+  bindingDeclaration?: VariableDecl;
   body: BlockStmt;
 }
 
@@ -666,6 +708,18 @@ export interface RuntimeDeferCleanupStmt extends ASTNode {
 export interface UnwindNodePopStmt extends ASTNode {
   kind: "UnwindNodePop";
   node: string;
+  /** Address of the local that the node destroys. */
+  ownerAddress: string;
+}
+
+/** Destroys a temporary at the end of its statement if it was created. */
+export interface TemporaryCleanupStmt extends ASTNode {
+  kind: "TemporaryCleanup";
+  /** Its defer node, which also holds its address. */
+  node: string;
+  thunk: string;
+  /** Another value took it over, so it is only unlinked. */
+  released: boolean;
 }
 
 export interface AutoDestroyStmt extends ASTNode {

@@ -568,6 +568,7 @@ function runPackedPackageSmoke(): void {
       ...discoverDedicatedWasmExampleFiles(repoRoot),
       "grammar/grammar.bpl",
       "lib/runtime_wasm.ll",
+      "lib/runtime_wasm_format.c",
       "lib/runtime_wasm_host.ll",
       "lib/runtime_support.o",
       "packages/bpl-db/bpl-db-0.1.0.tgz",
@@ -727,6 +728,7 @@ function assertReleaseManifest(
   for (const artifactPath of [
     process.platform === "win32" ? "bpl.exe" : "bpl",
     "lib/runtime_wasm.ll",
+    "lib/runtime_wasm_format.c",
     "lib/runtime_wasm_host.ll",
     "lib/runtime_support.o",
     ...expectedHelperFiles,

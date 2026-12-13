@@ -60,3 +60,65 @@ export function formatDiagnosticType(type: AST.TypeNode | undefined): string {
   }
   return qualifier + body + dimensions;
 }
+
+/** Declaration sites of the named types in `type`, in spelling order. */
+function declarationSites(
+  type: AST.TypeNode | undefined,
+): (AST.ASTNode["location"] | undefined)[] {
+  if (!type) return [];
+  switch (type.kind) {
+    case "BasicType":
+      return [
+        type.resolvedDeclaration?.location,
+        ...type.genericArgs.flatMap(declarationSites),
+      ];
+    case "FunctionType":
+    case "LambdaType":
+      return [
+        ...declarationSites(type.returnType),
+        ...type.paramTypes.flatMap(declarationSites),
+      ];
+    case "TupleType":
+      return type.types.flatMap(declarationSites);
+    case "MetaType":
+      return declarationSites(type.type);
+    default:
+      return [];
+  }
+}
+
+/**
+ * Spell two types for one diagnostic. Different types that spell the same,
+ * such as same-named structs from two modules, also name where the first
+ * differing type is declared.
+ */
+export function formatDiagnosticTypePair(
+  first: AST.TypeNode | undefined,
+  second: AST.TypeNode | undefined,
+): [string, string] {
+  const left = formatDiagnosticType(first);
+  const right = formatDiagnosticType(second);
+  if (left !== right) return [left, right];
+  const firstSites = declarationSites(first);
+  const secondSites = declarationSites(second);
+  for (let i = 0; i < Math.min(firstSites.length, secondSites.length); i++) {
+    const a = firstSites[i];
+    const b = secondSites[i];
+    if (
+      a &&
+      b &&
+      (a.file !== b.file ||
+        a.startLine !== b.startLine ||
+        a.startColumn !== b.startColumn)
+    ) {
+      // The file name, as diagnostic headers show it.
+      const site = (at: NonNullable<typeof a>) =>
+        `${at.file.split(/[\\/]/).pop()}:${at.startLine}:${at.startColumn}`;
+      return [
+        `${left} (declared at ${site(a)})`,
+        `${right} (declared at ${site(b)})`,
+      ];
+    }
+  }
+  return [left, right];
+}

@@ -76,6 +76,10 @@ value)` (replaces in place, keeping the member's position), `setString`,
   (detach without freeing).
 - `path("a.b.0")` walks objects by key and arrays by decimal index and returns
   `nullptr` when any step is missing.
+- `setPath("a.b", value)` assigns through nested objects like Laravel's
+  `Arr::set`. It takes ownership of `value` and replaces missing or
+  non-object steps with objects. `removePath("a.b")` deletes the member
+  like `Arr::forget` and returns whether it existed.
 - `clone()` deep-copies; `equals(other)` compares structurally, treats `1` and
   `1.0` as equal and ignores member order.
 
@@ -93,4 +97,6 @@ and do not add the same value twice.
 spaces per level; both return an owned `String`. Strings escape `"`, `\` and
 control characters and copy other bytes verbatim. Exact integers print as
 integers; other numbers use the shortest of `%.15g` / `%.17g` that parses back
-to the same double. NaN and infinities have no JSON form and print as `null`.
+to the same double, and a whole double keeps a fraction (`1.0`, as serde_json
+writes it) so it parses back as a double. NaN and infinities have no JSON form
+and print as `null`.

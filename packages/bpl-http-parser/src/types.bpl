@@ -19,6 +19,7 @@ frame releaseStrings(map: *Map<string, string>) {
 
 struct ParsedRequest {
     method: string,
+    target: string,
     path: string,
     query: Map<string, string>,
     headers: HttpHeaders,
@@ -36,6 +37,7 @@ struct ParsedRequest {
         req.trailers = HttpHeaders.new();
         req.params = Map<string, string>.new();
         req.method = nullptr;
+        req.target = nullptr;
         req.path = nullptr;
         req.body = nullptr;
         req.valid = false;
@@ -50,9 +52,11 @@ struct ParsedRequest {
         this.trailers.destroy();
         releaseStrings(&this.params);
         free(this.method);
+        free(this.target);
         free(this.path);
         free(this.body);
         this.method = nullptr;
+        this.target = nullptr;
         this.path = nullptr;
         this.body = nullptr;
         this.valid = false;

@@ -5,7 +5,7 @@ import { expectCorrectnessSuite } from "./helpers/compilerCorrectness";
 
 test("escaped interpolated literal text executes identically after formatting", () => {
   const tick = String.fromCharCode(96);
-  const content = 'tick \\` tab\\tback\\bform\\f quote\\"';
+  const content = 'tick \\` tab\\tback\\x08form\\x0c quote\\"';
   const source = `import [String] from "std/string.bpl";
 import [printf] from "std/c.bpl";
 frame main() ret int {
@@ -18,7 +18,7 @@ return 0;
     new Parser(source, "interpolation-native.bpl").parse(),
   );
   expect(formatted).toContain("\\`");
-  expect(formatted).toContain("\\b");
+  expect(formatted).toContain("\\x08");
   expectCorrectnessSuite([
     {
       name: "original-interpolation-escapes",

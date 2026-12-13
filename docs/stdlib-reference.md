@@ -2,7 +2,7 @@
 
 Generated from parsed library declarations with `bun run docs:stdlib`. Do not edit by hand.
 
-This index covers all 96 BPL modules under `lib/`, including memory and low-level modules.
+This index covers all 97 BPL modules under `lib/`, including memory and low-level modules.
 It lists explicit exports and declarations defined in each source file. Re-exported symbols
 are listed under exports; their definitions are in the originating modules. Inherited members
 are not repeated. An exported type's declared members include implementation helpers and fields;
@@ -65,6 +65,7 @@ platform has been validated. C/POSIX extern declarations retain their native ABI
 - [std/map.bpl](../lib/map.bpl)
 - [std/math.bpl](../lib/math.bpl)
 - [std/matrix.bpl](../lib/matrix.bpl)
+- [std/md5.bpl](../lib/md5.bpl)
 - [std/memory/allocator.bpl](../lib/memory/allocator.bpl)
 - [std/memory/arena_allocator.bpl](../lib/memory/arena_allocator.bpl)
 - [std/memory/page_allocator.bpl](../lib/memory/page_allocator.bpl)
@@ -1307,6 +1308,7 @@ frame divide(this: *Decimal, other: *Decimal, scale: int, mode: int) ret Decimal
 frame multiplyLong(this: *Decimal, factor: long) ret Decimal
 frame allocate(this: *Decimal, parts: int, index: int) ret Decimal
 frame compare(this: *Decimal, other: *Decimal) ret int
+frame sign(this: *Decimal) ret int
 frame equals(this: *Decimal, other: *Decimal) ret bool
 frame isZero(this: *Decimal) ret bool
 frame isNegative(this: *Decimal) ret bool
@@ -1673,6 +1675,8 @@ struct FS
 frame exists(path: string) ret bool
 frame stat(path: string) ret FileInfo
 frame lstat(path: string) ret FileInfo
+frame mode(path: string) ret int
+frame chmod(path: string, mode: int) ret bool
 frame writeFile(path: string, data: string) ret bool
 frame writeBytes(path: string, data: *u8, length: int) ret bool
 frame readBytes(path: string) ret Array<u8>
@@ -2691,6 +2695,7 @@ frame fma(a: float, b: float, c: float) ret float
 frame approxEqual(a: float, b: float, relTol: float, absTol: float) ret bool
 frame cbrt(x: float) ret float
 frame hypot(x: float, y: float) ret float
+frame hypot3(x: float, y: float, z: float) ret float
 frame exp2(x: float) ret float
 frame expm1(x: float) ret float
 frame log1p(x: float) ret float
@@ -2777,6 +2782,37 @@ frame inverse(this: *Matrix) ret Matrix
 frame rank(this: *Matrix) ret int
 frame approxEquals(this: *Matrix, other: *Matrix, tolerance: float) ret bool
 frame toString(this: *Matrix, decimals: int) ret String
+```
+
+## std/md5.bpl
+
+[Source](../lib/md5.bpl)
+
+Exports:
+
+```bpl
+export [Md5];
+```
+
+### Md5
+
+```bpl
+struct Md5
+state: u32[4]
+block: u8[64]
+blockLength: int
+totalLength: ulong
+frame new() ret Md5
+frame init(this: *Md5)
+frame update(this: *Md5, data: *u8, length: long)
+frame finish(this: *Md5, digest: *u8)
+frame compress(this: *Md5)
+frame shift(round: int) ret int
+frame constant(round: int) ret u32
+frame rotl(value: u32, bits: int) ret u32
+frame digest(data: *u8, length: long, digest: *u8)
+frame hexBytes(data: *u8, length: long) ret string
+frame hex(text: string) ret string
 ```
 
 ## std/memory/allocator.bpl
@@ -3489,6 +3525,7 @@ frame fromLong(value: long) ret Rational
 frame zero() ret Rational
 frame one() ret Rational
 frame gcd(a: long, b: long) ret long
+frame _gcdSigned(a: long, b: long) ret long
 frame simplify(this: *Rational)
 frame gcdWide(a: u64, b: u64) ret u64
 frame magnitude(value: long) ret u64
@@ -4321,10 +4358,12 @@ frame newDefault() ret StringBuilder
 frame destroy(this: *StringBuilder)
 frame ensureCapacity(this: *StringBuilder, additional: int)
 frame append(this: *StringBuilder, str: string)
+frame appendBytes(this: *StringBuilder, data: string, size: long)
 frame appendString(this: *StringBuilder, str: String)
 frame appendChar(this: *StringBuilder, ch: char)
 frame appendInt(this: *StringBuilder, value: int)
 frame clear(this: *StringBuilder)
+frame truncate(this: *StringBuilder, length: int)
 frame len(this: *StringBuilder) ret int
 frame appendLong(this: *StringBuilder, value: long)
 frame appendFloat(this: *StringBuilder, value: float)
@@ -4362,6 +4401,7 @@ frame lastIndexOf(haystack: string, needle: string) ret int
 frame countOccurrences(haystack: string, needle: string) ret int
 frame compareIgnoreCase(a: string, b: string) ret int
 frame equalsIgnoreCase(a: string, b: string) ret bool
+frame matchesWildcard(pattern: string, value: string) ret bool
 frame isBlank(s: string) ret bool
 frame trimWhitespace(s: string) ret String
 frame trimStart(s: string) ret String
@@ -4724,7 +4764,8 @@ frame isNegative(this: *Duration) ret bool
 frame abs(this: *Duration) ret Duration
 frame scale(this: *Duration, factor: long) ret Duration
 frame parse(text: string, output: *Duration) ret bool
-frame _parseIso(text: string, start: long, n: long, negative: bool, output: *Duration) ret bool
+frame _parseGo(text: string, start: long, n: long, total: *DurationTotal) ret bool
+frame _parseIso(text: string, start: long, n: long, total: *DurationTotal) ret bool
 frame formatIso(this: *Duration) ret string
 frame toMs(this: *Duration) ret long
 frame toSeconds(this: *Duration) ret long

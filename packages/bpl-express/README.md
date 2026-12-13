@@ -69,6 +69,10 @@ parameter does not match the route.
 request destroys them after handling. Client headers/query parameters cannot
 set these values.
 
+`req.method` is the effective method. Middleware can call
+`req.setMethod(method)` while preserving the original verb through
+`req.realMethod()`.
+
 Query parameters decode percent escapes and `+`; header access is case-insensitive.
 `req.header("content-type")` returns an option. `body_length` counts bytes,
 including embedded NULs; `body` is also NUL-terminated for text APIs.
@@ -77,6 +81,24 @@ including embedded NULs; `body` is also NUL-terminated for text APIs.
 processing. `app.useRouter("/api", &router)` mounts a borrowed router: keep it
 alive through `listen`. Subrouters run before parent routes. Each router owns
 its arrays; `destroy()` does not destroy mounted routers or borrowed route paths.
+
+`router.onGuarded(method, path, handler, guard)` registers a route that must
+also pass a `RouteGuard` (`Lambda<bool>(*Map<string, string>)`). The guard
+runs after the path matches and receives the decoded parameters in a scratch
+map. If it returns false, the route is treated as not matching: routing
+continues with later routes, and the request's parameters stay untouched.
+`router.markFallback(path)` marks the routes registered with that path
+pointer as fallbacks, tried only after every other route.
+Routes borrow their paths. `router.retarget(previous, path, guard)` updates
+every route registered with the path pointer `previous` to use `path`
+and `guard`. Release the old path only after retargeting.
+
+Enable `app.router.useMethodFallback()` to return 405 and an `Allow` header
+when a route path exists under another verb. Automatic OPTIONS returns 200
+with the same allowed verbs and an empty body. Explicit OPTIONS routes and
+terminal middleware take precedence. Mounted routers participate in method
+discovery, and GET also advertises HEAD. The router recognizes HTTP QUERY
+along with GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS.
 
 Responses:
 
@@ -94,9 +116,33 @@ Plain HTTP response writes retry EINTR and continue from the correct offset afte
 partial writes. Closed sockets and zero-byte writes stop output.
 
 Custom headers are emitted. Invalid names, control characters in values, and
-manual framing headers are rejected. Header strings are copied and owned by the response. A handler exception before headers produces a generic 500; after
-headers it ends the existing response. Requests own parsed allocations and are
+manual framing headers are rejected. Header strings are copied and owned by the response. A handler exception before headers produces a generic 500, or the
+`HttpException` status with its reason phrase; after headers it ends the
+existing response. `HttpException.raise(status, message)` throws an
+exception that carries an HTTP status; `catch (failure: HttpException)`
+catches it, and `catch (message: string)` does not. `app.onException(handler)`
+replaces the default response: the
+`ExceptionHandler` receives the request, the response, the status (0 for
+anything but an `HttpException`) and the message (the thrown string, or
+null). `router.hasNotFoundHandler()` reports whether `useNotFound` replaced
+the default 404. Requests own parsed allocations and are
 cleaned up after handling; do not retain their pointers in application state.
+
+`res.beforeHeaders(req, hook)` registers a `Lambda<void>(*Request, *Response)`
+that runs with the borrowed request just before the status line and headers
+are written, whether `send`, `json`,
+`write` or `end` writes them. The hook can still change the status and
+headers. Hooks run once, most recently registered first, so middleware sees
+the response in the reverse of the order it saw the request. An exception
+from a hook stops the write and propagates. Captured state must outlive the
+response.
+
+`res.onComplete(handler)` registers a callback for the current response.
+The server runs completion callbacks once in registration order after
+finalizing the response, before the application's `afterRequest` observers.
+Callbacks receive borrowed request and response pointers. Check
+`res.io_failed` to distinguish a completed write from a failed write attempt.
+An exception in one completion callback leaves later callbacks eligible to run.
 
 `useStatic("/assets", "./public")` serves bounded files (8 MiB maximum), including
 binary files. Canonical paths must remain inside the configured directory;
@@ -114,6 +160,11 @@ and Last-Modified for conditional requests; `app.staticMaxAge(seconds)` also
 sends `Cache-Control: public, max-age=N` (`0` sends `no-cache`, which
 revalidates with the ETag each time). Use long max-ages only for fingerprinted
 file names.
+
+Setting `res.capture` to a `StringBuilder` makes the response append the bytes
+it would write (status line, headers and body) to that builder instead of the
+connection. In-process test clients such as `bpl-laravel/testing` use it with
+`Response.new(-1)`; the builder is borrowed.
 
 ## Cookies
 

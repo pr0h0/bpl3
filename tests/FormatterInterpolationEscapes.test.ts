@@ -20,6 +20,9 @@ for (const content of [
   "\\t",
   "backslash \\\\ and \\${literal}",
   "${1 /# value #/} tick \\` tail",
+  // A string literal in a hole stays a hole (BUG-946).
+  '${"plain"} tail',
+  'a${"q\\"t"}${""}b',
 ]) {
   for (const comment of ["", " # trailing comment"]) {
     test(`interpolated escapes survive formatting: ${JSON.stringify(content)} ${comment}`, () => {

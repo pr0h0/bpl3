@@ -1,0 +1,11 @@
+{
+  "name": "bpl-smtp",
+  "version": "0.1.0",
+  "description": "SMTP client with STARTTLS, implicit TLS and AUTH PLAIN/LOGIN",
+  "main": "index.bpl",
+  "license": "MIT",
+  "dependencies": {
+    "bpl-tls": "file:../bpl-tls/bpl-tls-0.1.0.tgz",
+    "bpl-http-client": "file:../bpl-http-client/bpl-http-client-0.1.0.tgz"
+  }
+}

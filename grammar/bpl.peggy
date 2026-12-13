@@ -104,8 +104,8 @@
     return { kind: "Group", expression, location: loc };
   }
 
-  function enumStructVariant(enumName, variantName, fields, loc) {
-    return { kind: "EnumStructVariant", enumName, variantName, fields: fields || [], location: loc };
+  function enumStructVariant(enumName, genericArgs, variantName, fields, loc) {
+    return { kind: "EnumStructVariant", enumName, ...(genericArgs && { genericArgs }), variantName, fields: fields || [], location: loc };
   }
 
   function castNode(targetType, expression, loc) {
@@ -233,10 +233,11 @@
   }
 
   // Operands are found with the pattern the checker and code generator use:
-  // (name), (&name), (=name), optionally followed by `: "constraint"`.
+  // (name), (&name), (=name), optionally followed by `: "constraint"`; the
+  // name may go through a module namespace (`ns.name`).
   function asmOperands(content, start) {
     const operands = [];
-    const pattern = /\((=?)(&?)(\w+)(?::\s*"([^"]+)")?\)/g;
+    const pattern = /\((=?)(&?)(\w+(?:\.\w+)*)(?::\s*"([^"]+)")?\)/g;
     let match;
     let line = start.startLine;
     let column = start.startColumn;
@@ -706,7 +707,9 @@
         case "0":
           return "\0";
         default:
-          return esc || "";
+          // Unknown escapes keep their backslash (R-LEX-8), so the width
+          // check rejects them instead of reading '\b' as 'b'.
+          return inner;
       }
     }
     return inner;
@@ -1275,12 +1278,26 @@ Postfix
           expr = index(expr, post.index, mergeLocToEndPos(expr.location, post.endPos));
         } else if (post.type === "member") {
           expr = member(expr, post.property, mergeLocToEndPos(expr.location, post.endPos));
+        } else if (post.type === "qualifiedStruct") {
+          // `module.Box<int> { v: 1 }`
+          const qualifiers = [];
+          let base = expr;
+          while (base.kind === "Member" && typeof base.property === "string") {
+            qualifiers.unshift(base.property);
+            base = base.object;
+          }
+          if (base.kind !== "Identifier") {
+            error("A struct literal requires a struct name before its fields");
+          }
+          expr = structLiteral([base.name, ...qualifiers].join("."), post.fields, mergeLocToEndPos(expr.location, post.endPos), post.genericArgs);
         } else if (post.type === "enumStructVariant") {
           // For enum struct variant like Shape.Circle { radius: 5.0 }
           // expr should be an Identifier (enum name)
-          // or a module-qualified one like shapes.Shape.Circle { ... }
+          // or a module-qualified one like shapes.Shape.Circle { ... },
+          // with or without type arguments: Result<int>.Err { code: 1 }
           let enumName = null;
-          let base = expr;
+          const enumArgs = expr.kind === "GenericInstantiation" ? expr.genericArgs : undefined;
+          let base = enumArgs ? expr.base : expr;
           const qualifiers = [];
           while (base.kind === "Member" && typeof base.property === "string") {
             qualifiers.unshift(base.property);
@@ -1290,7 +1307,7 @@ Postfix
             enumName = [base.name, ...qualifiers].join(".");
           }
           if (enumName !== null) {
-            expr = enumStructVariant(enumName, post.property, post.fields, mergeLocToEndPos(expr.location, post.endPos));
+            expr = enumStructVariant(enumName, enumArgs, post.property, post.fields, mergeLocToEndPos(expr.location, post.endPos));
           } else {
             error("Enum struct variant construction requires a name before '.'");
           }
@@ -1312,8 +1329,10 @@ PostfixTail
     }
 
 PostfixTailAfterTrivia
-  = "<" _ args:GenericArgList _ ">" {
-      return { type: "generic", genericArgs: args };
+  = "<" _ args:GenericArgList _ ">" fields:QualifiedStructFields? {
+      return fields
+        ? { type: "qualifiedStruct", genericArgs: args, fields }
+        : { type: "generic", genericArgs: args };
     }
   / "(" _ args:ArgumentList? _ ")" {
       return { type: "call", args: args || [] };
@@ -1333,6 +1352,10 @@ PostfixTailAfterTrivia
   / op:("++" / "--") {
       return { type: "postfixUnary", operator: op, operatorType: operatorTypeMap[op] || "Unknown" };
     }
+
+// The fields of `module.Box<int> { v: 1 }`.
+QualifiedStructFields
+  = _ "{" _ fields:StructLiteralFields? _ "}" { return fields || []; }
 
 // Generic application is adjacent; other postfix operators may follow trivia.
 PostfixTrivia
@@ -1464,7 +1487,7 @@ LambdaParams
 
 LambdaParam
   = name:Identifier _ type:(":" _ Type)? {
-      return { name, type: type ? type[2] : null, location: location() };
+      return { kind: "LambdaParameter", name, type: type ? type[2] : null, location: location() };
     }
 
 LambdaBody
@@ -1651,6 +1674,9 @@ CharLiteral
   = raw:$("'" ("\\" . / [^'\n\r])+ "'") { 
       const parsed = parseChar(raw);
       if (parsed.length !== 1) {
+        if (/^'\\[^xu]'$/.test(raw)) {
+          error("Unknown escape sequence " + raw.slice(1, -1) + " in character literal; supported escapes are \\n \\t \\r \\0 \\\\ \\' \\\" \\xHH and \\u00HH");
+        }
         error("Character literal must contain exactly one character");
       }
       return literal(parsed, raw, "char", location()); 
@@ -1924,32 +1950,31 @@ InterpolatedStringLiteral
 
 InterpolatedStringPart
   = "${" _ expr:Expression _ "}" { return expr; }
-  / chars:InterpolatedStringChars {
-      return literal(chars, JSON.stringify(chars), "string", location());
+  / text:InterpolatedStringChars {
+      // Same escapes as a string literal (R-LEX-8), plus \` and \$.
+      const unescaped = text.replace(/\\([\s\S])/g, (escape, c) =>
+        c === "`" || c === "$" ? c : escape,
+      );
+      // The raw text keeps its spelling; line breaks become escapes.
+      const raw = text.replace(/\\([^\r\n])|\\?(\r|\n)/g, (match, _c, newline) =>
+        newline === undefined
+          ? match
+          : (match.length > 1 ? "\\\\" : "") + (newline === "\n" ? "\\n" : "\\r"),
+      );
+      // Marked as text, so it is told apart from a string literal hole
+      // (`${"x"}`), whose raw spelling keeps its quotes.
+      return {
+        ...literal(decodeString('"' + unescaped + '"'), raw, "string", location()),
+        interpolationText: true,
+      };
     }
 
 InterpolatedStringChars
-  = chars:InterpolatedStringChar+ {
-      const raw = '"' + chars.join("") + '"';
-      try {
-        return JSON.parse(raw);
-      } catch (e) {
-        error("Invalid interpolated string: " + e.message);
-      }
-    }
+  = $InterpolatedStringChar+
 
 InterpolatedStringChar
-  = "\\" c:. { 
-      if (c === '$') return '$'; 
-      if (c === '`') return '`';
-      return text(); 
-    }
-  / c:[^`\\$] { 
-      if (c === '"') return '\\"';
-      if (c === '\n') return '\\n';
-      if (c === '\r') return '\\r';
-      return c;
-    }
-  / "$" ! "{" { return "$"; }
+  = "\\" .
+  / [^`\\$]
+  / "$" ! "{"
 
 EOF = !.

@@ -1,0 +1,14 @@
+{
+  "expectedOutput": [
+    "empty d41d8cd98f00b204e9800998ecf8427e",
+    "abc 900150983cd24fb0d6963f7d28e17f72",
+    "fox 9e107d9d372bb6826bd81d3542a419d6",
+    "digits 57edf4a22be3c955ac49da2e2107b67a",
+    "x55 04364420e25c512fd958a70738aa8f72",
+    "x56 668a72d5ba17f08e62dabcafad6db14b",
+    "x63 7dc2ca208106a2f703567bdff99d8981",
+    "x64 c1bb4f81d892b2d57947682aeb252456",
+    "x65 1bc932052302d074bdec39795fe00cf6",
+    "streamed 9e107d9d372bb6826bd81d3542a419d6"
+  ]
+}

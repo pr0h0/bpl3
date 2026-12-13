@@ -6,6 +6,7 @@ extern strcmp(a: string, b: string) ret int;
 extern strlen(text: string) ret long;
 export securityHeaders;
 export requireJson;
+export hasMediaType;
 export cors;
 export [Form];
 
@@ -14,34 +15,31 @@ frame securityHeaders(_req: *Request, res: *Response) {
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "same-origin");
 }
-frame requireJson(req: *Request, res: *Response) {
-    local media: Option<string> = req.header("content-type");
-    if (!media.isSome()) {
-        res.status(415).json("{\"error\":\"application/json required\"}");
-        return;
+# expected is a lowercase media type without parameters.
+frame hasMediaType(req: *Request, expected: string) ret bool {
+    local value: string = req.header("content-type").unwrapOr(nullptr);
+    if (value == nullptr) {
+        return false;
     }
-    local value: string = media.unwrap();
-    local len: long = strlen(value);
-    local matches: bool = true;
-    local expected: string = "application/json";
-    loop (local i: int = 0; (i < 16) && (cast<long>(i) < len); i = i + 1) {
+    local i: long = 0;
+    loop (expected[i] != 0) {
         local c: char = value[i];
         if ((c >= 'A') && (c <= 'Z')) {
             c = c + cast<char>(32);
         }
         if (c != expected[i]) {
-            matches = false;
+            return false;
         }
+        i = i + 1;
     }
-    if ((len < 16) || !matches) {
-        res.status(415).json("{\"error\":\"application/json required\"}");
-        return;
+    loop ((value[i] == ' ') || (value[i] == '\t')) {
+        i = i + 1;
     }
-    local end: long = 16;
-    loop ((end < len) && ((value[end] == ' ') || (value[end] == '\t'))) {
-        end = end + 1;
-    }
-    if ((end < len) && (value[end] != ';')) {
+    return (value[i] == 0) || (value[i] == ';');
+}
+
+frame requireJson(req: *Request, res: *Response) {
+    if (!hasMediaType(req, "application/json")) {
         res.status(415).json("{\"error\":\"application/json required\"}");
     }
 }
@@ -51,17 +49,44 @@ export vary;
 
 struct Form {
     fields: Map<string, string>,
-    frame parse(body: string, bytes: long) ret Form {
-        if ((body == nullptr) || (bytes < 0) || (bytes > 1048576) || (strlen(body) != bytes)) {
-            throw "Form requires a bounded text body";
-        }
+    frame hasValidBody(body: string, bytes: long) ret bool {
+        return (body != nullptr) && (bytes >= 0) && (bytes <= 1048576) && (strlen(body) == bytes);
+    }
+
+    frame decode(body: string) ret Option<Form> {
         local form: Form;
         form.fields = Map<string, string>.new();
+        local owned: *Form = &form;
+        local transferred: bool = false;
+        local completed: *bool = &transferred;
+        defer {
+            if (!completed[0]) {
+                owned.destroy();
+            }
+        }
         if (!HttpParser.parseQuery(body, &form.fields)) {
-            form.destroy();
+            return Option<Form>.None;
+        }
+        transferred = true;
+        return Option<Form>.Some(form);
+    }
+
+    frame tryParse(body: string, bytes: long) ret Option<Form> {
+        if (!Form.hasValidBody(body, bytes)) {
+            return Option<Form>.None;
+        }
+        return Form.decode(body);
+    }
+
+    frame parse(body: string, bytes: long) ret Form {
+        if (!Form.hasValidBody(body, bytes)) {
+            throw "Form requires a bounded text body";
+        }
+        local decoded: Option<Form> = Form.decode(body);
+        if (!decoded.isSome()) {
             throw "Invalid form encoding";
         }
-        return form;
+        return decoded.unwrap();
     }
     frame get(this: *Form, key: string) ret Option<string> {
         return this.fields.get(key);

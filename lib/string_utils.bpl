@@ -353,6 +353,40 @@ struct StringUtils {
         return StringUtils.compareIgnoreCase(a, b) == 0;
     }
 
+    # Whether `value` matches `pattern`, where `*` matches any run of bytes
+    # (including none) and every other byte matches itself, as Laravel's
+    # Str::is does. Runs in O(len(pattern) * len(value)) without recursion.
+    # A null pattern or value never matches.
+    frame matchesWildcard(pattern: string, value: string) ret bool {
+        if ((pattern == nullptr) || (value == nullptr)) {
+            return false;
+        }
+        local p: int = 0;
+        local v: int = 0;
+        local star: int = -1;
+        local resume: int = 0;
+        loop (value[v] != 0) {
+            if ((pattern[p] != 0) && (pattern[p] != '*') && (pattern[p] == value[v])) {
+                p = p + 1;
+                v = v + 1;
+            } else if (pattern[p] == '*') {
+                star = p;
+                resume = v;
+                p = p + 1;
+            } else if (star >= 0) {
+                p = star + 1;
+                resume = resume + 1;
+                v = resume;
+            } else {
+                return false;
+            }
+        }
+        loop (pattern[p] == '*') {
+            p = p + 1;
+        }
+        return pattern[p] == 0;
+    }
+
     # True for an empty string or one made only of ASCII whitespace.
     frame isBlank(s: string) ret bool {
         local n: int = _stringUtilsLength(s);

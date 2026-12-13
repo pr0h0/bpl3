@@ -8,12 +8,22 @@ import { makeRepoTempDir } from "./helpers/repoTempDir";
 // Packages whose README examples must type-check. Each complete example (one
 // with `frame main`) is checked against the workspace packages.
 const README_PACKAGES = [
+  "bpl-aes",
+  "bpl-argon2",
+  "bpl-bcrypt",
+  "bpl-cron",
+  "bpl-ip",
+  "bpl-mime",
+  "bpl-smtp",
+  "bpl-css-inliner",
+  "bpl-faker",
   "bpl-cache",
   "bpl-csv",
   "bpl-express",
   "bpl-json",
   "bpl-json-schema",
   "bpl-jwt",
+  "bpl-laravel",
   "bpl-log",
   "bpl-markdown",
   "bpl-metrics",
@@ -67,6 +77,15 @@ test("new package archives install with their dependencies and run outside the c
       "bpl-markdown",
       "bpl-log",
       "bpl-websocket",
+      "bpl-bcrypt",
+      "bpl-argon2",
+      "bpl-aes",
+      "bpl-ip",
+      "bpl-cron",
+      "bpl-mime",
+      "bpl-smtp",
+      "bpl-css-inliner",
+      "bpl-faker",
     ]) {
       const install = spawnSync(
         "bun",
@@ -90,6 +109,15 @@ import [Registry], [MetricFamily] from "bpl-metrics";
 import [Markdown] from "bpl-markdown";
 import [Logger], [LogLevel] from "bpl-log";
 import [WebSocket] from "bpl-websocket";
+import [Bcrypt] from "bpl-bcrypt";
+import [Argon2], [Argon2Params], [Argon2Variant] from "bpl-argon2";
+import [Aes], [AesCipher] from "bpl-aes";
+import [Ip] from "bpl-ip";
+import [CronExpression] from "bpl-cron";
+import [MimeMessage] from "bpl-mime";
+import [SmtpClient] from "bpl-smtp";
+import [CssInliner] from "bpl-css-inliner";
+import [Faker] from "bpl-faker";
 import [App], [Request] from "bpl-express";
 import [String] from "std/string.bpl";
 extern strcmp(a: string, b: string) ret int;
@@ -130,6 +158,36 @@ frame main() ret int {
     if (WebSocket.isUpgrade(&req)) { return 6; }
     req.destroy();
     app.destroy();
+    local bcrypt: String = Bcrypt.hash("pw", 4);
+    if (!Bcrypt.verify("pw", bcrypt.data)) { return 7; }
+    bcrypt.destroy();
+    local argon: String = Argon2.hash(Argon2Variant.Argon2id, "pw", Argon2Params.of(1024, 1, 1));
+    if (!Argon2.verify("pw", argon.data)) { return 8; }
+    argon.destroy();
+    local key: u8[16];
+    local iv: u8[16];
+    local sealed: u8[32];
+    local opened: u8[32];
+    local cipher: AesCipher = Aes.parse("aes-128-cbc").unwrap();
+    local produced: int = Aes.encrypt(cipher, &key[0], &iv[0], cast<*u8>("hello"), 5, &sealed[0], nullptr);
+    if (Aes.decrypt(cipher, &key[0], &iv[0], &sealed[0], produced, &opened[0], nullptr) != 5) { return 9; }
+    if (!Ip.inRanges("10.1.2.3", "fe80::/10, 10.0.0.0/8") || Ip.isV6("1:2:3:4:5:6::1.2.3.4")) { return 10; }
+    local cron: CronExpression = CronExpression.parse("@daily");
+    if (cron.next(1704067230) != 1704153600) { return 11; }
+    local mail: MimeMessage = MimeMessage.new();
+    mail.sender("a@example.com", nullptr).recipient("b@example.com", nullptr).text("hi");
+    local mime: String = mail.render(0);
+    if (strstr(mime.data, "From: a@example.com") == nullptr) { return 12; }
+    mime.destroy();
+    mail.destroy();
+    local smtp: SmtpClient = SmtpClient.new("127.0.0.1", 25);
+    smtp.destroy();
+    local inlined: String = CssInliner.inline("<p>x</p>", "p { margin: 0 }");
+    if (strcmp(inlined.data, "<p style=\"margin: 0;\">x</p>") != 0) { return 13; }
+    inlined.destroy();
+    local faker: Faker = Faker.seeded(7);
+    if (strstr(faker.safeEmail(), "@example.") == nullptr) { return 14; }
+    faker.destroy();
     return 0;
 }`,
     );

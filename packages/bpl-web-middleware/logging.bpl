@@ -1,4 +1,4 @@
-import [Request], [Response], [HttpMethod] from "bpl-express";
+import [Request], [Response], httpMethodName from "bpl-express";
 import [StringBuilder] from "std/string_builder.bpl";
 import [Option] from "std/option.bpl";
 import [String] from "std/string.bpl";
@@ -50,18 +50,7 @@ struct AccessLog {
         if (route.isSome() && (strlen(route.unwrap()) <= 256)) {
             event.route = route.unwrap();
         }
-        event.method = "UNKNOWN";
-        match (req.method) {
-            HttpMethod.GET => event.method = "GET",
-            HttpMethod.POST => event.method = "POST",
-            HttpMethod.PUT => event.method = "PUT",
-            HttpMethod.DELETE => event.method = "DELETE",
-            HttpMethod.PATCH => event.method = "PATCH",
-            HttpMethod.OPTIONS => event.method = "OPTIONS",
-            HttpMethod.HEAD => event.method = "HEAD",
-            _ => {
-            },
-        };
+        event.method = httpMethodName(req.method);
         event.status = res.status_code;
         event.io_failed = res.io_failed;
         event.handler_failed = res.handler_failed;

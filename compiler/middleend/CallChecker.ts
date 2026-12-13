@@ -5,14 +5,27 @@ import * as AST from "../common/AST";
 import { CompilerError } from "../common/CompilerError";
 import { isConstantArrayStorage } from "../common/ArrayElementStorage";
 import { lowerImplicitConversion } from "./lowering/ImplicitConversions";
-import { TypeUtils, implicitlyAddressesConstant } from "./TypeUtils";
+import {
+  TypeUtils,
+  implicitlyAddressesConstant,
+  nominalType,
+} from "./TypeUtils";
 import {
   rejectConstantOperatorAddress,
   type OperatorOverloadRejections,
 } from "./OverloadResolver";
 import { PRIMITIVE_STRUCT_MAP } from "./BuiltinTypes";
 import type { CheckerContext } from "./CheckerContext";
+import { owningCopyError } from "./OwningCopyError";
+import { aliasMetaType } from "./AliasedAggregate";
 import { SymbolTable } from "./SymbolTable";
+import {
+  applyTypeArguments,
+  bindMethod,
+  constraintViolation,
+  namedFunction,
+  selectFunctionReference,
+} from "./FunctionReferences";
 import { validateExternVariadicArguments } from "./validators/ExternAbiValidator";
 import {
   ADDRESS_OF_CONSTANT_CODE,
@@ -31,6 +44,7 @@ import {
   STATIC_MEMBER_NOT_FOUND_CODE,
   TUPLE_INDEX_INVALID_CODE,
 } from "./TypeCheckerBase";
+import { formatDiagnosticTypePair } from "./DiagnosticTypeFormatter";
 
 function withoutAliasShape(type: AST.BasicTypeNode): AST.BasicTypeNode {
   const result = { ...type };
@@ -139,25 +153,83 @@ function mentionsSelf(method: AST.SpecMethod): boolean {
   );
 }
 
+/**
+ * A value receiver takes the object like any value parameter does, so an
+ * owning one has to be a fresh value. A bound method would take it again on
+ * every call.
+ */
+function rejectOwningValueReceiver(
+  context: CheckerContext,
+  member: AST.MemberExpr,
+  method: AST.ASTNode | undefined,
+  bound: boolean,
+  use: AST.ASTNode = member,
+): void {
+  if (method?.kind !== "FunctionDecl") return;
+  const receiver = (method as AST.FunctionDecl).params[0];
+  const object = member.object.resolvedType;
+  if (
+    receiver?.name !== "this" ||
+    receiver.type.kind !== "BasicType" ||
+    receiver.type.pointerDepth > 0 ||
+    object?.kind !== "BasicType"
+  ) {
+    return;
+  }
+  const value = { ...object, pointerDepth: 0 };
+  if (
+    !bound &&
+    object.pointerDepth === 0 &&
+    !context.isPlaceExpression(member.object)
+  ) {
+    context.rejectOwningSlice(
+      member.object,
+      receiver.resolvedType ?? receiver.type,
+    );
+    return;
+  }
+  const position = `into the value receiver of '${member.property}'`;
+  const owner = context.findAutoDestroyOwner(value);
+  if (owner) {
+    context.addError(
+      owningCopyError(owner.name, position, false, member.location),
+    );
+  } else if (context.namesTypeParameter(value)) {
+    use.genericCopy = { type: value, position, replaces: false };
+  }
+}
+
+export function rejectOwningReceiverCopy(
+  context: CheckerContext,
+  expr: AST.CallExpr,
+): void {
+  const callee =
+    expr.callee.kind === "GenericInstantiation"
+      ? expr.callee.base
+      : expr.callee;
+  if (callee.kind !== "Member") return;
+  rejectOwningValueReceiver(
+    context,
+    callee,
+    expr.resolvedDeclaration ?? callee.resolvedDeclaration,
+    false,
+    expr,
+  );
+}
+
 export function checkCall(
   this: CheckerContext,
   expr: AST.CallExpr,
 ): AST.TypeNode | undefined {
-  let name: string | undefined;
   let genericArgs: AST.TypeNode[] = expr.genericArgs || [];
 
   // Handle direct function calls or generic instantiation calls
-  if (expr.callee.kind === "Identifier") {
-    name = (expr.callee as AST.IdentifierExpr).name;
-  } else if (expr.callee.kind === "GenericInstantiation") {
-    const genExpr = expr.callee as AST.GenericInstantiationExpr;
-    if (genExpr.base.kind === "Identifier") {
-      name = (genExpr.base as AST.IdentifierExpr).name;
-      if (genericArgs.length === 0) {
-        genericArgs = genExpr.genericArgs;
-      }
-    }
+  let callee = expr.callee;
+  if (callee.kind === "GenericInstantiation") {
+    if (genericArgs.length === 0) genericArgs = callee.genericArgs;
+    callee = callee.base;
   }
+  const name = callee.kind === "Identifier" ? callee.name : undefined;
 
   if (name) {
     // Handle intrinsics
@@ -222,101 +294,105 @@ export function checkCall(
         location: expr.location,
       };
     }
+  }
 
-    const symbol = this.currentScope.resolve(name);
-
-    if (symbol && symbol.kind === "Function") {
-      const candidates = [symbol, ...(symbol.overloads || [])];
-      // With one candidate, an array-literal argument may convert its
-      // elements to the parameter's spec-pointer element type.
-      const only = candidates.length === 1 ? symbol.type : undefined;
-      if (
-        only?.kind === "FunctionType" &&
-        !(symbol.declaration as AST.FunctionDecl | undefined)?.genericParams
-          ?.length
-      )
-        expr.args.forEach((arg, index) => {
-          const parameter = only.paramTypes[index];
-          if (parameter) this.noteValueTarget(arg, parameter);
-        });
-      const argTypes = expr.args.map((arg) => this.checkExpression(arg));
-
-      const match = this.resolveOverload(
-        name,
-        candidates,
-        argTypes,
-        genericArgs,
-        expr.location,
-        expr.args,
-      );
-
-      expr.resolvedDeclaration = match.declaration as
-        AST.FunctionDecl | AST.ExternDecl;
-      expr.callee.resolvedType = match.type;
-
-      // Passing a value by value copies it into the callee's own storage.
-      const variadicIndex =
-        match.declaration.kind === "FunctionDecl"
-          ? (match.declaration as AST.FunctionDecl).params.findIndex(
-              (parameter) => parameter.isVariadic,
-            )
-          : -1;
-      const fixedParamCount =
-        variadicIndex >= 0 ? variadicIndex : match.type.paramTypes.length;
-      expr.args.forEach((argument, index) => {
-        const parameterType = match.type.paramTypes[index];
-        if (parameterType && index < fixedParamCount) {
-          argTypes[index] =
-            this.contextualizeArrayLiteral(argument, parameterType) ??
-            argTypes[index];
-          this.checkIntegerConstantRange(argument, parameterType);
-        }
-        this.rejectOwningCopy(
-          argument,
-          match.type.paramTypes[index] ?? argTypes[index],
-          "into an argument",
-          argument.location,
-        );
+  const symbol = namedFunction(this, callee);
+  if (symbol) {
+    const candidates = [symbol, ...(symbol.overloads || [])];
+    // With one candidate, an array-literal argument may convert its
+    // elements to the parameter's spec-pointer element type.
+    const only = candidates.length === 1 ? symbol.type : undefined;
+    if (
+      only?.kind === "FunctionType" &&
+      !(symbol.declaration as AST.FunctionDecl | undefined)?.genericParams
+        ?.length
+    )
+      expr.args.forEach((arg, index) => {
+        const parameter = only.paramTypes[index];
+        if (parameter) this.noteValueTarget(arg, parameter);
       });
+    const argTypes = expr.args.map((arg) => this.checkExpression(arg));
 
-      if (match.declaration.kind === "Extern") {
-        validateExternVariadicArguments(
-          argTypes,
-          expr.args,
-          match.type.paramTypes.length,
+    const match = this.resolveOverload(
+      name ?? symbol.name,
+      candidates,
+      argTypes,
+      genericArgs,
+      expr.location,
+      expr.args,
+    );
+
+    expr.resolvedDeclaration = match.declaration as
+      AST.FunctionDecl | AST.ExternDecl;
+    expr.callee.resolvedType = match.type;
+
+    // Passing a value by value copies it into the callee's own storage.
+    const variadicIndex =
+      match.declaration.kind === "FunctionDecl"
+        ? (match.declaration as AST.FunctionDecl).params.findIndex(
+            (parameter) => parameter.isVariadic,
+          )
+        : -1;
+    const fixedParamCount =
+      variadicIndex >= 0 ? variadicIndex : match.type.paramTypes.length;
+    expr.args.forEach((argument, index) => {
+      const parameterType = match.type.paramTypes[index];
+      if (parameterType && index < fixedParamCount) {
+        argTypes[index] = this.settleEnumValue(
+          argument,
+          argTypes[index],
+          parameterType,
         );
+        argTypes[index] =
+          this.contextualizeArrayLiteral(argument, parameterType) ??
+          argTypes[index];
+        this.checkIntegerConstantRange(argument, parameterType);
       }
+      this.rejectOwningCopy(
+        argument,
+        match.type.paramTypes[index] ?? argTypes[index],
+        "into an argument",
+        argument.location,
+      );
+    });
 
-      // Handle Variadic Argument Packing
-      if (match.type.isVariadic && match.declaration.kind === "FunctionDecl") {
-        packVariadicArguments.call(
-          this,
-          expr,
-          match.declaration as AST.FunctionDecl,
-          match.type,
-        );
-      }
-
-      // Ensure base identifier in GenericInstantiation has resolvedType for CodeGenerator
-      if (expr.callee.kind === "GenericInstantiation") {
-        const genExpr = expr.callee as AST.GenericInstantiationExpr;
-        if (genExpr.base.kind === "Identifier") {
-          genExpr.base.resolvedType = match.type;
-        }
-      }
-
-      if (match.genericArgs) {
-        expr.genericArgs = match.genericArgs;
-      }
-
-      return (match.type as AST.FunctionTypeNode).returnType;
+    if (match.declaration.kind === "Extern") {
+      validateExternVariadicArguments(
+        argTypes,
+        expr.args,
+        match.type.paramTypes.length,
+      );
     }
+
+    // Handle Variadic Argument Packing
+    if (match.type.isVariadic && match.declaration.kind === "FunctionDecl") {
+      packVariadicArguments.call(
+        this,
+        expr,
+        match.declaration as AST.FunctionDecl,
+        match.type,
+      );
+    }
+
+    // The code generator reads the function from the named expression, also
+    // inside a generic instantiation.
+    callee.resolvedType = match.type;
+    if (callee.kind === "Member")
+      callee.resolvedDeclaration = match.declaration as
+        AST.FunctionDecl | AST.ExternDecl;
+
+    if (match.genericArgs) {
+      expr.genericArgs = match.genericArgs;
+    }
+
+    return (match.type as AST.FunctionTypeNode).returnType;
   }
 
   if (expr.callee.kind === "Member") CALLEE_MEMBERS.add(expr.callee);
   // A called generic function infers its type arguments from the call.
   this.instantiatedGenericReferences.add(expr.callee);
   const calleeType = this.checkExpression(expr.callee);
+  noteArgumentTargets(this, expr, calleeType);
   const argTypes = expr.args.map((arg) => this.checkExpression(arg));
 
   // Handle enum variant constructor
@@ -355,38 +431,28 @@ export function checkCall(
     calleeType.kind !== "LambdaType"
   ) {
     const rejections: OperatorOverloadRejections = {};
-    const method = this.findOperatorOverload(
+    const selected = this.resolveOperator(
       calleeType,
       "__call__",
       argTypes.filter((t): t is AST.TypeNode => t !== undefined),
       rejections,
     );
-    if (!method) rejectConstantOperatorAddress(rejections, expr.location);
+    if (!selected) rejectConstantOperatorAddress(rejections, expr.location);
 
-    if (method) {
-      const context = this.resolveMemberWithContext(
-        calleeType as AST.BasicTypeNode,
-        "__call__",
-      );
+    if (selected) {
+      const { declaration, signature } = selected;
       for (let i = 0; i < expr.args.length; i++) {
-        const parameter = method.params[i + 1];
-        if (parameter) {
-          const parameterType = context?.genericMap
-            ? this.substituteType(parameter.type, context.genericMap)
-            : parameter.type;
+        const parameterType = signature.paramTypes[i + 1];
+        if (parameterType)
           this.checkIntegerConstantRange(expr.args[i]!, parameterType);
-        }
       }
       expr.operatorOverload = {
         methodName: "__call__",
         targetType: calleeType,
-        methodDeclaration: method,
+        methodDeclaration: declaration,
+        methodType: signature,
       };
-      return this.resolveType(
-        context?.genericMap
-          ? this.substituteType(method.returnType, context.genericMap)
-          : method.returnType,
-      );
+      return signature.returnType;
     }
 
     throw new CompilerError(
@@ -530,19 +596,18 @@ export function checkCall(
         ) {
           typeMap.set(decl.genericParams[i]!.name, expr.genericArgs[i]!);
         }
-        effectiveFuncType = this.substituteType(
+        effectiveFuncType = applyTypeArguments(
+          this,
           effectiveFuncType,
           typeMap,
-        ) as AST.FunctionTypeNode;
+        );
       } else {
         // Infer generics from arguments
         const typeMap = new Map<string, AST.TypeNode>();
-        for (
-          let i = 0;
-          i < effectiveFuncType.paramTypes.length && i < argTypes.length;
-          i++
-        ) {
-          const paramType = effectiveFuncType.paramTypes[i]!;
+        const { paramTypes } =
+          effectiveFuncType.methodBinding ?? effectiveFuncType;
+        for (let i = 0; i < paramTypes.length && i < argTypes.length; i++) {
+          const paramType = paramTypes[i]!;
           const argType = argTypes[i];
           if (argType) {
             inferGenericArgs(paramType, argType, decl.genericParams, typeMap);
@@ -550,10 +615,11 @@ export function checkCall(
         }
 
         if (typeMap.size > 0) {
-          effectiveFuncType = this.substituteType(
+          effectiveFuncType = applyTypeArguments(
+            this,
             effectiveFuncType,
             typeMap,
-          ) as AST.FunctionTypeNode;
+          );
           // Store inferred generics for code generation
           expr.genericArgs = decl.genericParams.map(
             (p) =>
@@ -569,6 +635,21 @@ export function checkCall(
           );
         }
       }
+    }
+
+    if (
+      decl?.genericParams?.length &&
+      expr.genericArgs?.length &&
+      expr.callee.kind !== "GenericInstantiation"
+    ) {
+      const violation = constraintViolation(
+        this,
+        decl.genericParams,
+        expr.genericArgs,
+        expr.location,
+        funcType.methodBinding?.typeArguments,
+      );
+      if (violation) throw violation;
     }
 
     if (effectiveFuncType.declaration) {
@@ -673,6 +754,55 @@ export function checkCall(
   return undefined;
 }
 
+/**
+ * Tell the arguments of a call their parameter types, where the callee alone
+ * determines them: one signature without type parameters left to infer.
+ */
+function noteArgumentTargets(
+  context: CheckerContext,
+  expr: AST.CallExpr,
+  calleeType: AST.TypeNode | undefined,
+): void {
+  const info =
+    expr.callee.kind === "Member"
+      ? (expr.callee as AST.MemberExpr & { enumVariantInfo?: any })
+          .enumVariantInfo
+      : undefined;
+  if (info) {
+    const enumDecl = info.enumDecl as AST.EnumDecl;
+    const payload = (info.variant as AST.EnumVariant).dataType;
+    if (payload?.kind !== "EnumVariantTuple") return;
+    const typeArguments: readonly AST.TypeNode[] = info.genericArgs?.length
+      ? info.genericArgs
+      : (context.enumTargetArguments(expr, enumDecl) ?? []);
+    if (typeArguments.length !== enumDecl.genericParams.length) return;
+    const typeMap = new Map(
+      enumDecl.genericParams.map((param, i) => [param.name, typeArguments[i]!]),
+    );
+    expr.args.forEach((arg, index) => {
+      const type = payload.types[index];
+      if (type)
+        context.noteValueTarget(arg, context.substituteType(type, typeMap));
+    });
+    return;
+  }
+  if (calleeType?.kind !== "FunctionType" && calleeType?.kind !== "LambdaType")
+    return;
+  const signature = calleeType as AST.FunctionTypeNode;
+  const declaration = signature.declaration as AST.FunctionDecl | undefined;
+  if (
+    signature.overloads?.length ||
+    signature.isVariadic ||
+    (declaration?.genericParams?.length &&
+      expr.callee.kind !== "GenericInstantiation")
+  )
+    return;
+  expr.args.forEach((arg, index) => {
+    const parameter = signature.paramTypes[index];
+    if (parameter) context.noteValueTarget(arg, parameter);
+  });
+}
+
 function handleEnumVariantCall(
   this: CheckerContext,
   expr: AST.CallExpr,
@@ -683,7 +813,9 @@ function handleEnumVariantCall(
   const variant = enumVariantInfo.variant as AST.EnumVariant;
   const typeMap = new Map<string, AST.TypeNode>();
   const enumDecl = enumVariantInfo.enumDecl as AST.EnumDecl;
-  const genericArgs = enumVariantInfo.genericArgs || [];
+  const genericArgs = enumVariantInfo.genericArgs?.length
+    ? enumVariantInfo.genericArgs
+    : (this.enumTargetArguments(expr, enumDecl) ?? []);
 
   if (enumDecl.genericParams && genericArgs.length > 0) {
     for (
@@ -758,24 +890,15 @@ function handleEnumVariantCall(
 
   (expr as any).enumVariantInfo = enumVariantInfo;
 
+  const known = typeMap.size === enumDecl.genericParams.length;
+  this.noteEnumArguments(expr, enumDecl, known);
   // Return specialized type if generics were inferred
-  if (enumDecl.genericParams && typeMap.size > 0) {
-    return {
-      kind: "BasicType",
-      name: enumDecl.name,
-      genericArgs: enumDecl.genericParams.map(
-        (p) =>
-          typeMap.get(p.name) ||
-          ({
-            kind: "BasicType",
-            name: p.name,
-            location: expr.location,
-          } as AST.TypeNode),
-      ),
-      pointerDepth: 0,
-      arrayDimensions: [],
-      location: expr.location,
-    };
+  if (known && typeMap.size > 0) {
+    return nominalType(
+      enumDecl,
+      enumDecl.genericParams.map((param) => typeMap.get(param.name)!),
+      expr.location,
+    );
   }
 
   return calleeType;
@@ -804,6 +927,12 @@ function validateFunctionCall(
   }
 
   for (let i = 0; i < funcType.paramTypes.length; i++) {
+    if (expr.args[i])
+      argTypes[i] = this.settleEnumValue(
+        expr.args[i]!,
+        argTypes[i],
+        funcType.paramTypes[i],
+      );
     const paramType = funcType.paramTypes[i]!;
     let argType = argTypes[i];
     const argument = expr.args[i];
@@ -819,10 +948,9 @@ function validateFunctionCall(
       );
     }
     if (argType && !this.areTypesCompatible(paramType, argType)) {
+      const [expected, actual] = formatDiagnosticTypePair(paramType, argType);
       throw new CompilerError(
-        `Argument ${i + 1} type mismatch: expected ${this.formatDiagnosticType(
-          paramType,
-        )}, got ${this.formatDiagnosticType(argType)}`,
+        `Argument ${i + 1} type mismatch: expected ${expected}, got ${actual}`,
         "Ensure argument types match.",
         expr.args[i]!.location,
         CALL_ARGUMENT_TYPE_MISMATCH_CODE,
@@ -876,15 +1004,11 @@ export function checkMember(
       }
 
       if (symbol && symbol.kind === "Struct") {
-        effectiveObjectType = {
-          kind: "BasicType",
-          name: symbol.name,
-          genericArgs: [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: objectType.location,
-          resolvedDeclaration: symbol.declaration as AST.StructDecl,
-        };
+        effectiveObjectType = nominalType(
+          symbol.declaration as AST.StructDecl,
+          [],
+          objectType.location,
+        );
       }
     }
   }
@@ -892,7 +1016,7 @@ export function checkMember(
   // Handle module member access
   if ((effectiveObjectType as any).kind === "ModuleType") {
     const moduleScope = (effectiveObjectType as any).moduleScope;
-    const symbol = moduleScope?.resolve(expr.property);
+    let symbol = moduleScope?.resolve(expr.property);
     if (!symbol) {
       throw new CompilerError(
         `Module has no exported member '${expr.property}'`,
@@ -900,6 +1024,17 @@ export function checkMember(
         expr.location,
         MEMBER_NOT_FOUND_CODE,
       );
+    }
+
+    if (
+      symbol.kind === "Function" &&
+      (symbol.declaration?.kind === "FunctionDecl" ||
+        symbol.declaration?.kind === "Extern")
+    ) {
+      // A namespaced function used as a value needs its declaration to
+      // produce the mangled symbol (BUG-838).
+      symbol = selectFunctionReference(this, symbol, expr, expr.property);
+      expr.resolvedDeclaration = symbol.declaration;
     }
 
     if (symbol.kind === "Variable") {
@@ -913,15 +1048,7 @@ export function checkMember(
       const enumDecl = symbol.declaration as AST.EnumDecl;
       return {
         kind: "MetaType",
-        type: {
-          kind: "BasicType",
-          name: enumDecl.name,
-          genericArgs: [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: expr.location,
-          resolvedDeclaration: enumDecl,
-        },
+        type: nominalType(enumDecl, [], expr.location),
         location: expr.location,
       } as any;
     }
@@ -938,49 +1065,18 @@ export function checkMember(
     if (symbol.kind === "Struct") {
       return {
         kind: "MetaType",
-        type: {
-          kind: "BasicType",
-          name: symbol.name,
-          genericArgs: [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: expr.location,
-          resolvedDeclaration: symbol.declaration,
-        },
+        type: nominalType(
+          symbol.declaration as AST.StructDecl,
+          [],
+          expr.location,
+        ),
         location: expr.location,
       } as any;
     }
 
-    if (symbol.kind === "TypeAlias") {
-      // Resolve the alias
-      const aliasDecl = symbol.declaration as AST.TypeAliasDecl;
-      const resolvedType = this.resolveType(aliasDecl.type);
-
-      if (resolvedType.kind === "BasicType") {
-        // If it aliases a struct, return MetaType for static access
-        // We need to find the symbol for the resolved type name
-        // It might be in the current scope or in the module scope where the alias is defined
-        let structSymbol = this.currentScope.resolve(resolvedType.name);
-
-        if (!structSymbol && symbol.moduleScope) {
-          structSymbol = symbol.moduleScope.resolve(resolvedType.name);
-        }
-
-        // If still not found, try to resolve it via TypeUtils or global scope if possible
-        // But resolvedType.name should be resolvable if the alias is valid.
-
-        if (structSymbol && structSymbol.kind === "Struct") {
-          return {
-            kind: "MetaType",
-            type: {
-              ...resolvedType,
-              resolvedDeclaration: structSymbol.declaration,
-            },
-            location: expr.location,
-          } as any;
-        }
-      }
-    }
+    // `lib.Alias.new()` and `lib.Alias.Variant`, as for an unqualified alias.
+    const meta = aliasMetaType.call(this, symbol, expr.location);
+    if (meta) return meta as any;
 
     return symbol.type;
   }
@@ -1020,23 +1116,22 @@ export function checkMember(
             ENUM_VARIANT_ARGUMENT_COUNT_MISMATCH_CODE,
           );
         }
+        let genericArgs = innerType.genericArgs ?? [];
+        if (!CALLEE_MEMBERS.has(expr) && !ENUM_VARIANT_LABELS.has(expr)) {
+          if (genericArgs.length === 0)
+            genericArgs = this.enumTargetArguments(expr, enumDecl) ?? [];
+          this.noteEnumArguments(expr, enumDecl, genericArgs.length > 0);
+        }
         // Store variant info for code generation
         (expr as any).enumVariantInfo = {
           enumDecl,
           variant,
           variantIndex: enumDecl.variants.indexOf(variant),
-          genericArgs: innerType.genericArgs,
+          genericArgs,
         };
 
         // Return the enum type - variant construction returns enum type
-        return {
-          kind: "BasicType",
-          name: innerType.name,
-          genericArgs: innerType.genericArgs || [],
-          pointerDepth: 0,
-          arrayDimensions: [],
-          location: expr.location,
-        };
+        return nominalType(enumDecl, genericArgs, expr.location);
       }
       // If not a variant, fall through to check for methods (handled below)
     }
@@ -1054,23 +1149,18 @@ export function checkMember(
         const { members, genericMap } = memberContext;
         if (members.length === 1 && members[0]?.kind === "FunctionDecl") {
           const singleMethod = members[0];
-          let { returnType, paramTypes } = resolveMethodTypesInModuleContext(
-            this,
-            singleMethod,
-            memberContext.decl.genericParams,
-          );
-
-          if (genericMap && genericMap.size > 0) {
-            returnType = this.substituteType(returnType, genericMap);
-            paramTypes = paramTypes.map((type) =>
-              this.substituteType(type, genericMap),
-            );
-          }
-
           return {
             kind: "FunctionType",
-            returnType,
-            paramTypes,
+            ...bindMethod(
+              this,
+              singleMethod,
+              resolveMethodTypesInModuleContext(
+                this,
+                singleMethod,
+                memberContext.decl.genericParams,
+              ),
+              genericMap,
+            ),
             location: expr.location,
             declaration: singleMethod,
           } as AST.FunctionTypeNode;
@@ -1081,30 +1171,24 @@ export function checkMember(
         ) as AST.FunctionDecl[];
 
         if (methods.length > 0) {
-          const candidates = methods.map((method) => {
-            // Resolve types in module context first
-            let { returnType, paramTypes } = resolveMethodTypesInModuleContext(
-              this,
-              method,
-              memberContext.decl.genericParams,
-            );
-
-            // Substitute generics if we have a map
-            if (genericMap && genericMap.size > 0) {
-              returnType = this.substituteType(returnType, genericMap);
-              paramTypes = paramTypes.map((t) =>
-                this.substituteType(t, genericMap),
-              );
-            }
-
-            return {
-              kind: "FunctionType",
-              returnType: returnType,
-              paramTypes: paramTypes,
-              location: expr.location,
-              declaration: method,
-            } as AST.FunctionTypeNode;
-          });
+          const candidates = methods.map(
+            (method) =>
+              ({
+                kind: "FunctionType",
+                ...bindMethod(
+                  this,
+                  method,
+                  resolveMethodTypesInModuleContext(
+                    this,
+                    method,
+                    memberContext.decl.genericParams,
+                  ),
+                  genericMap,
+                ),
+                location: expr.location,
+                declaration: method,
+              }) as AST.FunctionTypeNode,
+          );
 
           if (candidates.length === 1) {
             return candidates[0];
@@ -1171,14 +1255,15 @@ export function checkMember(
         member.kind === "StructField" &&
         effectiveObjectType === objectType
       ) {
-        const fieldType = this.resolveType(
-          member.resolvedType ?? (member as AST.StructField).type,
+        // Type parameters are replaced before resolving: here their names
+        // may mean another type of this scope (BUG-938).
+        const declaredType =
+          member.resolvedType ?? (member as AST.StructField).type;
+        let resultType = this.resolveType(
+          genericMap && genericMap.size > 0
+            ? this.substituteType(declaredType, genericMap)
+            : declaredType,
         );
-        let resultType = fieldType;
-
-        if (genericMap && genericMap.size > 0) {
-          resultType = this.substituteType(fieldType, genericMap);
-        }
 
         // Propagate constness from parent object to field
         if (
@@ -1340,35 +1425,36 @@ export function checkMember(
           );
         }
 
-        if (!compatibleMethods) {
-          const method = compatibleMethod;
-
-          // Resolve types in module context first
-          const { returnType: initReturnType, paramTypes: allParamTypes } =
-            resolveMethodTypesInModuleContext(
+        // A bound method is a lambda without the receiver parameter.
+        const boundMethodType = (
+          method: AST.FunctionDecl | AST.SpecMethod,
+        ): AST.LambdaTypeNode => {
+          const { returnType, paramTypes } = resolveMethodTypesInModuleContext(
+            this,
+            method,
+            memberContext.decl.genericParams,
+          );
+          return {
+            kind: "LambdaType",
+            ...bindMethod(
               this,
               method,
-              memberContext.decl.genericParams,
-            );
-          let returnType = initReturnType;
-
-          // Strip 'this' parameter
-          let paramTypes = allParamTypes.slice(1);
-
-          if (genericMap && genericMap.size > 0) {
-            returnType = this.substituteType(returnType, genericMap);
-            paramTypes = paramTypes.map((t) =>
-              this.substituteType(t, genericMap),
-            );
-          }
-
-          return {
-            kind: "LambdaType", // Return LambdaType for bound methods
-            returnType: returnType,
-            paramTypes,
+              { returnType, paramTypes: paramTypes.slice(1) },
+              genericMap,
+            ),
             location: expr.location,
             declaration: method,
           } as AST.LambdaTypeNode;
+        };
+
+        if (!CALLEE_MEMBERS.has(expr)) {
+          for (const method of compatibleMethods ?? [compatibleMethod]) {
+            rejectOwningValueReceiver(this, expr, method, true);
+          }
+        }
+
+        if (!compatibleMethods) {
+          return boundMethodType(compatibleMethod);
         }
 
         // Multiple overloads
@@ -1397,30 +1483,7 @@ export function checkMember(
           // This part is tricky. Existing overload logic works on FunctionType.
           // Let's stick to FunctionType but add a property 'isBoundMethod'.
 
-          const candidates = compatibleMethods.map((method) => {
-            const { returnType: rt, paramTypes: apt } =
-              resolveMethodTypesInModuleContext(
-                this,
-                method,
-                memberContext.decl.genericParams,
-              );
-
-            let ret = rt;
-            let pts = apt.slice(1); // Strip this
-
-            if (genericMap && genericMap.size > 0) {
-              ret = this.substituteType(ret, genericMap);
-              pts = pts.map((t) => this.substituteType(t, genericMap));
-            }
-
-            return {
-              kind: "LambdaType",
-              returnType: ret,
-              paramTypes: pts,
-              location: expr.location,
-              declaration: method,
-            } as AST.LambdaTypeNode;
-          });
+          const candidates = compatibleMethods.map(boundMethodType);
 
           (result as any).overloads = candidates;
           return result;
@@ -1486,11 +1549,20 @@ export function checkIndex(
     return pointerElement;
   }
 
+  // A call's declared return type may still name a pointer alias such as
+  // `string`; resolve it so `word()[0]` indexes like a `string` local.
+  const pointerType =
+    objectType.kind === "BasicType" &&
+    objectType.pointerDepth === 0 &&
+    objectType.arrayDimensions.length === 0
+      ? this.resolveType(objectType)
+      : objectType;
+
   // Handle pointer indexing before the general array-shape path
   if (
-    objectType.kind === "BasicType" &&
-    objectType.pointerDepth > 0 &&
-    objectType.arrayDimensions.length === 0
+    pointerType.kind === "BasicType" &&
+    pointerType.pointerDepth > 0 &&
+    pointerType.arrayDimensions.length === 0
   ) {
     if (indexType && !TypeUtils.isIntegerType(indexType)) {
       throw new CompilerError(
@@ -1501,8 +1573,8 @@ export function checkIndex(
       );
     }
     return {
-      ...objectType,
-      pointerDepth: objectType.pointerDepth - 1,
+      ...pointerType,
+      pointerDepth: pointerType.pointerDepth - 1,
     };
   }
 
@@ -1531,7 +1603,7 @@ export function checkIndex(
   // Try __get__ operator overload
   if (indexType) {
     const rejections: OperatorOverloadRejections = {};
-    const selected = this.resolveIndexOperator(
+    const selected = this.resolveOperator(
       objectType,
       "__get__",
       [indexType],
@@ -1605,10 +1677,24 @@ function inferGenericArgs(
   typeMap: Map<string, AST.TypeNode>,
 ): void {
   if (paramType.kind === "BasicType") {
-    // Direct match: paramType is T
+    // Direct match: paramType is T, or T behind pointers and array dimensions
+    // that the argument has as well (`*T` for a `*int`).
     if (genericParams.some((p) => p.name === paramType.name)) {
       if (!typeMap.has(paramType.name)) {
-        typeMap.set(paramType.name, argType);
+        typeMap.set(
+          paramType.name,
+          argType.kind === "BasicType" &&
+            argType.pointerDepth >= paramType.pointerDepth &&
+            argType.arrayDimensions.length >= paramType.arrayDimensions.length
+            ? {
+                ...argType,
+                pointerDepth: argType.pointerDepth - paramType.pointerDepth,
+                arrayDimensions: argType.arrayDimensions.slice(
+                  paramType.arrayDimensions.length,
+                ),
+              }
+            : argType,
+        );
       }
       return;
     }

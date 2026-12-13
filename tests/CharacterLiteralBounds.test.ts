@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { lexWithGrammar } from "../compiler/frontend/GrammarLexer";
 import { Parser } from "../compiler/frontend/Parser";
 import { expectCorrectnessSuite } from "./helpers/compilerCorrectness";
 
@@ -36,7 +37,6 @@ const valid = [
   [String.raw`'\\'`, "\\"],
   [String.raw`'\''`, "'"],
   [String.raw`'\"'`, '"'],
-  [String.raw`'\q'`, "q"],
   [String.raw`'\x41'`, "A"],
   [String.raw`'\xF0'`, "\u00f0"],
   [String.raw`'\u0041'`, "A"],
@@ -56,6 +56,19 @@ for (const [raw, value] of valid) {
   });
 }
 
+const unknownEscapes = ["b", "f", "a", "v", "e", "q"];
+for (const letter of unknownEscapes) {
+  // spec: R-LEX-8, R-LEX-9
+  test(`character literal rejects the unknown escape \\${letter}`, () => {
+    expect(() =>
+      new Parser(
+        `frame main(){local value:char='\\${letter}';}`,
+        "char-bounds.bpl",
+      ).parse(),
+    ).toThrow(`Unknown escape sequence \\${letter} in character literal`);
+  });
+}
+
 // spec: R-LEX-9
 test("valid escaped character literals retain native values at O0 and O3", () => {
   expectCorrectnessSuite([
@@ -70,3 +83,23 @@ frame main() ret int {
     },
   ]);
 }, 30000);
+
+// The token grammar (formatter, editor) accepts every literal the parser
+// does; it used to stop after one character following a backslash.
+for (const [raw, code] of [
+  [String.raw`'\x41'`, 65],
+  [String.raw`'\x08'`, 8],
+  [String.raw`'\u0041'`, 65],
+  [String.raw`'\\'`, 92],
+  [String.raw`'\''`, 39],
+] as const) {
+  // spec: R-LEX-9
+  test(`token grammar reads the character literal ${raw}`, () => {
+    const tokens = lexWithGrammar(`x = ${raw};`, "char-tokens.bpl");
+    expect(tokens[2]).toMatchObject({
+      type: "CharLiteral",
+      lexeme: raw,
+      literal: code,
+    });
+  });
+}

@@ -205,6 +205,73 @@ struct HttpResponse {
         return r;
     }
 }
+extern strncasecmp(left: string, right: string, length: ulong) ret int;
+
+# True once `raw` holds a whole response framed by Content-Length or
+# chunked encoding (or one that has no body), so the client can stop
+# reading without waiting for the server to close the connection. A
+# response framed by the end of the connection, or one this cannot judge,
+# is read until EOF and left to parseBytes.
+frame ResponseComplete(raw: string, size: long, head: bool) ret bool {
+    if (size < 16) {
+        return false;
+    }
+    local boundary: long = -1;
+    loop (local i: long = 0; ((i + 3) < size) && (i < 16384); i = i + 1) {
+        if ((raw[i] == '\r') && (raw[i + 1] == '\n') && (raw[i + 2] == '\r') && (raw[i + 3] == '\n')) {
+            boundary = i;
+            break;
+        }
+    }
+    if (boundary < 0) {
+        return false;
+    }
+    local status: int = 0;
+    loop (local i: long = 9; i < 12; i = i + 1) {
+        if ((raw[i] < '0') || (raw[i] > '9')) {
+            return false;
+        }
+        status = (status * 10) + cast<int>(raw[i] - '0');
+    }
+    if (status < 200) {
+        return false;
+    }
+    if (head || (status == 204) || (status == 304)) {
+        return true;
+    }
+    local available: long = size - boundary - 4;
+    local line: long = 0;
+    loop ((line < boundary) && (raw[line] != '\n')) {
+        line = line + 1;
+    }
+    line = line + 1;
+    loop (line < boundary) {
+        local end: long = line;
+        loop ((end < boundary) && (raw[end] != '\r')) {
+            end = end + 1;
+        }
+        if (((end - line) > 18) && (strncasecmp(raw + line, "transfer-encoding:", 18) == 0)) {
+            local decoded: ChunkedBody = ChunkDecoder.parse(raw + boundary + 4, available);
+            local complete: bool = decoded.valid;
+            decoded.destroy();
+            return complete;
+        }
+        if (((end - line) > 15) && (strncasecmp(raw + line, "content-length:", 15) == 0)) {
+            local at: long = line + 15;
+            loop ((at < end) && ((raw[at] == ' ') || (raw[at] == '\t'))) {
+                at = at + 1;
+            }
+            local length: long = 0;
+            loop ((at < end) && (raw[at] >= '0') && (raw[at] <= '9') && (length <= 1048576)) {
+                length = (length * 10) + cast<long>(raw[at] - '0');
+                at = at + 1;
+            }
+            return available >= length;
+        }
+        line = end + 2;
+    }
+    return false;
+}
 frame ResponseHeaderDuplicate(headers: *HttpHeaders, name: string) ret bool {
     local key: string = HttpHeaders.lower(name);
     defer free(key);
@@ -222,6 +289,8 @@ struct RequestBuilder {
     url_str: string,
     headers: HttpHeaders,
     body: string,
+    # The body's length in bytes; negative measures `body` up to its NUL.
+    body_length: long,
     timeout_seconds: long,
     ca_file: string,
     frame new(url: string) ret RequestBuilder {
@@ -230,6 +299,7 @@ struct RequestBuilder {
         r.method = HttpMethod.GET;
         r.headers = HttpHeaders.new();
         r.body = "";
+        r.body_length = -1;
         r.custom_method = "";
         r.timeout_seconds = 5;
         r.ca_file = nullptr;
@@ -268,12 +338,24 @@ struct RequestBuilder {
     }
     frame json(this: *RequestBuilder, body: string) ret *RequestBuilder {
         this.body = body;
+        this.body_length = -1;
         this.headers.set("content-type", "application/json");
         return this;
     }
     frame text(this: *RequestBuilder, body: string) ret *RequestBuilder {
         this.body = body;
+        this.body_length = -1;
         this.headers.set("content-type", "text/plain");
+        return this;
+    }
+    # A binary body of `length` bytes (borrowed until send), which may
+    # contain NUL bytes.
+    frame bytes(this: *RequestBuilder, body: string, length: long) ret *RequestBuilder {
+        if ((body == nullptr) || (length < 0)) {
+            throw "Invalid request body";
+        }
+        this.body = body;
+        this.body_length = length;
         return this;
     }
     frame build(this: *RequestBuilder) ret *RequestBuilder {
@@ -394,7 +476,11 @@ frame executeRequest(req: *RequestBuilder) ret *HttpResponse {
     }
     local length: long = 0;
     if (req.body != nullptr) {
-        length = cast<long>(strlen(req.body));
+        if (req.body_length >= 0) {
+            length = req.body_length;
+        } else {
+            length = cast<long>(strlen(req.body));
+        }
     }
     sprintf(cast<string>(&number[0]), "%ld", length);
     sb.append("Content-Length: ");
@@ -436,6 +522,12 @@ frame executeRequest(req: *RequestBuilder) ret *HttpResponse {
             return HttpResponse.parseBytes(buffer, used, strcmp(method, "HEAD") == 0);
         }
         used = used + n;
+        # A server may keep the connection open after a framed response
+        # despite "Connection: close"; stop once the response is whole.
+        if (ResponseComplete(buffer, used, strcmp(method, "HEAD") == 0)) {
+            buffer[used] = 0;
+            return HttpResponse.parseBytes(buffer, used, strcmp(method, "HEAD") == 0);
+        }
     }
     return HttpResponse.failure("Response too large");
 }

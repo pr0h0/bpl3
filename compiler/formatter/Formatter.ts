@@ -1004,14 +1004,10 @@ export class Formatter {
   private formatInterpolatedString(expr: AST.InterpolatedStringExpr): string {
     let output = "`";
     for (const part of expr.parts) {
-      if (
-        part.kind === "Literal" &&
-        (part as AST.LiteralExpr).type === "string"
-      ) {
-        // It's a string part
-        const val = (part as AST.LiteralExpr).value as string;
-        // Escape special characters for interpolated string
-        output += this.escapeInterpolatedStringPart(val);
+      // Text keeps its spelling; a string literal in a hole (`${"x"}`) stays
+      // a hole, since its raw spelling includes the quotes.
+      if (part.kind === "Literal" && part.interpolationText) {
+        output += part.raw;
       } else {
         // It's an expression
         output += `\${${this.formatExpression(part)}}`;
@@ -1019,15 +1015,6 @@ export class Formatter {
     }
     output += "`";
     return output;
-  }
-
-  private escapeInterpolatedStringPart(s: string): string {
-    // Interpolated strings decode JSON escapes, including \b and \f.
-    // Raw U+2028/U+2029 are valid text in these literals as well.
-    return JSON.stringify(s)
-      .slice(1, -1)
-      .replace(/`/g, "\\`")
-      .replace(/\$\{/g, "\\${");
   }
 
   private formatBinary(expr: AST.BinaryExpr): string {
@@ -1312,7 +1299,10 @@ export class Formatter {
   }
 
   private formatEnumStructVariant(expr: AST.EnumStructVariantExpr): string {
-    let output = `${expr.enumName}.${expr.variantName} {`;
+    const genericArgs = expr.genericArgs
+      ? `<${expr.genericArgs.map((type) => this.formatType(type)).join(", ")}>`
+      : "";
+    let output = `${expr.enumName}${genericArgs}.${expr.variantName} {`;
     if (expr.fields.length > 0) {
       output += " ";
       output += expr.fields

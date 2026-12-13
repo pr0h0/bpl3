@@ -34,6 +34,7 @@ import {
 import {
   findWasmLinker,
   formatRequiredWasmLinkerError,
+  formatUnlinkedWasmWarning,
   getWasmLinkerCandidates,
   getWasmLinkerProbeTimeoutMs,
   supportsWasmExceptions,
@@ -215,6 +216,7 @@ export function compileToBinary(
       options,
       hostDefaults,
       parallel ? parallel.objects : [compileIR],
+      execPath,
     );
   } catch (error) {
     if (sanitizedIR) removeBestEffort(sanitizedIR);
@@ -523,6 +525,8 @@ function buildClangArgs(
   options: CompileOptions,
   hostDefaults: HostDefaults,
   inputs: string[] = [irPath],
+  /** Where the output ends up; `execPath` may be a temporary name. */
+  outputPath = execPath,
 ): string[] {
   const args: string[] = ["-Wno-override-module"];
   const target = options.target ?? hostDefaults.target;
@@ -544,6 +548,11 @@ function buildClangArgs(
     isEnvFlagEnabled(process.env.BPL_REQUIRE_WASM_LD)
   ) {
     throw new Error(formatRequiredWasmLinkerError(wasmLinkerCandidates));
+  }
+  if (wasmTarget && !wasmLinker) {
+    // Without a linker the driver can only compile (`-c`); say so, since the
+    // output is an object that imports its memory and cannot be instantiated.
+    log.warn(formatUnlinkedWasmWarning(outputPath, wasmLinkerCandidates));
   }
 
   // Debug info
@@ -571,6 +580,8 @@ function buildClangArgs(
     // its exception-handling instructions (see lib/runtime_wasm.ll). The
     // runtime uses those instructions, so the feature is always enabled.
     args.push("-fwasm-exceptions", "-mexception-handling");
+    // For runtime_wasm_format.c; the LLVM IR carries the attribute itself.
+    args.push("-fno-builtin");
     if (supportsWasmExceptions(getCompilerDriver(target))) {
       args.push("-mllvm", "-wasm-enable-sjlj");
     }
@@ -636,13 +647,22 @@ function buildClangArgs(
   if (!options.skipRuntime && wasmTarget) {
     const runtimeWasmPath = path.join(getBplHome(), "lib", "runtime_wasm.ll");
     assertReadableRuntimeInput(runtimeWasmPath, "WebAssembly runtime IR");
+    const runtimeWasmFormatPath = path.join(
+      getBplHome(),
+      "lib",
+      "runtime_wasm_format.c",
+    );
+    assertReadableRuntimeInput(
+      runtimeWasmFormatPath,
+      "WebAssembly formatting runtime",
+    );
     const alreadyLinked =
       (options.object &&
         normalizeArrayOption(options.object).includes(runtimeWasmPath)) ||
       args.includes(runtimeWasmPath);
 
     if (linkWasm && !alreadyLinked) {
-      args.push(runtimeWasmPath);
+      args.push(runtimeWasmPath, runtimeWasmFormatPath);
       if (supportsWasmExceptions(getCompilerDriver(target))) {
         args.push("-x", "assembler", WASM_EH_TAG_STDIN_ARG, "-x", "none");
       }

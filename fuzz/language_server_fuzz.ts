@@ -7,7 +7,9 @@
  * - the call hierarchy is symmetric: each outgoing call from F to G is one of
  *   G's incoming calls from F;
  * - the unused-variable quick fix keeps the program's output, and a typo quick
- *   fix that restores the misspelled name does too.
+ *   fix that restores the misspelled name does too;
+ * - the linter and the documentation generator accept whatever parses, and
+ *   `bpl lint --fix` removes exactly the unused imports added to a program.
  *
  *   bun fuzz/language_server_fuzz.ts [from] [to] [renamesPerProgram] [outDir]
  */
@@ -18,6 +20,10 @@ import { pathToFileURL } from "url";
 import type { Position, Range } from "vscode-languageserver";
 import { TextDocument } from "vscode-languageserver-textdocument";
 
+import { DocumentationGenerator } from "../compiler/docs/DocumentationGenerator";
+import { Parser } from "../compiler/frontend/Parser";
+import { fixUnusedImports } from "../compiler/linter/LintFixes";
+import { Linter } from "../compiler/linter/Linter";
 import { ASTCompletionHandler } from "../vscode-ext/src/services/ASTCompletionHandler";
 import { ASTDefinitionHandler } from "../vscode-ext/src/services/ASTDefinitionHandler";
 import { ASTHoverHandler } from "../vscode-ext/src/services/ASTHoverHandler";
@@ -38,7 +44,26 @@ import { SymbolIndex } from "../vscode-ext/src/services/SymbolIndex";
 import { TypeHierarchyProvider } from "../vscode-ext/src/services/TypeHierarchyProvider";
 import { unusedVariableEdit } from "../vscode-ext/src/services/UnusedVariableCodeAction";
 import { createSeededRandom, runBplOraclePipeline } from "./compilerFuzz";
-import { generateOracleProgram } from "./programGenerator";
+import {
+  MODULE_MARKER,
+  composeFuzzModules,
+  generateModuleProgram,
+  readFuzzModules,
+} from "./moduleProgramGenerator";
+import { generateSpecProgram } from "./specProgramGenerator";
+import { generateEnumProgram } from "./enumProgramGenerator";
+import { generateOwnershipProgram } from "./ownershipProgramGenerator";
+import { generateMatchProgram } from "./matchProgramGenerator";
+import { generateClosureProgram } from "./closureProgramGenerator";
+import { generateAnyProgram } from "./anyProgramGenerator";
+import { generateGenericProgram } from "./genericProgramGenerator";
+import { generateAsmProgram } from "./asmProgramGenerator";
+import { generateVariadicProgram } from "./variadicProgramGenerator";
+import { generateNumericProgram } from "./numericProgramGenerator";
+import { generateTupleProgram } from "./tupleProgramGenerator";
+import { generateInterpolationProgram } from "./interpolationProgramGenerator";
+import { generateInheritanceProgram } from "./inheritanceProgramGenerator";
+import { EXPECT_MARKER, generateOracleProgram } from "./programGenerator";
 import { mutateProgramTypes } from "./typeMutation";
 
 const POSITIONS_PER_DOCUMENT = 25;
@@ -248,6 +273,62 @@ function checkQuickFixes(
   }
 }
 
+const UNUSED_IMPORTS = [
+  'import [FuzzA] from "./fuzz_a.bpl";',
+  'import fuzzA, # kept nowhere\n    [FuzzB] from "./fuzz_a.bpl";',
+  'import * as fuzzA from "./fuzz_a.bpl"; ',
+  '    import fuzzA as fuzzB, {FUZZ_C} from "./fuzz_a.bpl";\t',
+];
+
+/** Lint and document a program, and add imports for `--fix` to remove. */
+function checkSourceTools(
+  path: string,
+  source: string,
+  rng: () => number,
+): void {
+  const int = (max: number) => Math.floor(rng() * (max + 1));
+  const parse = (text: string) => {
+    try {
+      return new Parser(text, path).parse(false);
+    } catch {
+      return undefined; // Damaged source need not parse.
+    }
+  };
+  const program = parse(source);
+  if (!program) return;
+  attempt("lint", () => new Linter().lint(program, source));
+  writeFileSync(path, source);
+  attempt("docs", () => new DocumentationGenerator().generate(path));
+  const clean = attempt("lintFix", () => fixUnusedImports(program, source));
+  if (clean !== undefined) {
+    const again = parse(clean);
+    if (!again) report("lint fix left source that does not parse", clean);
+    else if (fixUnusedImports(again, clean) !== undefined)
+      report("lint fix is not idempotent", clean);
+  }
+
+  // A top-level declaration starts in the first column of a line.
+  const base = clean ?? source;
+  const starts = [
+    ...base.matchAll(/^(?:import|frame|struct|enum|global) /gm),
+  ].map((match) => match.index);
+  if (starts.length === 0) return;
+  let added = base;
+  const picked = new Set(
+    Array.from({ length: 1 + int(2) }, () => starts[int(starts.length - 1)]!),
+  );
+  for (const at of [...picked].sort((a, b) => b - a)) {
+    const text = UNUSED_IMPORTS[int(UNUSED_IMPORTS.length - 1)]!;
+    added = `${added.slice(0, at)}${text}\n${added.slice(at)}`;
+  }
+  const extended = parse(added);
+  // In damaged source the line may be inside a string or a comment.
+  if (!extended) return;
+  const fixed = attempt("lintFix", () => fixUnusedImports(extended, added));
+  if (fixed !== base && extended.statements.length > program.statements.length)
+    report("lint fix did not restore the program", `${added}\n\n${fixed}`);
+}
+
 async function checkDocument(
   label: string,
   source: string,
@@ -350,15 +431,108 @@ async function checkDocument(
   }
 }
 
+/**
+ * Renames symbols of a program split over several modules, starting from any
+ * file. Private names repeat across the modules, and only the chosen module's
+ * may change. The server declines imported and exported names, which would
+ * need edits across files; this checks such renames as soon as it offers them.
+ */
+function checkModuleRenames(rng: () => number): void {
+  const int = (max: number) => Math.floor(rng() * (max + 1));
+  const { source } = [
+    () => generateSpecProgram(rng, { modules: true }),
+    () => generateEnumProgram(rng, { modules: true }),
+    () => generateOwnershipProgram(rng, { modules: true }),
+    () => generateModuleProgram(rng),
+    () => generateMatchProgram(rng, { modules: true }),
+    () => generateClosureProgram(rng, { modules: true }),
+    () => generateAnyProgram(rng, { modules: true }),
+    () => generateGenericProgram(rng, { modules: true }),
+    () => generateAsmProgram(rng, { modules: true }),
+    () => generateVariadicProgram(rng, { modules: true }),
+    () => generateNumericProgram(rng, { modules: true }),
+    () => generateTupleProgram(rng, { modules: true }),
+    () => generateInterpolationProgram(rng, { modules: true }),
+    () => generateInheritanceProgram(rng, { modules: true }),
+  ][int(13)]!();
+  current.source = source;
+  const directory = mkdtempSync(join(workDir, "modules-"));
+  const main = source.slice(0, source.indexOf(MODULE_MARKER));
+  const expectations = source
+    .split("\n")
+    .filter((line) => line.startsWith(EXPECT_MARKER))
+    .join("\n");
+  const documents = [
+    ["main.bpl", main] as const,
+    ...readFuzzModules(source),
+  ].map(([name, text]) => {
+    const path = join(directory, name);
+    writeFileSync(path, text);
+    return {
+      name,
+      path,
+      document: TextDocument.create(pathToFileURL(path).href, "bpl", 1, text),
+    };
+  });
+  const index = new SymbolIndex();
+  for (const { path } of documents)
+    attempt("index", () => index.indexFile(path, true));
+  const rename = new ASTRenameHandler(new ASTResolver(index), index);
+
+  for (let done = 0, round = 0; round < 100 && done < renames; round++) {
+    const { document, name: file } = documents[int(documents.length - 1)]!;
+    const words = [...document.getText().matchAll(/(?<![\w"./])[A-Za-z_]\w*/g)];
+    const word = words[int(words.length - 1)]!;
+    if (!word || NOT_RENAMED.test(word[0])) continue;
+    const position = document.positionAt(word.index);
+    const params = { textDocument: { uri: document.uri }, position };
+    if (!attempt("prepareRename", () => rename.prepareRename(params, document)))
+      continue;
+    const edit = attempt("rename", () =>
+      rename.rename({ ...params, newName: NEW_NAME }, document),
+    );
+    const changes = edit?.changes ?? {};
+    if (Object.keys(changes).length === 0) continue;
+    done++;
+    const texts = documents.map(
+      (entry) =>
+        [
+          entry.name,
+          TextDocument.applyEdits(
+            entry.document,
+            changes[entry.document.uri] ?? [],
+          ),
+        ] as const,
+    );
+    const renamed = composeFuzzModules(texts, expectations);
+    const outcome = runBplOraclePipeline(renamed, "main.bpl");
+    if (!outcome.ok) {
+      const message = String(outcome.message ?? "");
+      report(
+        `module rename of ${word[0]} broke the program: ${message.split("\n")[0]}`,
+        `${file}:${position.line + 1}:${position.character + 1} ${word[0]}\n${message.slice(0, 900)}\n\n${renamed}`,
+      );
+    }
+  }
+}
+
 for (let seed = from; seed < to; seed++) {
+  // The last line names the seed that a campaign was stopped in.
+  console.log(`seed ${seed} at ${Math.round(performance.now() / 1000)}s`);
   current = { seed, source: "" };
   const rng = createSeededRandom(seed);
   const int = (max: number) => Math.floor(rng() * (max + 1));
-  const { source } = generateOracleProgram(rng);
+  const { source } = generateOracleProgram(rng, { interpolation: true });
   const at = int(source.length);
   await checkDocument("original", source, rng);
   checkQuickFixes(join(workDir, `${seed}-fix.bpl`), source, rng);
-  await checkDocument("mutated", mutateProgramTypes(source, rng), rng);
+  const mutated = mutateProgramTypes(source, rng);
+  checkModuleRenames(rng);
+  current.source = source;
+  const toolPath = join(workDir, `${seed}-tools.bpl`);
+  checkSourceTools(toolPath, source, rng);
+  checkSourceTools(toolPath, mutated, rng);
+  await checkDocument("mutated", mutated, rng);
   await checkDocument("truncated", source.slice(0, at), rng);
   await checkDocument(
     "gap",

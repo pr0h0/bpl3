@@ -65,6 +65,11 @@ describe("TypeChecker builtin type redefinition diagnostics", () => {
           }
         `,
       },
+      {
+        // Every struct with methods and no parent would inherit from it.
+        builtinName: "Type",
+        source: "struct Type { id: int, frame show(this: *Type) { } }",
+      },
     ];
 
     for (const { source, builtinName } of cases) {

@@ -162,3 +162,162 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-953: wildcard comparators and parts after a wildcard follow npm.
+it("semver ranges treat wildcards as npm does", () => {
+  expectCorrectnessSuite([
+    {
+      name: "semver-wildcards",
+      expectedStdout:
+        "any T T T T T T\nnone F F\nhyphen T T T\nafter T F T T T\n",
+      source: `extern printf(fmt: string, ...);
+import [SemVer] from "std/semver.bpl";
+frame b(v: bool) ret string { if (v) { return "T"; } return "F"; }
+frame main() ret int {
+    printf("any %s %s %s %s %s %s\\n", b(SemVer.satisfiesString("2.1.0", "<=*")), b(SemVer.satisfiesString("3.0.1", ">=x")), b(SemVer.satisfiesString("1.0.0", "~*")), b(SemVer.satisfiesString("4.5.6", "^*")), b(SemVer.satisfiesString("4.5.6", "=X")), b(SemVer.satisfiesString("0.1.2", "<=x.x")));
+    printf("none %s %s\\n", b(SemVer.satisfiesString("3.1.10", ">X")), b(SemVer.satisfiesString("0.0.1", "<*")));
+    printf("hyphen %s %s %s\\n", b(SemVer.satisfiesString("1.2.3", "0 - x")), b(SemVer.satisfiesString("3.0.1", "1.x - x")), b(SemVer.satisfiesString("10.10.0", "1.10.3 - X")));
+    printf("after %s %s %s %s %s\\n", b(SemVer.satisfiesString("1.0.0", "~1.*.3")), b(SemVer.satisfiesString("0.1.0", "^1.X.3")), b(SemVer.satisfiesString("10.0.0", "X.3 - *.1")), b(SemVer.satisfiesString("1.1.0", "x.1 - 1.2")), b(SemVer.satisfiesString("1.10.0", "^X.X.0")));
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);
+
+// BUG-960: parse rejected the largest longs, bumps wrapped, range numbers
+// overflowed silently, and a malformed range threw only for some versions.
+it("semver accepts every long and rejects malformed ranges eagerly", () => {
+  expectCorrectnessSuite([
+    {
+      name: "semver-limits",
+      expectedStdout:
+        "parse 9223372036854775807.9223372036854775800.0 F\nbump throw throw throw 9223372036854775807.0.0\nrange throw F T\nlazy throw throw throw\n",
+      source: `extern printf(fmt: string, ...);
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import [SemVer] from "std/semver.bpl";
+frame b(v: bool) ret string { if (v) { return "T"; } return "F"; }
+frame sat(version: string, range: string) ret string {
+    try { return b(SemVer.satisfiesString(version, range)); } catch { return "throw"; }
+    return "?";
+}
+frame bump(text: string, kind: int) ret string {
+    local v: SemVer = SemVer.parse(text).unwrap();
+    try {
+        local next: SemVer = v.bumpMajor();
+        if (kind == 1) { next.destroy(); next = v.bumpMinor(); }
+        if (kind == 2) { next.destroy(); next = v.bumpPatch(); }
+        next.destroy();
+    } catch {
+        v.destroy();
+        return "throw";
+    }
+    v.destroy();
+    return "ok";
+}
+frame main() ret int {
+    local v: SemVer = SemVer.parse("9223372036854775807.9223372036854775800.0").unwrap();
+    local vs: String = v.toString();
+    printf("parse %s %s\\n", vs.cstr(), b(SemVer.isValid("9223372036854775808.0.0")));
+    vs.destroy();
+    v.destroy();
+    local release: SemVer = SemVer.parse("9223372036854775806.1.1-rc").unwrap();
+    local next: SemVer = release.bumpMajor();
+    local ns: String = next.toString();
+    printf("bump %s %s %s %s\\n", bump("9223372036854775807.0.0", 0), bump("1.9223372036854775807.0", 1), bump("1.2.9223372036854775807", 2), ns.cstr());
+    ns.destroy();
+    next.destroy();
+    release.destroy();
+    printf("range %s %s %s\\n", sat("1.0.0", ">=99999999999999999999"), sat("1.0.0", "9223372036854775807"), sat("9223372036854775807.0.0", "^9223372036854775807"));
+    printf("lazy %s %s %s\\n", sat("1.0.0", "1.0.0 || abc"), sat("1.0.0", "<1 1.2.3.4"), sat("2.0.0", "^1 =>1.0.0 || *"));
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);
+
+// BUG-955: getInt wrapped on overflow, and toText wrote values that parse
+// back differently and keys that do not parse back at all.
+it("ini text reads back to the same entries", () => {
+  expectCorrectnessSuite([
+    {
+      name: "ini-round-trip",
+      expectedStdout:
+        'int -1 -9223372036854775808 -1\n[s]|quoted = ""x""|padded = "  a "|single = "\'y\'"|\nback ["x"] [  a ] [\'y\']\nINI: key cannot be written\nINI: value cannot be written\nINI: section name cannot be written\n',
+      source: `extern printf(fmt: string, ...);
+import [Ini] from "std/ini.bpl";
+import [String] from "std/string.bpl";
+frame show(text: string) {
+    loop (local i: int = 0; text[i] != cast<char>(0); i = i + 1) {
+        if (text[i] == '\\n') { printf("|"); } else { printf("%c", text[i]); }
+    }
+    printf("\\n");
+}
+frame tryText(ini: *Ini) {
+    try { local t: String = ini.toText(); t.destroy(); printf("written\\n"); } catch (e: string) { printf("%s\\n", e); }
+}
+frame main() ret int {
+    local numbers: Ini = Ini.new();
+    numbers.set("", "big", "99999999999999999999");
+    numbers.set("", "min", "-9223372036854775808");
+    numbers.set("", "over", "9223372036854775808");
+    printf("int %ld %ld %ld\\n", numbers.getInt("", "big", -1), numbers.getInt("", "min", -1), numbers.getInt("", "over", -1));
+    numbers.destroy();
+    local ini: Ini = Ini.new();
+    ini.set("s", "quoted", "\\"x\\"");
+    ini.set("s", "padded", "  a ");
+    ini.set("s", "single", "'y'");
+    local text: String = ini.toText();
+    show(text.cstr());
+    local back: Ini = Ini.parse(text.cstr());
+    printf("back [%s] [%s] [%s]\\n", back.getOr("s", "quoted", "?"), back.getOr("s", "padded", "?"), back.getOr("s", "single", "?"));
+    text.destroy();
+    back.destroy();
+    ini.set("s", "k=v", "1");
+    tryText(&ini);
+    ini.destroy();
+    local broken: Ini = Ini.new();
+    broken.set("", "k", "a\\nb");
+    tryText(&broken);
+    broken.destroy();
+    local spaced: Ini = Ini.new();
+    spaced.set("side ", "k", "1");
+    tryText(&spaced);
+    spaced.destroy();
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);
+
+// BUG-956: a negative column wrote before the alignment array.
+it("table alignment rejects a negative column", () => {
+  expectCorrectnessSuite([
+    {
+      name: "table-negative-column",
+      expectedStdout:
+        "Table: column must not be negative\n+---+\n| a |\n+---+\n",
+      source: `extern printf(fmt: string, ...);
+import [Table] from "std/table.bpl";
+import [Array] from "std/array.bpl";
+import [String] from "std/string.bpl";
+frame main() ret int {
+    local table: Table = Table.new();
+    try { table.setAlignment(-3, 1); } catch (e: string) { printf("%s\\n", e); }
+    local cells: Array<string> = Array<string>.new(1);
+    cells.push("a");
+    table.addRow(&cells);
+    local text: String = table.renderAscii();
+    printf("%s", text.cstr());
+    text.destroy();
+    cells.destroy();
+    table.destroy();
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

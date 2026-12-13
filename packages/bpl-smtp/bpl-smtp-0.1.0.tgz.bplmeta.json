@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-smtp",
+  "version": "0.1.0",
+  "archiveFile": "bpl-smtp-0.1.0.tgz",
+  "archiveSha256": "33c8e01b0820e5e3e34dcdf902ddf53de37cf298f762d4842c3390a161a8f8e3",
+  "packageHash": "333c652eda922d5bd4a88e26bc5308cdcb05660534dfe85b06871425e9ef70cc",
+  "sizeBytes": 6222,
+  "createdAt": "2026-12-10T15:41:17.863Z",
+  "manifest": {
+    "name": "bpl-smtp",
+    "version": "0.1.0",
+    "description": "SMTP client with STARTTLS, implicit TLS and AUTH PLAIN/LOGIN",
+    "main": "index.bpl",
+    "license": "MIT",
+    "dependencies": {
+      "bpl-tls": "file:../bpl-tls/bpl-tls-0.1.0.tgz",
+      "bpl-http-client": "file:../bpl-http-client/bpl-http-client-0.1.0.tgz"
+    }
+  }
+}

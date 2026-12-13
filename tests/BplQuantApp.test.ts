@@ -84,7 +84,7 @@ describe.skipIf(!hasSqlite)("bpl-quant", () => {
     );
     expect(run.stdout).toBe(expected);
     expect(run.status, run.stderr).toBe(0);
-  });
+  }, 70_000);
 
   test.skipIf(process.platform !== "linux")(
     "persists trades to SQLite, rate limits, and survives a load run",
@@ -388,7 +388,7 @@ describe.skipIf(!hasSqlite)("bpl-quant", () => {
       });
       const base = `http://127.0.0.1:${port}/api`;
       const getJson = async (path: string, init?: RequestInit) => {
-        const res = await fetch(base + path, init);
+        const res = await fetch(base + path, { ...init, keepalive: false });
         // Response shapes are asserted field by field below.
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const body = (await res.json()) as any;

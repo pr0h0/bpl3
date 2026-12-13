@@ -136,7 +136,6 @@ frame main()ret int{local value:String=String.new("container compiler works");pr
         "build",
         "auth.bpl",
         "--clang-flag=-l:libsqlite3.so.0",
-        "--clang-flag=-l:libsodium.so.23",
         "-o",
         "/out/auth",
       ]);

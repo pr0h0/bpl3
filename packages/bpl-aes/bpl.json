@@ -1,0 +1,7 @@
+{
+  "name": "bpl-aes",
+  "version": "0.1.0",
+  "description": "AES-128/256 CBC and GCM encryption over OpenSSL 3, loaded at run time",
+  "main": "index.bpl",
+  "license": "MIT"
+}

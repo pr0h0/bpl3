@@ -8,12 +8,12 @@ describe("Semantic Types", () => {
     const typesPath = path.join(srcDir, "types.bpl");
 
     const code = `
-        import [Type] from "${typesPath}";
+        import [SemanticType] from "${typesPath}";
         import [TypeKind] from "${typesPath}";
         import [String] from "std/string.bpl";
         
         frame main() ret int {
-            local t: Type;
+            local t: SemanticType;
             t.kind = TypeKind.Int;
             t.size = 4;
             t.name = String.new("int");

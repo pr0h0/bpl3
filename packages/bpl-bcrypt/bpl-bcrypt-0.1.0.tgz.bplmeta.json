@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-bcrypt",
+  "version": "0.1.0",
+  "archiveFile": "bpl-bcrypt-0.1.0.tgz",
+  "archiveSha256": "45a1c1d0ecad0067ebe4b812a7136168be9bba1c96e542e906ad74f33f840d27",
+  "packageHash": "fd57e70577a9eaee316959edae9d8cdae643e18979bd91b96af35ce7ca92c3fe",
+  "sizeBytes": 1923,
+  "createdAt": "2026-12-10T09:55:18.928Z",
+  "manifest": {
+    "name": "bpl-bcrypt",
+    "version": "0.1.0",
+    "description": "PHP-compatible $2y$ bcrypt password hashes over libxcrypt, loaded at run time",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

@@ -750,7 +750,7 @@ describe("TypeChecker", () => {
     expect(methodSource).toContain(
       "genericMap = new Map<string, AST.TypeNode>();",
     );
-    expect(methodSource).toContain("if (genericMap) {");
+    expect(methodSource).toContain("memberResult.type && genericMap");
     expect(methodSource).not.toContain(
       "const genericMap = new Map<string, AST.TypeNode>();",
     );
@@ -1286,9 +1286,10 @@ describe("TypeChecker", () => {
     const nextMethod = source.indexOf("\n  protected", resolveType);
     const resolveTypeSource = source.slice(resolveType, nextMethod);
     // The lookup now prefers a declaration the node already recorded, so a
-    // qualified name keeps its module (see recordedDeclarationSymbol).
+    // qualified name keeps its module (see recordedDeclarationSymbol and,
+    // for aliases, recordedAliasSymbol).
     const initialLookup = resolveTypeSource.indexOf(
-      "recordedDeclarationSymbol(type) ?? this.currentScope.resolve(name);",
+      "recordedAliasSymbol(type) ??\n        this.currentScope.resolve(name);",
     );
     const initialMissBranch = resolveTypeSource.indexOf(
       "if (!resolvedSymbol) {",
@@ -1316,7 +1317,10 @@ describe("TypeChecker", () => {
       join(process.cwd(), "compiler/middleend/TypeChecker.ts"),
       "utf8",
     );
-    const functionCase = source.indexOf('case "FunctionDecl":');
+    const functionCase = source.indexOf(
+      'case "FunctionDecl":',
+      source.indexOf("public hoistDeclaration("),
+    );
     const typeAliasCase = source.indexOf('case "TypeAlias":', functionCase);
 
     expect(functionCase).toBeGreaterThanOrEqual(0);
@@ -1349,7 +1353,7 @@ describe("TypeChecker", () => {
     );
     const pointerBranch = functionSource.indexOf("// Handle pointer indexing");
     const emptyShapeGuard = functionSource.indexOf(
-      "objectType.arrayDimensions.length === 0",
+      "pointerType.arrayDimensions.length === 0",
       pointerBranch,
     );
     const arrayBranch = functionSource.indexOf("// Handle array indexing");
@@ -1773,10 +1777,7 @@ describe("TypeChecker", () => {
       "function isOperatorOverloadFreeBasicTypeName",
     );
     const binaryStart = source.indexOf("export function checkBinary");
-    const firstResolverCall = source.indexOf(
-      "this.findOperatorOverload(",
-      binaryStart,
-    );
+    const firstResolverCall = source.indexOf("resolveOperator(", binaryStart);
     const binaryGuard = source.indexOf(
       "canHaveOperatorOverload(leftType)",
       binaryStart,

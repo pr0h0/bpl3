@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "bpl-ip",
+  "version": "0.1.0",
+  "archiveFile": "bpl-ip-0.1.0.tgz",
+  "archiveSha256": "85acf924526da1ad9c08e07fa44fe56aaff205052ab9f2b8f1665d9a41b67fd2",
+  "packageHash": "aff75835c2fbe7c3c6036d6973b9fc2605abf2385358723b3ad0788d55d6f681",
+  "sizeBytes": 4850,
+  "createdAt": "2026-12-10T15:00:33.422Z",
+  "manifest": {
+    "name": "bpl-ip",
+    "version": "0.1.0",
+    "description": "IPv4/IPv6 parsing, CIDR range checks and private subnets, as PHP and Symfony's IpUtils",
+    "main": "index.bpl",
+    "license": "MIT"
+  }
+}

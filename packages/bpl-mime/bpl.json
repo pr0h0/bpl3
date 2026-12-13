@@ -1,0 +1,7 @@
+{
+  "name": "bpl-mime",
+  "version": "0.1.0",
+  "description": "MIME email messages: encoded headers, quoted-printable bodies, alternatives and attachments",
+  "main": "index.bpl",
+  "license": "MIT"
+}

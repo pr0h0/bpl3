@@ -113,33 +113,33 @@ near +1.
 All of these are implemented in BPL on top of the LLVM intrinsics, so they are
 available on every target `Math` supports.
 
-| Function                                          | Notes                                                         |
-| ------------------------------------------------- | ------------------------------------------------------------- |
-| `isFinite`, `trunc`, `fract`, `fma`               | Classification, rounding toward zero, fractional part, FMA    |
-| `approxEqual(a, b, relTol, absTol)`               | Relative or absolute tolerance comparison                     |
-| `cbrt`, `hypot`, `exp2`, `logBase(x, base)`       | `hypot` avoids intermediate overflow                          |
-| `expm1`, `log1p`                                  | Accurate near zero                                            |
-| `powInt(x, n)`                                    | Integer exponent by repeated squaring (negative allowed)      |
-| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | Hyperbolic functions; NaN outside the domain                  |
-| `erf`, `erfc`                                     | Abramowitz-Stegun 7.1.26, absolute error below 1.5e-7         |
-| `lgamma`, `tgamma`                                | Lanczos approximation (about 15 digits), reflection below 0.5 |
-| `smoothstep`, `inverseLerp`, `remap`              | Interpolation helpers (`remap` does not clamp)                |
-| `wrapAngle(radians)`                              | Wraps into `[-pi, pi)`                                        |
+| Function                                              | Notes                                                                                |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `isFinite`, `trunc`, `fract`, `fma`                   | Classification, rounding toward zero, fractional part, FMA                           |
+| `approxEqual(a, b, relTol, absTol)`                   | Relative or absolute tolerance comparison                                            |
+| `cbrt`, `hypot`, `hypot3`, `exp2`, `logBase(x, base)` | `hypot`/`hypot3` avoid intermediate overflow and are exact for exact sums of squares |
+| `expm1`, `log1p`                                      | Accurate near zero                                                                   |
+| `powInt(x, n)`                                        | Integer exponent by repeated squaring (negative allowed)                             |
+| `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`     | Hyperbolic functions; NaN outside the domain                                         |
+| `erf`, `erfc`                                         | Abramowitz-Stegun 7.1.26, absolute error below 1.5e-7                                |
+| `lgamma`, `tgamma`                                    | Lanczos approximation (about 15 digits), reflection below 0.5                        |
+| `smoothstep`, `inverseLerp`, `remap`                  | Interpolation helpers (`remap` does not clamp)                                       |
+| `wrapAngle(radians)`                                  | Wraps into `[-pi, pi)`                                                               |
 
 ## 64-bit integer functions
 
-| Function                                                 | Notes                                                     |
-| -------------------------------------------------------- | --------------------------------------------------------- |
-| `gcdLong`, `lcmLong`                                     | Throw when the result does not fit a `long`               |
-| `mulMod(a, b, m)`, `powMod(base, e, m)`                  | Unsigned modular arithmetic without overflow              |
-| `modInverse(a, m)`                                       | Inverse modulo `m`, or -1 when none exists                |
-| `isqrt(n)`                                               | Exact `floor(sqrt(n))` for every non-negative `long`      |
-| `isPrime(n)`                                             | Deterministic Miller-Rabin for every non-negative `long`  |
-| `primesUpTo(limit)`                                      | Sieve of Eratosthenes; returns an `Array<int>` to destroy |
-| `binomial(n, k)`                                         | `C(n, k)`, 0 outside `0 <= k <= n`; throws on overflow    |
-| `floorDiv`, `floorMod`                                   | Division rounding toward negative infinity                |
-| `clampLong`, `checkedAdd`, `checkedMul`, `saturatingAdd` | Overflow-aware arithmetic                                 |
-| `digitCount(n)`                                          | Decimal digits of `                                       | n   | `   |
+| Function                                                 | Notes                                                                                                                  |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `gcdLong`, `lcmLong`                                     | Throw when the result does not fit a `long`                                                                            |
+| `mulMod(a, b, m)`, `powMod(base, e, m)`                  | Unsigned modular arithmetic without overflow                                                                           |
+| `modInverse(a, m)`                                       | Inverse modulo `m`, or -1 when none exists                                                                             |
+| `isqrt(n)`                                               | Exact `floor(sqrt(n))` for every non-negative `long`                                                                   |
+| `isPrime(n)`                                             | Deterministic Miller-Rabin for every non-negative `long`                                                               |
+| `primesUpTo(limit)`                                      | Sieve of Eratosthenes; returns an `Array<int>` to destroy                                                              |
+| `binomial(n, k)`                                         | `C(n, k)`, 0 outside `0 <= k <= n`; throws on overflow                                                                 |
+| `floorDiv`, `floorMod`                                   | Division rounding toward negative infinity; `floorDiv` throws for the minimum `long` by -1, where `floorMod` returns 0 |
+| `clampLong`, `checkedAdd`, `checkedMul`, `saturatingAdd` | Overflow-aware arithmetic                                                                                              |
+| `digitCount(n)`                                          | Decimal digits of the magnitude of `n` (1 for 0)                                                                       |
 
 ```bpl
 import [Math] from "std/math.bpl";
@@ -181,10 +181,13 @@ frame main() {
 
 ## Vector magnitudes
 
-`Vec2.length()` and `Vec3.length()` scale finite components before squaring to
-avoid unnecessary overflow and underflow. An infinite component gives positive
-infinity, including when another component is NaN. Otherwise, a NaN component
-gives NaN. This matches `Complex.abs()` classification.
+`Vec2.length()`, `Vec3.length()` and `Complex.abs()` use `Math.hypot` and
+`Math.hypot3`. Between magnitudes of 1e-140 and 1e140 these sum the squares
+directly, so the result is correctly rounded whenever that sum is exact (the
+length of (12, 12, 21) is exactly 27). Outside that range they scale by the
+largest component to avoid overflow and underflow. An infinite component
+gives positive infinity, including when another component is NaN; otherwise
+a NaN component gives NaN.
 
 `normalize()` keeps zero vectors at zero. A vector containing NaN produces NaN
 components rather than silently becoming a zero vector.

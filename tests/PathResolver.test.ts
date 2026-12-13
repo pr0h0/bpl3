@@ -171,6 +171,7 @@ describe("embedded standard library", () => {
         "memory/allocator.bpl",
         "runtime_support.c",
         "runtime_wasm.ll",
+        "runtime_wasm_format.c",
       ]) {
         expect(fs.readFileSync(path.join(home, "lib", file), "utf8")).toBe(
           fs.readFileSync(path.join(repoLib, file), "utf8"),

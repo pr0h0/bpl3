@@ -10,7 +10,10 @@
 `clone`, `solve(&rhs)` (any number of right-hand columns), and `inverse`.
 `determinant`, `trace`, `rank`, `norm` (Frobenius) and
 `approxEquals(&other, tolerance)` return scalars, and `toString(decimals)` a
-String.
+String. `norm` scales the entries by the largest one when squaring could
+overflow or underflow, so it stays accurate across the whole double range.
+`toString` prints every digit of `%.<decimals>f` however long the entry, and
+throws for negative `decimals`.
 
 `determinant`, `solve` and `inverse` use LU decomposition with partial
 pivoting. A pivot below `MATRIX_EPSILON` (1e-12) times the largest entry
@@ -47,9 +50,13 @@ of `value * 10^scale` in double precision) build values. `add`, `subtract`,
 (half-even) round with one of `DECIMAL_ROUND_HALF_EVEN`, `HALF_UP`, `DOWN`,
 `UP`, `FLOOR` or `CEILING`. `allocate(parts, index)` splits an amount into
 parts that differ by at most one unit and sum exactly to it. `compare` and
-`equals` ignore scale (`1.50 == 1.5`), `normalize` drops trailing zeros, and
-`toString` prints exactly `scale` fractional digits. Overflow throws
-`"Decimal overflow"` and division by zero `"Decimal division by zero"`.
+`equals` ignore scale (`1.50 == 1.5`), `sign` gives -1, 0 or 1, `normalize`
+drops trailing zeros, and `toString` prints exactly `scale` fractional digits.
+Only a result that does not fit throws `"Decimal overflow"`: intermediate
+values never overflow, so comparisons always succeed, sums whose operands
+cancel are exact and `divide` handles any representable quotient. Division
+by zero throws `"Decimal division by zero"`. `parse` accepts the whole
+64-bit range, down to `-9223372036854775808`.
 
 ```bpl
 import [Decimal] from "std/decimal.bpl";

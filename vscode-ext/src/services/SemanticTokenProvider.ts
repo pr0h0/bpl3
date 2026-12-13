@@ -723,6 +723,9 @@ export class SemanticTokenProvider {
       0,
     );
 
+    // Its position after type arguments is not recorded.
+    if (node.genericArgs) return;
+
     // Highlight variant name
     this.pushToken(
       builder,

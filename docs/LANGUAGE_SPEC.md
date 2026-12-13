@@ -81,10 +81,14 @@ multi-line comment
 - **[R-LEX-9]** A character literal `'c'` has type `char` and must contain
   exactly one character after escape processing. `'\xHH'` is the byte `HH`
   (`'\xF0'` is the `char` -16), and `'\uHHHH'` is accepted up to `\u007F`.
+  Because an unknown escape keeps its backslash, a literal such as `'\b'` or
+  `'\q'` holds two characters and is rejected; write `'\x08'` for a
+  backspace.
 - **[R-LEX-10]** `true` and `false` are `bool` literals. `null` and `nullptr`
   are two spellings of the same null pointer literal.
 - **[R-LEX-11]** An interpolated string `` `text ${expression} text` ``
-  produces a `String` value. The standard library `String` type must be in
+  produces a `String` value. Its text takes the escapes of a string literal
+  (R-LEX-8) and also `` \` `` and `\$`; write `\${` for a literal `${`. The standard library `String` type must be in
   scope, for example through `import [String] from "std";`.
 
 ## 2. Semantic Core
@@ -186,7 +190,8 @@ Implicit conversions are intentionally narrow:
 - **[R-CONV-6]** Slice-to-pointer and slice-to-fixed-array conversions are not
   implicit.
 - **[R-CONV-7]** A child struct value is accepted where a parent struct value
-  is expected; the conversion copies the parent part (struct slicing). A
+  is expected; the conversion copies the parent part (struct slicing). It is
+  rejected when the part cut off owns a destructor (R-DTOR-3). A
   pointer to a child converts implicitly to a pointer to its parent. Parent to
   child conversions are rejected for values and pointers.
 - **[R-CONV-8]** `*void` converts implicitly to and from every pointer type.
@@ -204,6 +209,15 @@ Implicit conversions are intentionally narrow:
   `value != 0`. Floating-point to integer casts truncate toward zero and
   saturate at the destination range; NaN converts to `0`. Casting an integer to
   `string` is rejected with `BPL_CAST_INTEGER_TO_STRING`.
+- **[R-CONV-11]** Any value converts to `Any` (from `std/type.bpl`) with a
+  cast or as an argument for a `...Any` parameter. Integers, floating-point
+  values and pointers are kept in its data bits. A struct, enum, tuple, lambda
+  or fixed array value is copied into the current function's frame and the
+  `Any` holds that copy's address, so it must not be used after the function
+  returns. `value is T` tests the type it holds. `cast<T>(value)` and
+  `value as T` read what it holds as a `T` without checking; test `is T`
+  first. A `match` on an `Any` selects an arm `T(v)` by the type held, which
+  `v` receives (R-MATCH-2).
 
 ## 3. ABI Lowering Contract
 
@@ -283,8 +297,12 @@ codegen.
 - **[R-DECL-2]** A global declared without an initializer is zero-initialized.
   A global initializer must be a compile-time constant: a literal, unary `-`,
   `!` or `~` of a constant, integer arithmetic (`+ - * / % & | ^ << >>`) of
-  constants, a cast of a numeric or `bool` constant, or an array literal of constants.
-  Anything else is rejected with `BPL_GLOBAL_INITIALIZER_NOT_CONSTANT`.
+  constants, a cast (`cast<T>` or `as`) of a numeric or `bool` constant, or an
+  array literal of constants. Anything else is rejected with
+  `BPL_GLOBAL_INITIALIZER_NOT_CONSTANT`. The value is the one the expression
+  would have at run time: operations wrap at their type's width, a shift
+  count that is not a literal is masked (R-TYPE-15), and casts convert as
+  R-CONV-10 describes.
   Folding follows run-time semantics: the right operand takes the left
   operand's type, each operation wraps to its type
   (`global X: int = (2147483647 + 1) / 2;` is `-1073741824`), and each cast
@@ -310,6 +328,11 @@ global MAX: int = 100;
   tuple, function, slice, and generic types.
   Dimensions at an alias use wrap the aliased element shape: for
   `type Row = int[2];`, `Row[3]` is `int[3][2]` and `Row[]` is `int[][2]`.
+  An alias of a struct or enum also names it in expressions:
+  `Alias.new()` calls a static frame, `Alias.Variant` builds a variant, and
+  `Alias { field: value }` is a literal of the struct. A generic alias takes
+  its type arguments there too (`Alias<int> { field: value }`). The same forms
+  work through a module namespace (`lib.Alias<int>.Variant`).
 
 ```bpl
 type ID = int;
@@ -350,8 +373,9 @@ local (x: int, y: int) = (1, 2);
 - **[R-DECL-11]** The built-in constants `__TARGET_WASM__`, `__TARGET_LINUX__`,
   `__TARGET_MACOS__` and `__TARGET_WINDOWS__` (`bool`) and
   `__TARGET_POINTER_BITS__` (`int`) describe the compilation target. When an
-  `if` condition is built only from these constants, literals, `!`, `&&`, `||`
-  and comparisons, only the branch that runs is compiled, so the other branch
+  `if` condition uses at least one of these constants and is built only from
+  them, literals, `!`, `&&`, `||` and comparisons, only the branch that runs
+  is compiled, so the other branch
   may call functions the target does not provide; both branches are still
   type-checked. The constants cannot be assigned or have their address taken,
   and they are not compile-time constants for global initializers.
@@ -408,6 +432,8 @@ printf("%d", x); # Prints 10
   overload whose signature the destination declares: a typed local, an
   assignment, a struct field, a return value, or an argument of a function
   that is not itself overloaded (`local f: Func<string>(long) = describe;`).
+  With type arguments, as in `describe<long>`, only the generic overloads with
+  that many type parameters are considered.
 - **[R-FN-11]** A function marked `@[unchecked]` is compiled without the
   runtime checks of R-ARR-5, R-ARR-6 and R-ARR-10 or the stack-depth guard:
   out-of-range indexes and null dereferences in its body are undefined
@@ -465,7 +491,9 @@ frame main() ret int {
 - **[R-FN-8]** A generic function `frame name<T, U>(...)` is instantiated with
   explicit type arguments at each call, such as `identity<int>(1)`. Type
   arguments are not inferred from call arguments, and a call with the wrong
-  number of type arguments is rejected. The opening `<` must immediately follow
+  number of type arguments is rejected. Only a method call may leave out the
+  method's own type arguments, when its parameters name each of them
+  (`box.put(&item)` for `frame put<T>(this: *Box, item: *T)`). The opening `<` must immediately follow
   the preceding name/base, with no whitespace or comment between them. This
   applies to generic declarations, types, calls, literals and standalone generic
   references. `f<T>` is a generic reference; `a < b` uses comparison syntax.
@@ -479,15 +507,20 @@ frame main() ret int {
   methods are not covered by this check; the build stops them instead.
 - **[R-FN-9]** A constrained type parameter `<T: Spec>` accepts only types that
   implement `Spec`, whether the spec is listed directly, after a parent struct,
-  or on a parent struct. Inside the function, the spec's methods are called on
+  on a parent struct, or extended by another listed spec. A generic spec must
+  be reached with the same type arguments. Inside the function, the spec's methods are called on
   `T` with `Self` bound to `T`, including for generic specs (`T: Getter<long>`).
   A constraint may also name a type: `<T: Parent>` accepts `Parent` and the
   structs that inherit from it, and `<T: Box<int>>` or `<T: int>` accepts
-  types compatible with it. A constraint naming nothing declared is rejected
-  with `BPL_TYPE_NOT_FOUND`.
+  types compatible with it. Constraints hold for every instantiation: calls,
+  function values (`f<T>` without a call), methods, and generic types.
+  A constraint naming nothing declared is rejected with `BPL_TYPE_NOT_FOUND`
+  on any generic declaration.
 - **[R-FN-10]** A native variadic parameter `xs: ...T` must be followed by one
   `int` count parameter and is allowed on free functions only; a method with
-  one is rejected with `BPL_VARIADIC_METHOD_UNSUPPORTED`. A variadic function
+  one is rejected with `BPL_VARIADIC_METHOD_UNSUPPORTED`. The body reads the
+  arguments through a pointer, so `T` cannot be a tuple, `Func` or `Lambda`
+  type, or an alias of one (`BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED`). A variadic function
   is not interchangeable with a `Func`/`Lambda` of its lowered signature.
 
 ```bpl
@@ -504,7 +537,9 @@ frame identity<T>(val: T) ret T {
   There are no visibility modifiers; all members are accessible.
 - **[R-STRUCT-2]** A method whose first parameter is `this: *S` or `this: S`
   is an instance method called as `value.method(...)`. A method without `this`
-  is static and is called as `S.method(...)`. A `this` parameter of any other
+  is static and is called as `S.method(...)`. A static method is inherited:
+  `Child.make(...)` runs the parent's, also when the child or the parent is
+  generic (`Child<int>.make(...)`). A `this` parameter of any other
   type is rejected (`BPL_METHOD_RECEIVER_TYPE_MISMATCH`).
 - **[R-STRUCT-3]** A struct literal sets each field at most once
   (`BPL_STRUCT_LITERAL_FIELD_DUPLICATE`). `S { field: value, ... }` must initialize
@@ -517,6 +552,9 @@ frame identity<T>(val: T) ret T {
   and padding. Inherited fields precede the child's fields, and a child
   cannot declare a field, or a method, with the name of an inherited field
   (`BPL_SYMBOL_ALREADY_DEFINED`); a method may override an inherited method.
+  A method with the parameters of an inherited method overrides it and takes
+  `this` the same way, by pointer or by value
+  (`BPL_METHOD_RECEIVER_TYPE_MISMATCH`); other parameter lists overload it.
 - **[R-STRUCT-5]** A struct begins with a hidden vtable pointer when it
   declares methods, lists a parent struct or spec, or is the parent of another
   struct. Other structs have no hidden storage (`struct Plain { x: int, }` is 4
@@ -530,13 +568,19 @@ frame identity<T>(val: T) ret T {
   two parent structs, or a parent struct after a spec, is rejected.
 - **[R-STRUCT-7]** Calls to an instance method through a pointer dispatch to
   the override of the pointed-to object's dynamic type. Calls on a struct value
-  use the value's static type.
+  use the value's static type. A value receiver is a value of its method's
+  struct, also when the method is called on a child object, so calls on
+  `this` inside it use that struct's implementations.
 - **[R-STRUCT-8]** For type checking, every struct is a subtype of the root
   `Type` struct, so a pointer to any struct converts implicitly to `*Type`.
+  `Type` is a reserved name that no declaration may take.
   Subtyping applies to a struct value or a single pointer (`Dog` → `Animal`,
   `*Dog` → `*Animal`). Deeper pointers and arrays need identical element types:
   `**Dog` does not convert to `**Animal`, nor `Dog[2]` to `Animal[2]` or
   `Animal[]`, because an `Animal` could then be stored where a `Dog` lives.
+  An array literal is new storage, so in one stored into a `*Animal` array
+  each element converts on its own: `local pets: *Animal[2] = [&dog, &cat];`
+  need not share one struct type.
 - **[R-STRUCT-9]** A struct or enum that contains itself by value is rejected
   with `BPL_TYPE_RECURSION_CYCLE`. Containment follows fields, the parent
   struct, enum payloads, fixed-size arrays, tuples, type aliases, and generic
@@ -568,6 +612,33 @@ struct Box<T> {
     }
 }
 ```
+
+### Destructors
+
+- **[R-DTOR-1]** A method `@[auto_destroy] frame destroy(this: *S)` is the
+  destructor of `S`. It runs for a value when the variable that owns the value
+  goes out of scope. A value owns its struct fields, tuple elements and
+  fixed-array elements, at any depth. Pointers and slices own nothing, and
+  globals are never destroyed.
+- **[R-DTOR-2]** Variables are destroyed in reverse order of declaration. For
+  one value its own destructor runs first, then those of its parent structs,
+  then those of its fields and elements in reverse order. A struct that does
+  not declare a destructor inherits its parent's, and a `destroy` that
+  overrides an inherited destructor is one too, with or without the attribute.
+- **[R-DTOR-3]** A value that owns a destructor has one owner. Reading one out
+  of existing storage by value is rejected (`BPL_OWNING_VALUE_COPIED`), also
+  for a value receiver, and so is assigning over one or converting one to a
+  parent struct that leaves a destructor behind. New values, returned locals and
+  parameters, and thrown locals hand ownership over instead; a local declared
+  outside the innermost `try` cannot be thrown from it. Generic code is checked
+  for each set of type arguments it is built with.
+- **[R-DTOR-4]** A new value that nothing takes over is a temporary. Temporaries
+  are destroyed in reverse order when the statement, condition or loop step that
+  made them ends, and before control leaves it early. When a declaration or an
+  assignment keeps a slice, spec object or pointer, the temporaries of that
+  statement live until the end of the enclosing block.
+- **[R-DTOR-5]** When evaluating an operand, argument, field or element throws,
+  the new values already made for the same expression are destroyed.
 
 ## 7.1 Specs - Interfaces
 
@@ -603,7 +674,10 @@ arguments; tuple, callable, pointer and array types cannot be spec parents.
   `value is T` and `value as *T` test the object's exact struct type. A `*Spec`
   converts to its first parent spec, and that spec's first parent, because
   their methods lead its method table; other parents are not reachable that
-  way. A `*Spec` is not a C pointer and cannot cross an `extern` boundary
+  way. A spec may be a type argument: for `frame f<T: Shape>(x: *T)`,
+  `f<Shape>(shape)` dispatches dynamically. In generic code a `*T` converts to
+  the specs that a `*Spec` of its constraint converts to, and a spec is rejected
+  as the argument of a parameter constrained by a parent other than those. A `*Spec` is not a C pointer and cannot cross an `extern` boundary
   (`BPL_EXTERN_ABI_UNSUPPORTED`). A spec method that names `Self`
   outside its receiver (`eq(this: *Self, o: *Self)`, `ret Self`) cannot be
   called through a `*Spec`, which does not know the implementing type
@@ -644,7 +718,12 @@ struct Circle : Shape, Drawable, Named {
   `E.A`, `E.B(1, 2)`, and `E.C { x: 1 }`. Generic enums take explicit type
   arguments, `Option<int>.Some(1)`, which may be left out where the expected
   type supplies them: an annotated declaration, an assignment, a return, an
-  argument, or the other side of `==`. A tuple or struct variant is a value only
+  argument, a struct field or enum payload, or the other side of `==`. The
+  expected type also reaches the branches of a conditional, the arms of a match
+  and the elements of an array or tuple literal, and these supply type
+  arguments to each other. Otherwise the payload determines them, as in
+  `Option.Some(1)`; a variant whose arguments nothing determines is rejected
+  with `BPL_GENERIC_ARITY_MISMATCH`. A tuple or struct variant is a value only
   with its data: `E.B` alone is rejected with
   `BPL_ENUM_VARIANT_ARGUMENT_COUNT_MISMATCH`, except as a `switch` case label.
 - **[R-ENUM-2]** Enum values compare with `==` and `!=`. Enums do not convert
@@ -756,13 +835,14 @@ switch (val) {
 - **[R-DEFER-3]** A `return` value is evaluated before deferred code runs.
 - **[R-DEFER-4]** A deferred block cannot return a value
   (`BPL_DEFER_RETURN_VALUE_INVALID`). An exception thrown by deferred code
-  propagates like any other exception.
-- **[R-DEFER-5]** Assigning to a variable declared outside a deferred block is
-  rejected (`BPL_CAPTURED_VALUE_ASSIGNED`), because the block runs against
-  copies of the values it uses and the write would be discarded. Capture a
-  pointer and write through it to change the original. Writing through a
-  pointer or a slice element, to a global, or to the block's own locals is
-  allowed, because a slice borrows storage it does not own (R-ARR-3).
+  propagates like any other exception, after the block's remaining deferred
+  code and destructors have run.
+- **[R-DEFER-5]** Deferred code works on the variables themselves, not on
+  copies taken when the `defer` statement ran. It reads each variable's value
+  at the moment it runs, so `defer buffer.destroy();` releases the buffer as
+  it is at scope exit, and its assignments reach the variables they name.
+  The variables are still live when deferred code runs, including during a
+  `throw`, which runs deferred code before transferring to the handler.
 
 ```bpl
 frame processFile(path: string) {
@@ -780,16 +860,25 @@ frame processFile(path: string) {
 
 - **[R-EXC-1]** `throw expression;` throws a value of any type except an array
   or tuple (`BPL_EXCEPTION_TYPE_UNSUPPORTED`), such as an
-  integer, `bool`, floating-point value, string, or struct.
+  integer, `bool`, floating-point value, string, struct, enum or callable.
 - **[R-EXC-2]** A `try` block is followed by one or more `catch` clauses.
   `catch (name: Type)` handles a thrown value whose type is exactly `Type`; a
-  parent-struct clause does not catch a child struct value. `catch` without a
+  parent-struct clause does not catch a child struct value, and an `int` clause
+  does not catch a `uint`. An alias is the same type. `catch` without a
   type handles any value. Clauses are tested in order. A catch observes writes
   made before the throw and by deferred cleanup during unwinding, including
   writes to local variables through pointers.
 - **[R-EXC-3]** An exception that no clause handles propagates to the caller,
   including an exception thrown from a `catch` block. An exception that reaches
-  the top of the program prints `Uncaught exception` and exits with status 1.
+  the top of the program runs the deferred code of every frame, prints
+  `Uncaught exception` and exits with status 1.
+- **[R-EXC-4]** On the way to the handler, deferred code and
+  `@[auto_destroy]` destructors run in one last-in, first-out order. They may
+  throw and catch exceptions of their own; one that leaves them replaces the
+  pending exception, whose value is then not destroyed.
+- **[R-EXC-5]** A `catch` binding owns the value it caught and destroys it when
+  the clause exits. A clause without a binding destroys the value before its
+  body runs.
 
 ```bpl
 try {
@@ -850,7 +939,11 @@ try {
   slice; the address of a call result, literal, arithmetic, cast, conditional,
   or overloaded `__get__` result is rejected (`BPL_ADDRESS_OF_TARGET_INVALID`).
 - **[R-EXPR-12]** `(value is Type)` yields `bool`. For pointers to structs,
-  `pointer is *Child` tests the dynamic type of the pointed-to object.
+  `pointer is *Child` tests the dynamic type of the pointed-to object: it is
+  true when the object is exactly a `Child`, generic arguments included, and
+  false for null. `pointer as *Child` gives the pointer when that holds and
+  `nullptr` otherwise. Tests and conversions to the pointer's own type or to a
+  type it inherits always succeed.
 - **[R-EXPR-13]** `match<Type>(value)` yields `true` when the value's type is
   `Type` or a subtype of `Type`.
 
@@ -871,18 +964,25 @@ try {
   write would be discarded. Capture a pointer and write through it to change
   the original. Writing through a captured pointer or slice element, to a
   global, or to the lambda's own parameters and locals is allowed.
+- **[R-LAMBDA-5]** Any expression of a `Func` or `Lambda` type can be called:
+  a variable, a struct field (`box.f(x)`), a tuple element (`pair.0(x)`), an
+  array element (`fs[i]`) or the result of a call (`make().0(x)`).
 
 ### Pattern Matching
 
 - **[R-MATCH-1]** `match (value) { pattern => expression, ... }` is an
   expression. Arms are tested in order, and the first arm whose pattern matches
-  and whose optional `if` guard is true is selected.
+  and whose optional `if` guard is true is selected. Every pattern may have a
+  guard, including literals and `_`; it runs only when the pattern matches, and
+  it can use the variables the pattern binds. A false guard continues with the
+  next arm.
 - **[R-MATCH-2]** Patterns are literals (`0`, `3.14`, `true`, `"hello"`,
   `'A'`), identifiers that bind the matched value (`_x` is a binding like any
   other; only `_` alone is the wildcard), `_`, tuple patterns such as
   `(0, y)`, and enum patterns `E.V`, `E.V(a, b)`, and `E.V { field: name }`.
-  Sub-patterns nest: a tuple-variant payload or a struct-variant field may be
-  any pattern, as in `Scene.Single { shape: Shape.Circle { radius: 0, shade: _ }, label: l }`.
+  Sub-patterns nest: a tuple element, a tuple-variant payload or a
+  struct-variant field may be any pattern, as in `(Option.Some(x), 0)` and
+  `Scene.Single { shape: Shape.Circle { radius: 0, shade: _ }, label: l }`.
   Generic enum patterns may be written `Option<int>.Some(x)` or
   `Option.Some(x)`. A number literal pattern may be negative (`-1`, `-0.5`).
   A literal pattern must have the matched value's type: an integer literal
@@ -892,10 +992,17 @@ try {
   otherwise the pattern is rejected with
   `BPL_MATCH_LITERAL_PATTERN_TYPE_MISMATCH`. An integer literal may match a
   floating-point value.
+  A match on an `Any` (R-CONV-11) uses type patterns `T(v)`: the arm is
+  selected when the `Any` holds a `T`, and `v` receives it. `T` is a primitive
+  type, struct or enum, written by any of its names: an alias such as `i32`
+  for `int`, an import alias, or a module-qualified name (`types.Point(v)`).
+  An arm for a type that an earlier unguarded arm already matches, however
+  it is written, can never be selected (R-MATCH-3).
 - **[R-MATCH-3]** An enum match must cover every variant or include a
   catch-all arm. Other matches must include an unguarded `_` or identifier
   arm, unless their unguarded arms cover every value of a finite type, such as
-  `true` and `false` on a `bool` or every combination of a tuple of `bool`s.
+  `true` and `false` on a `bool` or every combination of a tuple of `bool`s and
+  enum variants.
   Guarded arms do not count toward exhaustiveness. Arms with sub-patterns
   cover a variant together: `E.V(true)` and `E.V(false)` cover `E.V`, while
   `E.V(1, y)` alone does not; struct-variant fields count the same way. The catch-all arm of an enum match is `_`; an
@@ -961,15 +1068,23 @@ export { variable };
 - **[R-MOD-3]** `import a, [T], { b } from "path";` binds the listed exported
   symbols. The bracket and brace spellings are accepted for any exported
   symbol; by convention, types are written in brackets. `import name as alias`
-  binds a bare name under another name.
+  binds a bare name under another name. A type is identified by its
+  declaration: it is the same type under every name that reaches it, and types
+  that different modules declare under one name are distinct.
 - **[R-MOD-4]** Importing a symbol that the module does not export is rejected
   with `BPL_IMPORT_EXPORT_NOT_FOUND`, and a module path that does not resolve is
   rejected with `BPL_MODULE_NOT_FOUND`.
 - **[R-MOD-5]** `import * as ns from "path";` binds a namespace. `ns.name`
-  accesses only exported symbols. An exported enum is used through the
-  namespace in values, patterns and `switch` case labels:
+  accesses only exported symbols. An exported type is named `ns.Type` wherever
+  a type is written, including as a parent (`struct Dog : ns.Animal`) and as a
+  constraint (`<T: ns.Named>`). An exported enum is used through the
+  namespace, and a struct in literals, also a generic one
+  (`ns.Box<int> { value: 1 }`). An enum works in values, patterns and `switch`
+  case labels:
   `ns.Shape.Circle { radius: 1 }`, `ns.Shade.Dark(n) => ...`,
-  `case ns.Shade.Light:`.
+  `case ns.Shade.Light:`. An exported function named without a call,
+  `ns.handler`, is a function value usable as a `Func` or `Lambda`, as an
+  imported function identifier is.
 - **[R-MOD-6]** `import "path";` loads the module and binds all of its
   exported symbols.
 - **[R-MOD-7]** A relative path such as `"./utils.bpl"` resolves against the
@@ -1017,8 +1132,11 @@ import * as std from "std";
   Without it, the block clobbers memory and flags plus every register named in
   the assembly text.
 - **[R-ASM-6]** Every `(name)`, `(=name)`, and `(&name)` operand must name a
-  local or global variable in scope. An output operand cannot name a constant
-  (`BPL_ASSIGNMENT_TARGET_CONSTANT`).
+  local or global variable in scope, which includes parameters, variables bound
+  by a pattern or a `catch` clause, variables captured by a lambda, and a
+  global exported by a module named through its namespace (`(=ns.counter)`). An
+  output operand cannot name a constant (`BPL_ASSIGNMENT_TARGET_CONSTANT`) or a
+  captured variable (`BPL_CAPTURED_VALUE_ASSIGNED`).
 
 <!-- bpl-doc: arch=x64 -->
 

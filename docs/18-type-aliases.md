@@ -23,6 +23,32 @@ local id: UserID = 123;
 local p: Point = (0, 0);
 ```
 
+An alias of a struct or enum names it in expressions too. A generic alias takes
+its type arguments there:
+
+```bpl
+struct Box<T> {
+    value: T,
+}
+
+enum Outcome<T, E> {
+    Ok(T),
+    Failed(E),
+}
+
+type Holder<T> = Box<T>;
+type Checked<T> = Outcome<T, string>;
+
+frame main() ret int {
+    local holder: Holder<int> = Holder<int> { value: 1 };
+    local outcome: Checked<int> = Checked<int>.Ok(holder.value);
+    return match (outcome) {
+        Outcome.Ok(value) => value - 1,
+        Outcome.Failed(_) => 1,
+    };
+}
+```
+
 ## Array aliases and slices
 
 Dimensions on an alias use wrap the aliased type. With `type Row = int[2];`,

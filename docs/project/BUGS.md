@@ -2,6 +2,1966 @@
 
 This file tracks bugs and edge cases found during comprehensive testing.
 
+## Laravel-style application development
+
+### BUG-968: bpl-laravel storage throws both heap and literal strings
+
+**Status**: Open · **Priority**: P3
+
+`packages/bpl-laravel/storage.bpl` throws its path errors ("Path traversal
+detected: ...", "Unable to retrieve the visibility for file at location:
+...") as heap copies built by `storageFail`, but throws `"Invalid
+visibility"` as a string literal. A `catch (message: string)` cannot tell
+which it received, so it either leaks the first kind or must not free the
+second; the README does not say who owns a thrown string. CI's
+LeakSanitizer run of `tests/WebLaravelStorageVisibility.test.ts` reported
+the 66-byte visibility message as leaked on one run (whether LeakSanitizer
+notices depends on stale stack copies of the pointer); the probe now frees
+the message it knows is heap-allocated. A fix should give every thrown
+string one ownership rule across the package and document it.
+
+### BUG-966: Vector lengths and Complex.abs missed exact results
+
+**Status**: Fixed
+
+`Math.hypot`, `Vec2.length`, `Vec3.length` and `Complex.abs` always divided
+every component by the largest one and computed
+`largest * sqrt(1 + ratio^2)`, to avoid overflow. The divisions round, so
+results that are exact integers came out an ulp off: `Vec3(12, 12, 21)`
+had length 26.999999999999996 instead of 27. All four now share
+`Math.hypot3` (new), which sums the squares directly between magnitudes of
+1e-140 and 1e140 (correctly rounded whenever that sum is exact) and scales
+only outside that range. Infinities and NaNs are classified as before.
+Found by the new vector and complex block of the standard library fuzzer.
+It checks Gaussian-integer `Complex` arithmetic (including divisions and
+negative powers by divisors whose squared magnitude is a power of two),
+integer `Vec2`/`Vec3` arithmetic and cross products, and integral lengths
+and magnitudes, all against exact models.
+
+### BUG-965: Matrix.norm was wrong for large and small entries; toString truncated
+
+**Status**: Fixed
+
+`Matrix.norm` summed the squared entries and took the square root with at
+most 200 Newton steps started from the sum itself. Each step roughly halves
+a large estimate, so 200 steps could not reach the root of a sum above about
+1e60: an entry of 1e100 gave 6.2e139. Once the squares overflowed (an entry
+of 1e160) the result was NaN, and once they underflowed (1e-200) it was 0.
+`norm` now uses the square root intrinsic and, when the largest entry is
+outside 1e-140 to 1e140, scales the entries by it before squaring. It
+returns the entry itself for a NaN, and infinity for an infinite entry.
+
+`Matrix.toString(decimals)` formatted each entry into a 64-byte buffer, so
+an entry whose `%.<decimals>f` text was longer, such as 2^300 or any value
+with many decimals, lost its tail silently. A negative `decimals` produced a
+malformed format (`%.0-1f`), and printf printed that format literally. The
+buffer now grows to the reported length, and negative `decimals` throws
+"Matrix decimals must not be negative".
+
+Found while writing the `std/matrix` block of the standard library fuzzer.
+It checks add, subtract, scale, multiply, hadamard, transpose, trace, norm,
+get, toString, and shape errors on small integer matrices against exact
+BigInt models. It also checks the determinant and rank, and the inverse as
+the adjugate (determinant times inverse, rounded) against a fraction-free
+elimination model, and prints entries up to 2^1000.
+
+### BUG-964: Duration.parse could not read back large formatted durations
+
+**Status**: Fixed
+
+`Duration.parse` limited each component to 9e15 microseconds, about 285
+years, although a `Duration` spans about 292 million years. So `format` and
+`formatIso` wrote text that `parse` rejected, for example 1,700 years as
+`14912156h23m43.608s`. No duration beyond that limit, up to the
+largest and smallest, read back. The components were summed without a check, so
+repeating a large component (`2500000h` many times over) wrapped silently
+instead of failing. ISO 8601 designators were accepted in any order and more
+than once (`PT1S1H`, `PT1H1H`), and so were a `T` with nothing after it
+(`P1DT`), fractions on a component before the last (`PT1.5H30M`) and a
+separator without digits (`PT1.S`). The ISO form also kept only six
+fraction digits, which lost whole milliseconds for hours and days.
+
+`parse` now accumulates milliseconds plus a sub-millisecond carry, bounded
+by the long range for the sign (the minimum duration included). Every
+number must fit a long, both forms keep nine fraction digits, and the ISO
+form follows the standard's order and fraction rules. Found by the new
+`Duration` block of the standard library fuzzer. It checks parsing of
+random Go-style and ISO text, with mutations, against an exact BigInt model,
+and checks that `format` and `formatIso` read back for durations up to the
+limits.
+
+### BUG-963: Rational.gcd returned the minimum long for a result of 2^63
+
+**Status**: Fixed
+
+`Rational.gcd` takes magnitudes only at the end, by negating a negative
+result. The greatest common divisor of the minimum long with zero or with
+itself is 2^63, so the negation wrapped and `gcd` returned
+-9223372036854775808, although its documentation promises a magnitude.
+The public `gcd` now throws "Rational.gcd result exceeds long" for that
+case, like `Math.gcdLong`. `simplify` relies on the signed value, because
+dividing both sides by the minimum long still reduces
+`Rational.new(minimum, minimum)` to 1/1, so it now calls a private
+`_gcdSigned` that keeps the old behavior. Found by an audit of the
+standard library for minimum-by-minus-one traps, which followed BUG-961.
+
+### BUG-962: Duration.scale failed for negative and zero factors
+
+**Status**: Fixed
+
+`Duration.scale` checked for overflow by comparing the value with the long
+limits divided by the factor. That test only holds for a positive factor:
+
+- every negative factor threw "Duration overflow", even
+  `Duration.fromMs(5).scale(-1)`
+- a zero factor aborted the program with a division-by-zero trap
+- the minimum long by -1 aborted with a division-overflow trap
+
+`Duration.abs` negated the minimum duration, which wrapped back to the
+minimum, so the result was still negative.
+
+The shared `checkedTimeScale` helper now returns 0 for a zero operand,
+throws for the minimum by -1, and checks the product by dividing it back.
+`Duration.scale` therefore works for every sign, and the constructors and
+sleeps that use the helper keep their behavior. `Duration.abs` throws
+"Duration overflow" for the minimum duration, as `+` and `-` do on
+overflow. Found by the same audit as BUG-963.
+
+### BUG-961: Math.floorMod and floorDiv trapped on the minimum long by -1
+
+**Status**: Fixed
+
+`Math.floorMod(a, b)` took the remainder `a % b` directly, and
+`Math.floorDiv(a, b)` the quotient `a / b`. For the minimum long divided by
+-1, both operations overflow; the generated checks abort the program with
+"Integer division overflow" rather than wrap. So `floorMod`, whose answer is
+0 for every divisor of -1, killed the program. `floorDiv`, whose answer 2^63
+does not fit a long, aborted instead of throwing an error that a caller can
+catch. `floorMod` now returns 0 for a divisor of -1, and `floorDiv` throws
+"Math.floorDiv result exceeds long".
+
+Found while writing the `std/math` block of the standard library fuzzer. The
+block checks the integer functions against exact BigInt models: abs, min/max,
+clamp, sign, parity, powers of two, gcd/lcm in int and long, factorial,
+fibonacci, mulMod, powMod, modInverse, isqrt, primesUpTo, binomial,
+floorDiv/floorMod, the checked and saturating operations and digitCount.
+isPrime is checked against Miller-Rabin with a different deterministic base
+set, on Carmichael numbers, strong pseudoprimes and products of large primes.
+The docs table entry for `digitCount` also lost its `|n|`, which Markdown
+read as column separators; it now reads "the magnitude of `n`".
+
+### BUG-960: SemVer limits and malformed ranges were inconsistent
+
+**Status**: Fixed
+
+`SemVer.parse` stopped accepting digits one step too early, so a component
+from 9223372036854775800 to the largest long (9223372036854775807) made a
+valid version unparseable. `bumpMajor`, `bumpMinor` and `bumpPatch` added one
+without a check and wrapped the largest long to a negative component. Range
+numbers were accumulated without any check, so `>=99999999999999999999`
+wrapped silently instead of being rejected. Ranges were also parsed lazily:
+`satisfies` returned at the first matching `||` set and skipped the rest of
+a set after a failed comparator. A malformed comparator therefore threw for
+some versions and not for others, while `"1.0.0 || abc"` returned true for
+1.0.0.
+
+Components now accept every long, and a range number that does not fit is
+rejected with "SemVer range: number too large". A bump past the largest long
+throws "SemVer: version component overflow". `satisfies` evaluates every set
+and comparator, so a malformed range always throws.
+
+Found by the new `std/semver` block of the standard library fuzzer. It checks
+these against its own model:
+
+- parsing, against the SemVer 2.0.0 grammar
+- precedence and bumps
+- npm ranges, against bounds desugared the way node-semver desugars them
+
+The range model was cross-checked against node-semver 7.8.6 on about 70,000
+range checks. They differ only where npm collapses a range containing a
+match-everything set (such as `X || 1.2.3-beta`) to `*`, which drops
+prerelease matches; BPL keeps the plain OR.
+
+### BUG-959: The interpolation fuzz generator never declared its variables
+
+**Status**: Fixed (worked around a Bun transpiler bug)
+
+Bun's TypeScript transpiler treats a statement beginning with `declare(` as
+an ambient declaration and removes it, even when `declare` is an ordinary
+local function. `fuzz/interpolationProgramGenerator.ts` declared its local
+variables through such a helper (`if (chance(0.7)) declare(kind);`), so the
+call never ran: every interpolation program since the generator was written
+interpolated only literals and expressions, never variables, and `tsc`
+reported nothing. The helper is now `declareVariable`, and 75 interpolation
+programs (plain, multi-module and WebAssembly) pass with variables.
+`tests/BunDeclareCalls.test.ts` rejects `declare(` call statements in the
+repository's TypeScript and records which Bun versions drop them (1.3.x
+does; 1.4.2, the CI pin, does not). The same
+pitfall emptied a new standard-library block before it was committed.
+
+### BUG-958: Graph.bfs misordered vertices reached by parallel edges
+
+**Status**: Fixed
+
+`Graph.bfs` promises to follow edges in insertion order. It walked a vertex's
+newest-first edge list, appended each unseen target, and reversed the
+appended run. With parallel edges a target was first met at its newest edge,
+so after the reversal it sat after targets inserted later: from vertex 3 with
+edges to 1, 0 and again 1, the order came out 0, 1. `bfs` now gathers the
+targets and walks them oldest first, so each is placed at its first
+insertion. Found by the new `Graph` block of the standard library fuzzer,
+which checks traversals, shortest paths, Bellman-Ford, topological order,
+components, strongly connected components, spanning forests and
+bipartiteness against direct models.
+
+### BUG-957: Renaming a parameter missed an `@[noalias]` declaration
+
+**Status**: Fixed
+
+The language server located a parameter's declared name by taking the first
+identifier token in the parameter's source span. For an attributed parameter
+such as `@[noalias] p: *int` that token is `noalias`, which does not match
+`p`, so rename found no declaration range: renaming `p` from a use rewrote
+every use and left the declaration, breaking the program ("Undefined symbol
+'renamed'", "Unused variable 'p'"). `ASTRenameHandler.getNodeRange` now
+skips each `@[ ... ]` attribute group before looking for the name. Found by
+the endless campaign's language-server round (seed 48176292), on a program
+from the numeric generator's new `@[noalias]` helpers.
+
+### BUG-956: Table.setAlignment wrote out of bounds for a negative column
+
+**Status**: Fixed
+
+`Table.setAlignment` grew its alignment array until the column fit and then
+stored into `alignments.data[column]`. For a negative column the loop did not
+run and the store wrote before the array, corrupting the heap. It now throws
+`"Table: column must not be negative"`. Found by reading the module while
+adding a `Table` block to the standard library fuzzer, which checks all three
+render styles against a layout model with UTF-8 and ANSI-coloured cells.
+
+### BUG-955: Ini.getInt wrapped on overflow and Ini.toText did not read back
+
+**Status**: Fixed
+
+`Ini.getInt` promises its fallback for a value that is not an integer, but it
+accumulated digits without an overflow check, so `99999999999999999999` came
+back as `7766279631452241919`. `Ini.toText` wrote every value verbatim, so a
+value with edge whitespace (`"  a "`) or wrapped in matching quotes (`"x"`)
+parsed back trimmed or unquoted. It also wrote keys and values that could not
+parse back at all: a key containing `=` became a different key, and a line
+break in a value split the entry. `getInt` now accumulates an unsigned
+magnitude up to 2^63 and returns the fallback beyond the `long` range.
+`toText` writes values that parsing would change in double quotes (only one
+pair is removed on reading), and throws `"INI: key|value|section name cannot
+be written"` for names and values INI text cannot hold. Found by reading the
+module while adding an `Ini` block, with an exact model of lookups,
+serialization and the round trip, to the standard library fuzzer.
+
+### BUG-954: Decimal threw "Decimal overflow" for results that fit
+
+**Status**: Fixed
+
+`std/decimal.bpl` promises that only a result outside the 64-bit range
+throws, but several operations overflowed in an intermediate value. `compare`
+and `equals` subtracted, so comparing `9223372036854775807` with `-1`, or
+`10^18` with `10^-18` (aligned to scale 18), threw. `add` rescaled both
+operands to the larger scale first, so `10^18 + (-9·10^17 at scale 1)`
+threw although the sum is `10^17`; `subtract` negated its operand, so
+`-1 - MIN` threw. `divide` multiplied the numerator by `10^shift`, so
+`10^18 / 10^18` at scale 2 threw, and negating a negative divisor failed
+on `MIN`. `parse` rejected `-9223372036854775808`, which `toString` prints.
+Sums now combine unsigned magnitudes and signs, division is long division
+on magnitudes (the next digit comes from adding the remainder ten times
+modulo the divisor), comparisons check signs and then compare scaled
+magnitudes, and `parse` accumulates a magnitude up to 2^63. `Decimal.sign`
+is new. Found while adding a `Decimal` block, checked against exact BigInt
+arithmetic, to the standard library fuzzer.
+
+### BUG-953: SemVer ranges mishandled bare wildcards and parts after a wildcard
+
+**Status**: Fixed
+
+`std/semver.bpl` promises npm-style ranges, but a differential audit
+against npm's `semver` package found two departures. A comparator whose
+version was only a wildcard used `0.0.0` instead: `<=*`, `<=x`, `~*` and
+`^*` matched almost nothing although npm lets them match every version,
+`>X` matched almost everything although npm matches nothing, and hyphen
+ranges with a wildcard bound (`1.x - x`, `2.2.2 - *`) rejected versions
+above the low bound. A wildcard followed by more parts (`1.X.3`, `~X.0`,
+`x.1 - 2`) threw "SemVer range: malformed version" where npm treats every
+part after a wildcard as a wildcard. A bare wildcard now allows every
+version except after `<` or `>`, which allow none, and the parts after a
+wildcard are skipped. Over about 1,300 random versions and ranges the
+results now match npm; the remaining difference is that npm trims
+leading whitespace from versions, which `SemVer.parse` does not promise.
+
+### BUG-952: Type mismatch diagnostics printed two different types identically
+
+**Status**: Fixed
+
+Passing a `*C0<T>` declared in one module where another module's `*C0<T>`
+was expected reported "Argument 1 type mismatch: expected \*C0<T>, got
+\*C0<T>", and returning or assigning a local `Box` where an imported
+`a.Box` was expected read "cannot assign Box to Box". Diagnostics spell
+types by name, so same-named structs from different modules looked
+identical. Argument, return, assignment and declaration mismatches now
+use `formatDiagnosticTypePair`: when the two spellings agree, each gets
+the declaration site of the first named type that differs, as in
+"expected Box (declared at a.bpl:1:1), got Box (declared at main.bpl:2:1)".
+Found when a generator bug produced such a call in a split fuzz program.
+
+### BUG-951: Writes to a captured value through its address are accepted and discarded
+
+**Status**: Open (needs a language decision)
+
+R-LAMBDA-4 rejects assigning to a captured variable (`c.x += 5` inside a
+lambda reports `BPL_CAPTURED_VALUE_ASSIGNED`) because the lambda works on
+a copy and the write would be lost. The same write made through the
+variable's address is accepted: `local p: *P = &c; p.x += 5;` and a call
+of a pointer-receiver method that changes the object (`c.bump(1)`) both
+compile. Each call of the lambda copies its captures into fresh locals, so
+the change lasts only until that call returns: a lambda returning
+`c.bump(1)` gives the same result on every call, and the outer `c` never
+changes. Rejecting every pointer-receiver call on a captured value would
+also reject the many methods that take `this: *S` only to read, so a fix
+needs a rule for which uses count as writes (or captures that persist
+between calls). Until then, capture a pointer to change the original, as
+R-LAMBDA-4 advises. Found while extending the inheritance fuzz generator
+to lambdas.
+
+### BUG-950: An inherited static method called through a generic child did not link
+
+**Status**: Fixed
+
+`C<long>.make(4)`, where `make` is a static method of `C`'s parent `P`,
+emitted a call to `@C_i64_make_i32`, which does not exist, unless the
+program had used `C<long>` before that call: the owner lookup read the
+child's specialization by name, and only an earlier use produced it. With
+the specialization in place, `H<int>.make(7)` for a static of a generic
+parent (`struct H<U> : G<U>`) then instantiated a bogus `G<U>`, because
+the walk that recovers the owner's type arguments used each parent's
+arguments as written instead of substituting the child's. The static call
+now instantiates the named specialization first, and the walk substitutes
+type arguments level by level, so chains such as `K<V> : M<V> : G<V>`,
+non-generic children of generic parents and calls inside generic functions
+resolve to the declaring struct's specialization. Found by the inheritance
+fuzz generator once it used generic structs.
+
+### BUG-949: A value receiver kept the vtable of the child object it was copied from
+
+**Status**: Fixed
+
+Calls on a struct value with descendants dispatch through its hidden vtable
+pointer, which is correct while every value carries its own struct's vtable.
+A value receiver broke that: `c.m3()`, `p.m3()` through a `*P`, a bound
+method and the virtual-call and bound-method thunks all copied a child
+object's storage into the `this: P` parameter without the conversion an
+explicit argument gets, so the copy kept the child's vtable and
+`this.m1()` inside `P.m3` ran `C.m1` (R-STRUCT-7), as did calls on a local
+copied from `this`. A method with a value receiver now stores its own
+struct's vtable into the receiver on entry, which covers every way of
+calling it. Found by the inheritance fuzz generator once it used value
+receivers.
+
+### BUG-948: An override with another receiver mode hid the inherited method instead
+
+**Status**: Fixed
+
+A child method with the parameters of an inherited method but the other
+receiver mode, such as `frame m(this: C, a: int)` under a parent's
+`frame m(this: *P, a: int)`, was accepted as a separate overload. Calls on a
+`C` value or `*C` pointer then ran the child's method, while a call through a
+`*P` pointing at the same `C` still ran the parent's, so dynamic dispatch
+(R-STRUCT-7) silently depended on how the method was reached. Such a method
+is now rejected with `BPL_METHOD_RECEIVER_TYPE_MISMATCH` (R-STRUCT-4); an
+override must take `this` like the method it replaces, and a different
+parameter list is still an overload. Spec implementations already required
+the declared receiver. Found while extending the inheritance fuzz generator
+to value receivers.
+
+### BUG-947: An array literal of child pointers was rejected for a parent-pointer array
+
+**Status**: Fixed
+
+`local pets: *Animal[2] = [&dog, &cat];` failed with "Array literal has
+inconsistent element types: \*Dog vs \*Cat", and `[&dog]` for a
+`*Animal[1]` with "cannot assign \*Dog[1] to \*Animal[1]", although a
+child pointer converts to its parent's pointer in every other initializer
+(including tuple literal elements) and integer elements of an array literal
+convert to its element type. An array literal is new storage, so its
+elements now convert one by one, as they already did for `*Spec` arrays
+(R-SPEC-4); converting an existing `*Dog` array, or `**Dog` elements, is
+still rejected (R-STRUCT-8). Found while writing the inheritance fuzz
+generator.
+
+### BUG-946: The formatter turned a string literal hole of an interpolation into quoted text
+
+**Status**: Fixed
+
+The parser stores the text between the holes of an interpolated string as
+string literals, and the formatter wrote every string literal part back as
+text. A hole holding a string literal, `` `${"plain"} tail` ``, was
+therefore formatted as `` `"plain" tail` ``, which shows the quotes and
+changes the program's output. Text parts are now marked
+(`interpolationText`) in the grammar, and the formatter keeps any other
+part, including a string literal, as a hole. Found by the formatter
+round-trip check on programs from the new interpolation fuzz generator.
+
+### BUG-945: Each `_` in a destructuring pattern got a debug variable named `_`
+
+**Status**: Fixed
+
+`local (_, b: int, _) = t;` built with `--dwarf` described both discarded
+elements as local variables named `_` in the same scope, so the debug
+information declared one name twice and a debugger listed meaningless
+`_` entries. A `_` target still holds its element until the scope ends, and
+is cleaned up then, but it no longer gets a debug variable. Found by the
+debug-information check on programs from the new tuple fuzz generator.
+
+### BUG-944: A wasm build without a usable linker silently wrote an unlinked object
+
+**Status**: Fixed
+
+When no wasm linker answered the `--version` probe, `bpl build` for a wasm
+target compiled with `-c` and wrote a relocatable object under the requested
+`.wasm` name, exiting 0 without a word. Running it failed far from the cause
+(`Memory import env:__linear_memory is not an instance of WebAssembly.Memory`). The probe has a 5 s timeout, so on a heavily loaded
+machine a working `wasm-ld` could miss it: fuzz round 40 failed this way
+once, and replaying the program passed. The build now warns that the output
+is an unlinked object and lists the checked candidates; the fuzz harness
+builds its hosted wasm programs with `BPL_REQUIRE_WASM_LD=1` and a 60 s
+probe timeout, as it has already found the linker.
+
+### BUG-943: Folded global initializers differed from run time for shifts, `f32` and `as`
+
+**Status**: Fixed
+
+Global initializers are folded by the compiler, and three cases did not
+match the run-time result of the same expression:
+
+- A shift count that is not a literal is masked to the left operand's width
+  at run time (R-TYPE-15), but the folder shifted by the whole count, so
+  `global A: int = 1 << cast<int>(40);` was 0 instead of 256, and a count
+  below 0 or above 63 made the initializer "not a compile-time constant".
+- An integer cast to `f32` was rounded to a double first and then to `f32`,
+  which can round twice: `cast<f32>(18014399583223809)` gave `0x5a800000`
+  where run time gives `0x5a800001`.
+- `(value as T)` was rejected as not constant, although it is the same
+  conversion as `cast<T>(value)`.
+
+The folder now masks shift counts, rounds integers to `f32` once, and folds
+`as` like `cast`. Found by extending the numeric fuzz generator to global
+initializers.
+
+### BUG-942: A float array before padding passed in a different x86-64 register shape than Clang
+
+**Status**: Fixed
+
+For `struct { double d; float f[1]; }` (and `{ float f[1]; double d; }`), the
+x86-64 SysV lowering passed the float eightbyte as `float`, but Clang passes
+it as `<2 x float>`. Clang's `getFPTypeAtOffset` looks for a second float 4
+bytes after the first while the struct extends past it, and it reduces an
+array offset modulo the element size without checking the length, so the
+padding after a one-element float array reads as another float. Both are
+passed in one SSE register, so the bits matched, but the declared types did
+not, and `extern` and `c_export` signatures differed from the C side's.
+`CAbi` now repeats Clang's lookup on the LLVM type. Found by the C ABI
+fuzzer (seed 36344182, x86_64 Linux, x32 and Darwin).
+
+### BUG-941: Tuple, function and lambda variadic parameters were accepted but unusable
+
+**Status**: Fixed (now rejected)
+
+`xs: ...(int, bool)`, `xs: ...Func<int>(int)` and `xs: ...Lambda<int>(int)`
+were accepted, but the body saw `xs` as a single tuple or function rather
+than a pointer to the arguments (`Type '(i32, bool)' is not indexable`), and
+a call to a function or lambda variadic crashed code generation
+(`basicType.name.includes`). The arguments are read through a pointer, and
+tuple and function types have no pointer type, so such parameters are now
+rejected where they are declared with
+`BPL_VARIADIC_ELEMENT_TYPE_UNSUPPORTED`; a struct wraps the element. Found
+while preparing a variadic program generator.
+
+### BUG-940: An asm operand naming a global through a module namespace reached the assembler as text
+
+**Status**: Fixed
+
+Operands were recognized only as `(name)`, so `(lib.counter)`,
+`(=lib.counter)` and `(&lib.counter)` were neither checked nor replaced: the
+text went to the assembler or LLVM unchanged and failed there
+(`unknown token in expression`, or a link error for the undefined symbol
+`lib.counter`). The checker, both code generation paths and the parser's
+operand list now accept a name through a namespace and resolve it to the
+module's global, and a namespaced name that does not exist is reported as
+an undefined variable at the operand. Found by the inline assembly program
+generator split into modules.
+
+### BUG-939: A generic alias inside a type argument named a second LLVM type
+
+**Status**: Fixed
+
+Code generation mangled a generic alias by its own name (`Twin<int>`), while
+non-generic aliases were mangled as the type they stand for. So
+`Pair<Twin<int>, long>` and `Pair<Pair<int, int>, long>` became two LLVM
+struct types with one layout, and a function instantiated with one and
+returning a value built with the other was rejected by clang: a generic
+function constrained by a generic spec (`viaSpec<Pair<Twin<int>, long>,
+Box<Pair<Pair<int, int>, long>>>`) returned `%struct.Pair_Pair_i32_i32_i64`
+where `%struct.Pair_Twin_i32_i64` was declared. A generic alias is now
+mangled as its target with the arguments substituted. Found by the generic
+program generator.
+
+### BUG-938: A type parameter named like an imported type in the using module became that type
+
+**Status**: Fixed
+
+A struct literal and a field read of a generic struct resolved the field's
+declared type in the module that used the struct, and only then replaced the
+struct's type parameters. When that module imported a type under the
+parameter's name (`import Box as B` beside `struct Pair<A, B>` from another
+module), the field `b: B` resolved to `Box`, and recording that renamed the
+field's type in `Pair` itself: `Pair<long, short> { a: 1, b: 2 }` was
+rejected with `Generic type 'Box' expects 1 type arguments`. The type
+parameters are now replaced before the field type is resolved. Found by the
+generic program generator split into modules.
+
+### BUG-937: A type alias imported under another name failed as a type argument and in `sizeof`
+
+**Status**: Fixed
+
+`import IntBox as IB` or `import * as lib` followed by `id<IB>(...)`,
+`Box<IB>`, `sizeof<IB>()` or `sizeof<lib.IntBox>()` emitted LLVM IR naming
+`%struct.IB` or `%struct.lib.IntBox`, which clang rejected (and the debug
+information pass crashed on). Structs and enums are recorded under their
+declared name when resolved, so instantiations and code generation find them
+whatever name reached them; aliases were not. A resolved alias reference is
+now recorded the same way, and resolving such a node again uses the alias as
+its own module defined it. Found by the generic program generator split into
+modules.
+
+### BUG-936: WebAssembly code size grows with try statements times calls in one function
+
+**Status**: Open
+
+On WebAssembly, try statements lower to setjmp, and LLVM's setjmp/longjmp
+lowering (`-wasm-enable-sjlj`) moves the whole entry block of a function that
+calls setjmp below a new dispatch block. Every stack slot of the function then
+becomes a dynamic allocation whose pointer is live everywhere, and at `-O0`
+the register allocator stores all of them at every call. Code size is about
+slots times calls: one function with 8 try statements of 10 calls each is 39
+KB, with 16 it is 128 KB, and a generated 780-line `main` with 20 try
+statements was 4.7 MB with 56,000 locals, which engines refuse to load (the
+limit is 50,000); at `-O3` that function was still 8.7 MB. Native targets are
+not affected.
+
+Keeping values out of SSA across setjmp, or sharing one setjmp call per
+function, does not help: any setjmp moves the slots. A fix needs either
+WebAssembly exception instructions for try/catch instead of setjmp, or the
+slots of such a function kept in a frame its caller allocates. Workaround:
+keep try statements in small functions on WebAssembly. Found by the ownership
+program generator (seed 14 for wasm).
+
+### BUG-935: `@[optnone]` alone produced invalid LLVM IR
+
+**Status**: Fixed
+
+LLVM requires `noinline` on every `optnone` function, and the verifier
+rejected a function marked only `@[optnone]` ("Attribute 'optnone' requires
+'noinline'"). `optnone` now also emits `noinline`. Found by adding random
+function attributes to generated programs (`fuzz/attributeMutation.ts`).
+
+### BUG-933: A repeated `Any` arm under another type name was accepted
+
+**Status**: Fixed
+
+`int(v) => ..., i32(w) => ...` on an `Any` was accepted although the second
+arm can never be selected: reachability compared the names as written. Arms
+of a type pattern are now compared by the type they resolve to, so `int` and
+`i32`, `double` and `f64`, or an import alias and the original are the same.
+
+### BUG-932: `Any` arms could not name imported types by alias or module
+
+**Status**: Fixed
+
+A `Type(v)` arm that named a struct through an import alias passed checking,
+but code generation used the alias as the type name and clang rejected
+`alloca %struct.OtherPt`. `types.Point(v)` with a namespace import was
+rejected as an unknown type. The checker now records the type a pattern
+resolves to, which code generation uses, and resolves module-qualified names.
+Found by the `Any` program generator.
+
+### BUG-931: Casting an `Any` back to its value did not compile
+
+**Status**: Fixed
+
+The checker accepts `cast<T>(any)` and `any as T` for every `T`, but code
+generation had no conversion from `Any`: `as string` and `as (int, long)` failed
+with "Unsupported cast from %struct.Any", and `as int` took the struct-to-base
+path and read the type pointer instead of the value. A cast from `Any` now
+reads the value it holds as a `T`, the same way a `T(v)` match arm does.
+
+### BUG-930: Tuples, enums, lambdas and arrays could not be passed as `Any`
+
+**Status**: Fixed
+
+Only struct values were copied into the frame when boxed into an `Any`; a
+tuple, enum, lambda or fixed array argument to a `...Any` parameter, or a cast
+of one to `Any`, was widened with `zext` and produced invalid LLVM IR, and a
+`T(v)` arm for an enum type truncated the data bits to the enum. They are now
+stored like structs and read back through the stored address. Boxing an `f32`
+also defined its LLVM registers out of order, which clang rejected, and
+`cast<Any>(array)` was rejected although an array argument to `...Any` was
+accepted; a cast of any value to `Any` is now allowed.
+
+### BUG-929: Calling a lambda held in a tuple failed to compile
+
+**Status**: Fixed
+
+`pair.0(x)`, where `pair.0` is a `Lambda` or `Func`, passed type checking but
+code generation treated it as a call to a method named `0` and failed with
+"Member access on non-struct type". A tuple element is now called like any
+other callable value. Found by the closure program generator.
+
+### BUG-928: Nested lambdas could not use the outer lambda's `catch` variable
+
+**Status**: Fixed
+
+In `|| ret int { try { ... } catch (e: int) { local f: Lambda<int>() = || ret int { return e; }; ... } }`
+the outer lambda did not recognise `e` as its own and captured it from outside.
+Code generation then failed with an undefined value, or used a variable of the
+same name around the lambda. The clause now has one declaration that every use
+refers to.
+
+### BUG-927: Debuggers did not know pattern, `catch` and captured variables
+
+**Status**: Fixed
+
+`--debug` described parameters and `local` variables only. Variables bound by a
+`match` pattern or a `catch` clause, and variables captured by a lambda or a
+`defer` block, were missing. All blocks of a function shared one scope, so two
+variables with the same name could not be told apart. Each block, match arm and
+`catch` clause with variables is now a scope of its own.
+
+### BUG-926: Inline assembly could not use some variables
+
+**Status**: Fixed
+
+An operand that named a variable bound by a pattern, or one that a lambda or
+`defer` block uses only in the assembly, stayed in the text as written. The
+assembler then treated it as a symbol, and linking failed. Such operands now
+count as uses of the variable.
+
+### BUG-925: Variables of tuple and plain patterns were half supported
+
+**Status**: Fixed
+
+A lambda that used a variable bound by a plain or tuple pattern
+(`(x, y) => { local f: Lambda<int>() = || ret int { return x; }; }`) was rejected
+with "Cannot resolve type for captured variable". A pattern that bound a whole
+tuple (`t => t.0`) produced invalid IR, one that bound an `Any` was never
+selected, and an enum pattern inside a tuple pattern was rejected as an unknown
+type.
+
+### BUG-924: A guarded `_` in an enum match could hang
+
+**Status**: Fixed
+
+When the guard of `_ if condition` was false in a match on an enum, the program
+tried the same arm again forever. A guarded `_` in front of other arms was not
+tried in its turn either, but only when no arm named the variant.
+
+### BUG-923: Guards on literal patterns were ignored
+
+**Status**: Fixed
+
+`5 if ready => ...` ran its arm for every 5, whatever `ready` was. The same
+happened with strings, with `_`, and with tuple patterns that contain a literal,
+such as `(0, y) if y > 3`. Type patterns of an `Any` ignored their guards too.
+
+The four separate generators for matches on enums, tuples, plain values and
+`Any` had each grown their own rules. They now share one
+(`compiler/backend/codegen/MatchExpressionGenerator.ts`), and
+`fuzz/matchProgramGenerator.ts` checks the order of arms and guards against an
+exact model.
+
+### BUG-922: Debuggers were told wrong types
+
+**Status**: Fixed
+
+With `--debug`, every tuple with the same number of elements was described as the
+first one in the program, so a `(u8, double)` printed as an `(int, long)`. A
+variadic parameter was described as one element instead of a pointer to them, a
+pointer to a spec had no contents, an alias of a pointer pointed to nothing, and
+parameters of imported functions were placed in the entry file. A struct that
+points to its own type now refers to the full description instead of a
+declaration, and an enum shows its variant's name and fields instead of a number
+and bytes.
+
+The description is now built from the LLVM type a value is stored as, with the
+source type adding names and signs (`compiler/backend/codegen/DebugTypes.ts`).
+`fuzz/debugInfoCheck.ts` compares the two for every variable of every oracle
+program.
+
+### BUG-921: `--debug` crashed on an array of tuples
+
+**Status**: Fixed
+
+`local pairs: (int, bool)[3];` ended the compiler with a `TypeError` while it
+described the variable. See BUG-922 for the new description of types.
+
+### BUG-920: WebAssembly builds failed with `--cache`
+
+**Status**: Fixed
+
+The cached build linked every target with the native compiler driver, without the
+wasm linker and runtime. WebAssembly targets now ignore `--cache`.
+
+### BUG-919: `bpl run --cache` wrote to the program's output
+
+**Status**: Fixed
+
+It printed `Executable created: ...` on stdout before running the program. The
+line now appears only for `bpl build --cache`, and for `run` with `--verbose`.
+
+### BUG-918: A parallel cached build could run the wrong `catch` clause
+
+**Status**: Fixed
+
+With `--cache --jobs N` every module was generated on its own and numbered its
+exception types itself. `catch (e: Bad)` in one module could therefore match a
+`Worse` thrown by another, and read it as a `Bad`. See BUG-917 for the fix.
+
+### BUG-917: Parallel cached builds failed to link generic code
+
+**Status**: Fixed
+
+With `--cache --jobs N` a module only declared what belongs to other modules,
+including the instances of their generic functions and types. No object defined
+`pass<Pair>` when the module of `pass` did not use it itself, so linking failed
+with undefined symbols, and some instances were both declared and defined.
+
+The IR is now generated once for the whole program, as in other builds, and split
+into objects afterwards (`compiler/backend/LlvmModuleSplitter.ts`): every function
+goes to the object of the file that declares it, globals and thunks go to one
+shared object, and the others declare them. Objects are keyed on their own IR, so
+one is reused exactly when its code did not change; the fingerprints of compiler
+sources and module interfaces are gone. `bun run fuzz:cached-build` covers cached
+builds.
+
+### BUG-916: A lambda in generic code could capture an owning value
+
+**Status**: Fixed
+
+A lambda that captures a local with a destructor is rejected, because the capture
+is a copy that may outlive the local. In `frame lazy<T>(v: T) ret Lambda<int>()`
+the capture of `v` was not checked for the actual `T`, so a lambda could use a
+destroyed `Resource`. It is now reported for each set of type arguments, like the
+other copies of BUG-909.
+
+### BUG-915: A struct named `Type` became the parent of every struct
+
+**Status**: Fixed
+
+Structs with methods inherit from the built-in root `Type`, which was looked up by
+name. With a `struct Type` of its own, a program's other structs inherited that
+one's methods and destructor instead and lost `getTypeName`, and one in an
+imported module failed in LLVM. `Type` is now reserved like `Any` and
+`TypeInfo`, and the root is found without its name, so an import may still be
+renamed to `Type`. Structs named `DeferNode` or `ExceptionFrame` clashed with
+types of the generated code, which now have reserved names.
+
+### BUG-914: Throwing a local from outside the `try` destroyed it twice
+
+**Status**: Fixed
+
+`local r: R = make(); try { throw r; } catch { }` handed `r` to the exception
+and destroyed it again at the end of its own scope, which is still running after
+the handler. A `try` may now only throw locals declared inside it; anything else
+is an owning copy and rejected as one.
+
+### BUG-913: A `catch` without a binding leaked the exception
+
+**Status**: Fixed
+
+`catch { }` never destroyed the value it dropped. It is now destroyed before the
+clause's body runs (R-EXC-5).
+
+### BUG-912: A method's slice parameter received a copy of an array
+
+**Status**: Fixed
+
+Passing a local fixed array to a `T[]` parameter makes a view of it (R-ARR-8),
+but virtual and spec method calls converted their arguments with their own code,
+which made a view of a copy: what the method wrote was lost. All calls now share
+one argument conversion.
+
+### BUG-911: Converting a child struct to its parent lost a destructor
+
+**Status**: Fixed
+
+`local r: R = makeChild();` keeps the parent part of the value. When the part cut
+off owned a destructor, nothing ran it. The conversion is now an error in that
+case, in every position (R-CONV-7, R-DTOR-3).
+
+### BUG-910: Value receivers copied owning values unchecked
+
+**Status**: Fixed
+
+Calling `existing.consume()` where `consume` takes `this: R` by value passed a
+copy and destroyed the resource in the callee and again in the caller. Every
+other by-value parameter already rejected this; calls and bound methods now do
+too.
+
+### BUG-909: Generic code copied owning values unchecked
+
+**Status**: Fixed
+
+`frame twice<T>(v: T) { local copy: T = v; }` is fine for `int`, so the checker
+accepts it, and `twice<Resource>` then destroyed the resource twice. Generic code
+is now checked again for each set of type arguments it is built with. That also
+lifts a restriction: a generic operator that returns a new owning value can be
+used like any other call.
+
+### BUG-908: Generic structs with methods destroyed the wrong field
+
+**Status**: Fixed
+
+The destructor of `Box<Resource>` ignored the hidden vtable pointer when it
+looked up the field to destroy, so it ran on the wrong address. Field positions
+now come from the struct's layout.
+
+### BUG-907: An inherited destructor did not run
+
+**Status**: Fixed
+
+`struct D : R { x: int }` without a `destroy` of its own was never destroyed, and
+in a longer chain the parents of such a struct were skipped. Destruction now
+walks the whole chain (R-DTOR-2).
+
+### BUG-906: Temporaries were never destroyed
+
+**Status**: Fixed
+
+Only variables ran their `@[auto_destroy]` destructor. A new value used in place
+leaked: `make();`, `make().id`, a condition, an operand of an operator, a slice of
+an array literal, a variadic argument, or a value passed to a spec parameter. So
+did operands already made when a later one threw. Temporaries are now destroyed
+at the end of their statement, or of the block when the statement keeps a view
+of them (R-DTOR-4, R-DTOR-5). Found by the new ownership generator
+(`fuzz/ownershipProgramGenerator.ts`).
+
+### BUG-905: Cleanup during a `throw` could replace the exception
+
+**Status**: Fixed
+
+When a `defer` block or destructor threw and caught an exception of its own
+while another was unwinding, the handler received the nested one: after
+`throw 1`, a `catch (e: int)` was skipped for `catch (s: string)`. The pending
+exception is now kept apart until its handler is reached. The throwing frame
+also ran its destructors before its `defer` blocks, which then read destroyed
+locals; both now run in last-in, first-out order, and an uncaught exception runs
+the cleanup of every frame instead of only the throwing one. Unwinding moved
+from every `throw` into one shared helper, which makes throwing code smaller.
+
+### BUG-904: A generic alias could not name its type in every expression
+
+**Status**: Fixed
+
+With `type Pair<T> = Box<T>;`, `Pair<int> { v: 1 }` was an unknown struct,
+although `Pair<int>.make(1)` worked, and through a module namespace
+`lib.Pair<int>.make(1)` and `lib.Maybe<int>.Some(1)` were rejected with "Cannot
+apply 1 generic arguments to 'Box<T>'". A generic alias now names its struct or
+enum wherever the type itself does.
+
+### BUG-903: Enum variants without type arguments failed in generic code
+
+**Status**: Fixed
+
+R-ENUM-1 lets the expected type supply the type arguments of a variant, but the
+checker took them from the payload and only patched a few cases afterwards.
+When the payload did not mention every parameter, as in
+`frame ok<T, E>(v: T) ret Result<T, E> { return Result.Ok(v); }`, the compiler
+crashed ("undefined is not an object"); a unit variant returned from a generic
+function, passed as an argument or used in a conditional or match arm failed in
+LLVM ("Cannot allocate unsized type"); and `f(Option.Some(5))` was not accepted
+for an `Option<long>` parameter. A variant now receives its expected type before
+it is checked, in every position the spec lists. One that nothing determines is
+reported as such.
+
+### BUG-902: `catch` did not tell `int` from `uint`
+
+**Status**: Fixed
+
+A clause handles exactly its own type (R-EXC-2), but the comparison used LLVM
+types, so `catch (e: int)` also caught a `uint`, `catch (e: char)` a `uchar`,
+and `catch (e: *int)` a `*uint`. An uncaught pointer to an `Error` is now
+reported as any other uncaught pointer.
+
+### BUG-901: Enums and lambdas could not be thrown
+
+**Status**: Fixed
+
+R-EXC-1 allows throwing any type except arrays and tuples, but throwing an enum
+ended in "Unsupported cast from %enum.E to i64" and a lambda failed likewise:
+only structs were carried in a heap box. Every aggregate now is.
+
+### BUG-900: An enum declared after the code that matches it was not found
+
+**Status**: Fixed
+
+`match` on a non-generic enum declared later in the file failed with "Cannot
+match on non-enum type 'E'", and `==` on one compared no payload bytes. Enum
+layouts are now emitted before any function body.
+
+### BUG-899: Renaming a local in the editor changed a lambda's parameter uses
+
+**Status**: Fixed
+
+With `local x` outside and `|x: long| ret long { return x; }` after it,
+renaming the local also renamed the `x` in the lambda body, which then returned
+the local. A lambda's own parameter could not be renamed at all. The parser
+did not mark lambda parameters with their node kind, which also kept the linter
+from visiting their types and the editor from highlighting them.
+
+### BUG-898: A module's generic struct could not be used in a literal
+
+**Status**: Fixed
+
+`shapes.Box<int> { value: 1 }` was a syntax error, although the non-generic
+`shapes.Point { x: 1 }` worked and `shapes.Box<int>` was accepted as a type.
+
+### BUG-897: Generic types imported under an alias did not compile
+
+**Status**: Fixed
+
+With `import Result as Parsed`, `Parsed<int>.Ok(1)` ended in "Missing LLVM
+layout declaration: %struct.E", and a type argument such as `Drawn<int>` for an
+aliased spec in "use of undefined type named 'struct.Drawn'". The checker kept
+the local name in the type, which code generation does not know. A type now
+always carries its declaration and the declared name.
+
+### BUG-896: Types were identified by name across modules
+
+**Status**: Fixed
+
+When two modules declared a spec or struct under one name, or a module
+imported one under an alias, the checker confused or lost them. A struct
+implementing an aliased spec did not convert to a pointer to it or satisfy it
+as a constraint; `struct Item: ShapeItem`, where `ShapeItem` is another
+module's `Item`, was reported as "Circular inheritance detected" and its
+inherited fields and methods were not found. Parents and constraints are now bound to
+their declarations up front, and subtyping, cycle detection, overrides and the
+extern ABI check compare declarations instead of names.
+
+### BUG-895: Struct variants could not be constructed with type arguments
+
+**Status**: Fixed
+
+`Result<int, string>.Err { code: 1 }` was a syntax error, although R-ENUM-1
+allows explicit type arguments and `Result<int, string>.Ok(1)` worked. The
+arguments are now accepted, also on a generic alias or a module's enum.
+
+### BUG-894: Operators converted operands by the wrong types
+
+**Status**: Fixed
+
+`s + i` with an `int` and `frame __add__(this: *S, o: long)` passed the 32-bit
+value where 64 bits were expected: -7 arrived as 4294967289. In a generic
+function whose parameters are named differently than the struct's, `s[k]` and
+`s(k)` failed in clang or called the method of other type arguments. Binary,
+unary, index and call operators each worked out the method's types on their
+own. The checker now records the full signature for all of them, and one path
+converts the operands to it.
+
+### BUG-893: Inherited operators were not found
+
+**Status**: Fixed
+
+With `struct Sub : Base`, the operator methods `Base` declares were rejected on
+a `Sub`: "Type mismatch: Sub and i64", and likewise for `-s`, `s[k]` and
+`s(k)`. A receiver had to name the operand's own struct, and for a generic
+parent the child's type arguments were used in place of the parent's.
+
+### BUG-892: Renaming a spec's method in the editor missed other modules
+
+**Status**: Fixed
+
+Renaming `size` in `spec Sized` changed the declaration, implementations and
+calls of the open file only, so structs implementing the spec in other modules
+no longer did. The rename is now declined, like that of exported names, when
+the file exports a declaration through which the spec can be reached.
+
+### BUG-891: A method's `*T` parameter inferred the pointer as `T`
+
+**Status**: Fixed
+
+`h.get(&x)` for `frame get<T>(this: *H, p: *T) ret T` was rejected: "expected
+**i32, got *i32". Inference for method calls took the whole argument type for
+`T`. Pointer levels and array dimensions of the parameter are now removed from
+the argument's type first.
+
+### BUG-890: A method constraint could not name the receiver's parameter
+
+**Status**: Fixed
+
+`Iter<int>.fromIterator<ArrayIterator<int>>(it)`, declared as
+`frame fromIterator<I: Iterator<T>>` in `struct Iter<T>`, was rejected: "Type
+argument 'ArrayIterator<i32>' does not satisfy constraint 'Iterator<T>'".
+Constraints of methods are checked since BUG-879, but only the method's own
+type arguments were known there, not those of the receiver.
+
+### BUG-889: Equal type parameter names in caller, receiver and method mixed up
+
+**Status**: Fixed
+
+In `frame f<A, B, C>(p: *Pair<B, C>, ...)`, `p.mix<A>(b, c, a)` for
+`Pair<A, B>.mix<C>` was rejected with "expected A, got C", and a swapped
+forwarding such as `h.run<A, V>(p, x)` to `run<V, A>` crashed the code
+generator. The receiver's type arguments were applied first and the method's
+second, so a caller's `C` in the former was taken for the method's `C`. They
+are now applied together. The code generator also applied them a second time to
+a signature the checker had already instantiated; it now uses that signature.
+
+### BUG-888: A generic parent struct without methods had no vtable
+
+**Status**: Fixed
+
+With `struct Plain<T> { v: T }` and `struct Kid<T> : Plain<T>`, neither struct
+began with the hidden pointer that R-STRUCT-5 requires, so `plain is *Kid<int>`
+was always false and `plain as *Kid<int>` always succeeded. The check for
+structs that inherit from it looked for the instantiated name.
+
+### BUG-887: `as` to the pointer's own type or a parent gave null
+
+**Status**: Fixed
+
+For `local a: *Animal = &dog;`, `a as *Animal` was null, because the object's
+exact type is `Dog`; so was `&dog as *Animal`. Conversions that need no check
+are now plain casts. `p as *Dog` for a `*void` failed in clang and is now a
+cast too. For an object without a vtable the check read its first bytes as one,
+possibly beyond its end; the result is now null without reading it.
+
+### BUG-886: Type tests and downcasts ignored generic structs
+
+**Status**: Fixed
+
+`item is Big<int>` and `base is *Big<int>` were always false. `base as
+*Big<int>` was an unchecked cast, so a `Base<int>` could be used as a
+`Big<int>` and memory after it read or written. The vtable was looked up by the
+name `Big` instead of the instantiated struct. `match<*Big>(spec)` on a `*Spec`
+was always false as well, also for plain structs.
+
+### BUG-885: Specs on `Cell<int>` and `Cell<uint>` shared one method table
+
+**Status**: Fixed
+
+After converting a `*Cell<int>` to `*Named`, a converted `*Cell<uint>` called
+the methods of `Cell<int>`, giving -1 instead of 4294967295 without any
+diagnostic. Table names were built from LLVM types, which are the same for
+signed and unsigned integers, and for `char` and `u8`.
+
+### BUG-884: A spec reached through two parents did not compile
+
+**Status**: Fixed
+
+With `spec C : A, B` where `B` extends `A`, or where `A` and `B` both declare a
+method, converting a struct to `*C` failed in clang: "invalid redefinition of
+function '__thunk___vtable_X_C_m'". The table listed the method twice. It now
+has one entry, in the place of the first parent.
+
+### BUG-883: A spec could not be a type argument or be named by an alias
+
+**Status**: Fixed
+
+`read<Getter>(p)` for `frame read<T: Getter>(x: *T)`, and `local p: *Alias` for
+`type Alias = Getter;`, failed in clang. A `*Spec` is a pair held by value, but
+a pointer to a type parameter or alias standing for a spec was laid out as a
+pointer to that pair, and method calls and `nullptr` comparisons did not
+recognize it. A spec forwarded to a parameter constrained by a parent that is
+not its first one is rejected, because the method tables differ.
+
+### BUG-882: Converting `*T` to a `*Spec` in generic code crashed
+
+**Status**: Fixed
+
+In `frame show<T: Named>(x: *T)`, `local n: *Named = x;` compiled, and calling
+a method through `n` crashed at run time. So did passing `x` to a `*Named`
+parameter, returning it, assigning it, casting it and storing it in an array.
+The conversion looked at the name `T` instead of the struct it stands for,
+found no struct, and left the method table empty. Only struct literal fields
+worked. Type parameters are now substituted before a conversion is chosen.
+
+### BUG-881: Calling a generic parent spec's method through a `*Spec` failed
+
+**Status**: Fixed
+
+With `spec Both : Getter<long>`, `both.val()` on a `*Both` compiled to a call
+returning the unresolved type `T`, which clang rejected: the method table of a
+spec listed its parents' methods without their type arguments. The arguments
+are now substituted at each level. In another module the method was not found at
+all, because the parent spec's name was looked up where the spec was used.
+
+### BUG-880: Generic specs were only recognized as the first parent
+
+**Status**: Fixed
+
+`<T: Getter<long>>` rejected a struct that implements `Getter<long>` after a
+parent struct or through `spec Both : Getter<long>`: "Type argument 'B' does
+not satisfy constraint 'Getter<i64>'". The type arguments of a parent were
+looked up only along the first entry of each struct's parent list. Every entry
+is followed now, including the parents of specs and the constraint of a type
+parameter.
+
+### BUG-879: A constrained type was rejected in generic and early signatures
+
+**Status**: Fixed
+
+Given `enum Wrap<T: Named>`, the signature `frame show<T: Named>(w: Wrap<T>)`
+failed with "Type 'T' does not satisfy constraint 'Named'", and so did `frame
+early(w: Wrap<Dog>)` when `Dog` was declared further down. Signatures are read
+before the function's type parameters and later declarations are visible, and an
+argument that could not be found yet counted as a violation. The check now waits
+for the pass over the function's body, where both are known.
+
+### BUG-878: Constraints were skipped for function values and generic methods
+
+**Status**: Fixed
+
+Only direct calls of generic functions checked `<T: Spec>`. `local f:
+Func<int>(*Plain) = len<Plain>;`, `holder.len<Plain>(&p)` and
+`Holder.len<Plain>(&p)` passed the type checker and then failed in clang,
+because the body calls a method `Plain` does not have. Every instantiation now
+checks its constraints. A constraint that names nothing (`struct Box<T: Nope>`)
+was reported only on functions and is now also reported on structs, enums, specs
+and aliases, as R-FN-9 says.
+
+### BUG-877: `name<T>` was not a value when the first overload was not generic
+
+**Status**: Fixed
+
+With `frame pick(x: int)` declared before `frame pick<T>(x: T)`, calling
+`pick<long>(1)` worked, but `local f: Func<string>(long) = pick<long>;` failed
+with "Type 'pick' is not generic": a value looked only at the first overload.
+All generic overloads are considered now, and the declared signature picks among
+several.
+
+### BUG-876: A lambda could not use a module through its namespace
+
+**Status**: Fixed
+
+`import * as lib` followed by `|x: int| ret int { return x + lib.LIMIT; }`
+stopped the compiler with "Cannot resolve type for captured variable undefined":
+the name `lib` was collected as a captured variable. Assigning to `lib.counter`
+in a lambda counted as writing to a captured copy for the same reason. A module
+is not a value and is no longer captured.
+
+### BUG-875: Generic and overloaded functions were mishandled through a namespace
+
+**Status**: Fixed
+
+`lib.same<long>(6)` compiled to a call of a function that was never generated
+("undefined reference to `id_T`"), `lib.kind` ignored the declared signature
+when choosing an overload, and the type argument constraints were not checked.
+Qualified calls and values now use the same resolution as unqualified ones. As
+for unqualified calls, type arguments must be written (R-FN-8): `lib.same(6)`
+used to be accepted by the checker and then failed to link.
+
+### BUG-874: `struct D : lib.Base` lost its parent's fields
+
+**Status**: Fixed
+
+The parent was recorded by its last name part and looked up again in the
+inheriting module, where `Base` is not visible: `D { id: 1 }` failed with
+"Unknown field 'id' in struct 'D'". `<T: lib.Named>` was rejected with "Unknown
+constraint 'lib.Named'". Only specs listed as `lib.Spec` worked. Qualified
+parents and constraints are now bound to their declarations as soon as the
+module's imports are known, so they also work before the struct is declared, and
+another type named `Base` in the inheriting module does not interfere.
+
+BUG-874 to 883 were found by probing module-qualified names after the module
+fuzzer reported BUG-872. `examples/module_members`, `examples/generic_spec_parents` and
+`examples/generic_spec_pointers` cover them, and the module fuzzer now generates all of these forms.
+
+### BUG-873: `module.Alias.Variant(x)` and literals through an alias were rejected
+
+**Status**: Fixed
+
+An alias of an enum reached through a module namespace did not offer its
+variants (`lib.Tone.Dark(1)`: "Cannot access member 'Dark' on type 'Shade'"),
+and a struct or struct-variant literal could not name an alias at all (`Row {
+id: 1 }`: "Unknown struct 'Row'"), although an unqualified alias already worked
+for static calls and tuple variants. Every form now resolves the alias the same
+way, through the type recorded where the alias is declared; the namespace form
+used to look the aliased name up in the using module first, where another type
+may have it. An unknown `lib.Name { ... }` is reported as a missing struct
+instead of "Unknown enum 'lib'". Found by extending the module fuzzer;
+`examples/aliased_literals` covers it.
+
+### BUG-872: Fields of `module.Struct { ... }` were not converted
+
+**Status**: Fixed
+
+The code generator looked the struct's fields up by the name written in the
+literal. `lib.Rec` is not a known name, so it silently used each value's own
+type: `lib.Rec { w: 7 }` with a `long` field `w` produced "insertvalue operand
+and field disagree in type: 'i32' instead of 'i64'". Literals of imported
+structs were not affected. The multi-module fuzz programs had used only `int`
+fields; they now build literals of mixed-width structs through modules and
+aliases.
+
+### BUG-871: Interpolating `*p`, an alias, a comparison or a `match` did not compile
+
+**Status**: Fixed
+
+The primitive wrappers that provide `toString` are loaded only when a module
+may need them, which a scan of the syntax decides. It missed `${*p}` with a
+`*int`, values whose type is an alias of a primitive, `match` expressions,
+`is`, and comparisons of strings or pointers. Unless something else in the
+program loaded the wrappers, these failed with "Cannot access member 'toString'
+on type 'i32'". BUG-860 had fixed the same scan for fields and method results
+only. The scan now rules out just what cannot be a primitive: pointers, arrays,
+string and aggregate literals, `String`, the module's own structs, enums and
+specs, and sums of those. Found by the fuzzer's new functions with pointer
+parameters.
+
+### BUG-870: `bpl lint --fix` deleted imports used in interpolated strings
+
+**Status**: Fixed
+
+Lint rules L002 and L003 looked for names in `${...}` with a pattern that ended
+at the first `}`. In `` `${P { a: 1 }.a + helper(2)}` `` or after a `'}'`
+literal, the later names were not seen, so a used import or private function was
+reported as unused and `--fix` deleted the import, which broke the program. The
+linter now shares the lexer's scan (`grammar/literalScan.ts`). The fixer also
+took only LF as a line end, so in a file with standalone CRs it deleted or left
+extra blank lines, and it wrote LF into CRLF files above a rewritten import. The
+language server fuzz lane now lints and documents every program and checks that
+`--fix` removes exactly the imports it added.
+
+### BUG-869: A global used in `defer` after a block that shadowed it
+
+**Status**: Fixed
+
+After a block or loop header declared a local with the name of a global, the
+code generator still counted the name as a local of the function. A later
+`defer` using the global captured that local, and the program failed with "use
+of undefined value '%total_ptr'". The end of a scope now restores whether the
+name is a local, along with its storage and type. Found by the endless fuzz
+campaign; `examples/shadowed_initializer` covers it.
+
+### BUG-868: Optimized WebAssembly called C functions it does not have
+
+**Status**: Fixed
+
+LLVM rewrites code into calls to C library functions, assuming they exist. On
+WebAssembly with `-O1` or higher, `printf("done\n")` became `puts`, which a
+freestanding module does not have, so the build failed; `fprintf` became
+`fwrite`, which no host provides, so the module did not load; and comparing
+the fields of two structs became `memcmp` with C's 32-bit size, while the
+runtime's takes 64 bits, so the module stopped with an `unreachable` trap.
+
+Generated functions for wasm targets now carry `"no-builtins"`, as the runtime
+does since BUG-867, so LLVM adds no such calls. The program fuzzer found the
+`memcmp` case; `tests/WasmRuntime.test.ts` covers all three.
+
+### BUG-867: Optimized WebAssembly builds broke `strlen`
+
+**Status**: Fixed
+
+With LLVM 20 or newer and `-O1` or higher, LLVM recognized the loop in the
+wasm runtime's `strlen` and replaced it with a call to `strlen`: itself. The
+endless recursion was then optimized away, so `strlen` returned garbage.
+Every `String` came out empty, or the module stopped with an `unreachable`
+trap. Unoptimized builds, which the tests and the fuzzer ran, worked.
+
+All functions in `lib/runtime_wasm.ll` now carry the `"no-builtins"`
+attribute, which turns that recognition off for them. The fuzzer runs
+WebAssembly at `-O0` and `-O3`, and `tests/WasmRuntime.test.ts` covers both.
+
+### BUG-866: Numbers formatted as nothing on WebAssembly
+
+**Status**: Fixed
+
+`snprintf` and `sprintf` were stubs on WebAssembly that wrote an empty string,
+so `toString()` of every number, and every number in an interpolated string,
+was silently empty. Hosted `printf` had its own formatter, which handled
+one-digit widths only and cut the integer part of `%f` to 32 bits, so
+`printf("%.1f", 1.0e10)` printed the wrong number.
+
+`lib/runtime_wasm_format.c` now formats for both: `d i u x X o c s p f F e E
+g G` with flags, widths, precisions and lengths, rounding doubles exactly. It
+was compared with glibc on three million random formats; they differ only in
+`%#g` when rounding adds a digit, where glibc departs from the C standard.
+Wasm builds link it next to `runtime_wasm.ll`. `tests/WasmRuntime.test.ts`
+compares native and wasm output. Found by the program fuzzer once it printed
+through interpolated strings.
+
+### BUG-865: Interpolated strings rejected `\x41`, `\'` and `\0`
+
+**Status**: Fixed
+
+The text of an interpolated string was decoded as JSON, so escapes that a
+quoted string accepts (`\xHH`, `\'`, `\0`, or an unknown one, which keeps its
+backslash) failed with "Invalid interpolated string: JSON Parse error", while
+`\b`, `\f` and `\/` worked only there. The text now takes the escapes of a
+string literal plus `` \` `` and `\$` (R-LEX-11). `\b` and `\f` are unknown
+escapes in both kinds of string; write `\x08` and `\x0c`.
+
+The formatter also rebuilt the text from its decoded value, which turned `"`
+into `\"` and would have replaced byte escapes. It now keeps the source
+spelling. `examples/interpolation_escapes` covers both bugs.
+
+### BUG-864: A quote or brace character literal in `${...}` broke the token scan
+
+**Status**: Fixed
+
+The scanner that finds the end of an interpolated string skipped quoted
+strings inside `${...}` but not character literals or comments. With
+`` `${kind('"')}` `` it treated the rest of the file as a string and reported
+"Unrecognized token", and `'}'` or a comment holding a brace or backtick ended
+the expression early. The compiler reads this scan only for some tools, so
+programs compiled while `bpl format` and the language server failed on them.
+Found by the generated-program fuzzer once it produced interpolated strings.
+
+### BUG-863: `defer` could not use match bindings or a lambda's captures
+
+**Status**: Fixed
+
+A `defer` that used a variable bound by a `match` pattern, or one captured
+by the lambda around it, failed to compile with "Cannot resolve type for
+captured variable". Capturing for `defer` read the type from the table of
+declared locals, which those bindings never enter. It now uses the type the
+checker recorded on the identifier. Nested `defer` blocks relied on the same
+lookup. `tests/LanguageSpecControlFlow.test.ts` covers all three.
+
+### BUG-862: A shadowing local's initializer read the new, uninitialized variable
+
+**Status**: Fixed
+
+In `if (...) { local value: int = value + 1; }`, the type checker resolved
+the initializer's `value` to the outer local, but code generation bound the
+name to the new variable's storage before generating the initializer. The
+initializer read the uninitialized new variable, so the example printed 1
+instead of 100. The same happened when a local shadowed a global
+(`local count: int = count * 2;`). Copying `defer` captures hid the case
+inside deferred blocks; it surfaced when BUG-861 made them refer to the
+variables.
+
+Code generation now generates the initializer against the binding the name
+had before the declaration, then binds the new variable.
+`examples/shadowed_initializer` covers a nested block, a global and a
+deferred block.
+
+### BUG-861: `defer x.destroy()` cleaned up a stale copy of `x`
+
+**Status**: Fixed
+
+Deferred code ran against copies of the variables it used, taken when the
+`defer` statement ran. A cleanup deferred right after a declaration therefore
+saw the value as it was then. For a growing container this freed a buffer
+that had already been reallocated and leaked the new one: `local s: String
+= ...; defer s.destroy(); s.append(...)` freed the old buffer. Writes inside
+deferred code were rejected with `BPL_CAPTURED_VALUE_ASSIGNED`, since they
+would have gone to the copy (the BUG-356 fix). Code had to take a pointer
+first (`local owner: *T = &x; defer owner.destroy();`); bpl-laravel alone
+does this about 690 times.
+
+Deferred code now captures each local's address instead of its value, so
+it reads the variables when it runs and its writes reach them, as with Go's
+deferred closures. This is safe because deferred code always runs while the
+frame that registered it is live: at scope exit, or during a `throw`, which
+runs pending deferred code before jumping to the handler. The copy-only
+write check is gone. R-DEFER-5 in the specification, the control-flow and
+string guides, and the fuzzer's model of `defer` describe the new rule.
+`examples/defer_live_variables` and `tests/LanguageSpecControlFlow.test.ts`
+cover later changes, writes, loops, throws across frames, generics,
+parameters, arrays and lambdas.
+
+### BUG-860: Interpolating a method result or field could fail with "Cannot access member 'toString'"
+
+**Status**: Fixed
+
+Interpolating a primitive calls the primitive's `toString` method, which
+lives in `lib/primitives.bpl`. The module resolver loads that file only
+when a syntax scan, run before type checking, finds a primitive that may
+need it. The scan recognized literals, locals declared with a primitive
+type and calls to local functions returning one. It did not recognize
+method results (`${items.len()}`), field reads (`${point.x}`), array
+elements or imported functions (`${strlen(s)}`). Unless something else in
+the program loaded the file, such an interpolation failed with `Cannot
+access member 'toString' on type 'int'`. Found while writing bpl-laravel
+examples (`${notes.len()}`).
+
+The scan now counts any expression whose type it cannot know as a
+possible primitive: method and imported-function calls, member and index
+reads, and names not declared in the module. Loading the file
+needlessly only costs one module. `tests/ModuleResolver.test.ts` and
+`examples/interpolation_primitive_sources` cover the cases.
+
+### BUG-859: Scheduled tasks with `*/1` in a day field ran on the wrong days
+
+**Status**: Fixed
+
+bpl-laravel's cron parser treated any `*` without a step greater than 1 as
+an unrestricted day field. dragonmantank/cron-expression, which Laravel
+uses, only treats an exact `*` or `?` that way. Any other day-of-month
+value, including `*/1`, makes both day fields restricted, and a day that
+matches either one runs. So `0 0 */1 * 1` ran every day in Laravel but
+only on Mondays here. The parser also accepted `5/10`, which dragonmantank
+rejects, and expanded oversized steps differently.
+
+The parser moved to the standalone `bpl-cron` package, which follows
+dragonmantank's rules. `tests/CronPackage.test.ts` covers these cases.
+
+### BUG-858: The `ipv6` validation rule accepted nine-group addresses
+
+**Status**: Fixed
+
+bpl-laravel had two IPv6 parsers. The one behind the `ip` and `ipv6`
+validation rules (and the IP ranges inside `url`) counted a "::" as zero
+groups when the address ended in dotted IPv4. It therefore accepted
+`1:2:3:4:5:6::1.2.3.4`, which is six groups, at least one zero group and
+two IPv4 groups. PHP's FILTER_VALIDATE_IP counts "::" as one or more
+groups and rejects it. The request parser behind TrustProxies already
+counted correctly.
+
+Both now use the new standalone `bpl-ip` package. Its `Ip.parseV6` is the
+request parser, and the duplicate is gone. `tests/IpPackage.test.ts` and
+the WebLaravel validation tests cover the address.
+
+### BUG-857: A type alias of a struct could not call its static frames
+
+**Status**: Fixed
+
+R-DECL-4 makes an alias interchangeable with the aliased type, but an
+identifier naming a struct alias type-checked as a meta type of the alias
+name itself. Member access then found no struct declaration, so
+`type VerifyCsrfToken = PreventRequestForgery;` followed by
+`VerifyCsrfToken.new(...)` failed with `BPL_MEMBER_NOT_FOUND: Cannot access
+member 'new' on type 'type of VerifyCsrfToken'`. This happened both for an
+alias declared in the same file and for an imported one. bpl-laravel hit it
+when it kept Laravel's deprecated `VerifyCsrfToken` name for
+`PreventRequestForgery`.
+
+A non-generic alias whose target is a struct or enum value type (no
+pointer or array) now resolves to that type's meta type, with its
+declaration attached, so static frames and enum variants work through the
+alias. Aliases of aliases resolve the same way.
+`tests/TypeAliasStaticMembers.test.ts` and
+`examples/type_alias_static_members` (an imported alias) cover it.
+
+### BUG-856: bpl-laravel/mail and bpl-http-client could not link together
+
+**Status**: Fixed
+
+`bpl-laravel/mail` declared `connect` and `gethostbyname` with its own
+`MailSocketAddress` and `MailHostEntry` structs. bpl-http-client declares
+them with `sockaddr_in` and `hostent`. A program importing both, for example
+`bpl-laravel/mail` with `bpl-laravel/testing` (whose TestClient response
+type comes from bpl-http-client), failed with
+`BPL_EXTERN_SIGNATURE_CONFLICT`. The two packages were never combined
+before the email verification test.
+
+The mailer now imports `connect`, `gethostbyname`, `hostent` and
+`sockaddr_in` from `bpl-http-client/src/libc.bpl`, so the program has one
+declaration of each. `tests/WebLaravelVerification.test.ts` links both.
+
+### BUG-855: Comparing a `Lambda` with a function produced invalid LLVM IR
+
+**Status**: Fixed
+
+`lambda == fn` or `lambda != fn`, where `fn` is a function name or a
+`Func` value, type-checked but generated `extractvalue` on the raw function
+pointer as if it were a fat pointer, and clang rejected the IR ("global
+variable reference must have pointer type"). bpl-express hit it in
+`Router.hasNotFoundHandler`, which compares the `RouteHandler` lambda with
+`defaultNotFoundHandler`.
+
+The comparison now wraps the `Func` side as a `Lambda` exactly as assigning
+it does (the signature thunk with the raw pointer as context), so a lambda
+holding a function compares equal to that function and unequal to other
+functions and closures. Only the `Lambda == Func` order type-checks.
+`examples/lambda_function_equality` covers it.
+
+### BUG-854: Containers of callable types pass `check` but fail to build
+
+**Status**: Open
+
+A generic container whose element type is a `Func`, `Lambda` or tuple
+type type-checks, then fails code generation inside the library:
+
+```bpl
+local handlers: Array<Func<void>(int)> = Array<Func<void>(int)>.new(1);
+```
+
+`bpl check` reports success. `bpl build` reports
+`BPL_TYPE_ALIAS_POINTER_UNSUPPORTED` at `lib/array.bpl:47`, where
+`Array<T>` declares `data: *T`, instead of at the user's declaration. A
+pointer to a callable or tuple type has no AST form, so any generic that
+holds `*T` cannot be instantiated with one.
+
+Workaround: wrap the callable in a struct (`struct Listener { run:
+Func<void>(int) }`) and store the struct, as `bpl-laravel/log` does for
+its listeners. A fix would either support pointers to callable and tuple
+types or report the instantiation during type checking.
+
+### BUG-853: Whether a program links without a library depends on unrelated code
+
+**Status**: Open
+
+Native builds compile with `-ffunction-sections -fdata-sections` and link
+with `--gc-sections`, so a function the program never reaches is dropped,
+along with its references to external symbols. A program that imports
+`bpl-laravel/mail` but never queues mail therefore used to link without
+SQLite, even though the mailer's queue methods call `bpl-sqlite`.
+
+Adding the configuration store to `bpl-laravel` made the two mail tests
+fail to link with `undefined reference to sqlite3_open_v2` and similar.
+Their source did not change. `ld.lld --why-live` shows SQLite kept by
+this chain: `main` -> `Mailer.roundRobin` -> `Array<*Mailer>`'s vtable ->
+`indexOf` -> `_arrayElementsEqual` -> `TypeInfo_Mailer_ptr` ->
+`TypeInfo_Mailer` -> its method table -> `Mailer.handleQueued` -> the
+`Queue` vtable -> `SQLite.open`. Vtables and the reflection method tables
+reference every method of a type, so one live array of a struct type can
+keep the whole type's methods and their dependencies.
+
+Built from the previous commit, the IR along that chain is textually the
+same, yet lld reports `Array<*Mailer>`'s vtable live and its `indexOf`
+dead there. Why the liveness changed is not yet understood.
+
+Workaround: programs that import `bpl-laravel/mail` link SQLite
+(`-l:libsqlite3.so.0`), as the mail tests now do. A fix would stop
+equality helpers from referencing full `TypeInfo` records, or emit method
+tables only for types the program reflects on.
+
+### BUG-852: Failed imports and failed locals produced cascading errors
+
+**Status**: Fixed
+
+Several paths reported follow-on errors after a first error had already
+been reported:
+
+- When an imported module failed to parse, its importer also reported
+  `Undefined type 'Thing'` for every use of an imported type. Only
+  undefined identifiers were checked against the failed import.
+- A module that re-exported a name from a failed import reported
+  `Cannot export undefined symbol`. Through a chain of modules, the next
+  importer then reported `Module './lib.bpl' does not export 'Thing'`.
+- A local whose declared type was undefined was never declared, so each
+  later use reported `Undefined symbol 't'`.
+
+The fixes:
+
+- `Undefined type` errors for names of a failed import are now kept out
+  of reports, though they still stop the statement.
+- Export validation skips names whose import failed, both in the entry
+  module and in modules loaded by `ImportHandler`, which now records
+  failed imports too.
+- An import of a name the module lists but could not define is treated
+  the same way. The module has already reported why.
+- A local declaration that fails inside a block still declares its name,
+  with its declared type when that resolved, and counts as used.
+
+`ImportedModuleRecovery.test.ts` covers each case, and checks that an
+export the module never lists is still reported. Found while adding
+`Rule` builders to `bpl-laravel`, where a reserved parameter name in one
+module produced four errors in its importer.
+
+### BUG-851: A failed call reported the variables in its arguments as unused
+
+**Status**: Fixed
+
+When the callee of a call could not be resolved, such as
+`MISSING.call(value)` or `missingFunction(value)`, the checker reported
+the undefined symbol and then also reported `Unused variable 'value'`.
+Checking stopped at the callee, so it never visited the arguments or
+marked their variables as used. The checker now resolves every name in
+a failed call's callee and arguments before passing the error on.
+Variables the call does not mention are still reported.
+`CallRecoveryUnused.test.ts` covers undefined receivers, undefined
+functions, nested argument expressions and missing members. Found while
+writing the `Route::view` probe, where a global used before its
+declaration also produced `Unused variable 'routes'`.
+
+### BUG-850: Lambda capture storage is never freed
+
+**Status**: Open
+
+A lambda that captures outer locals copies them into a `malloc`ed
+context when it is created. Nothing ever frees that context: not the
+end of the creating scope, not the last use of the closure, and not the
+return of a function the closure was passed to. Under LeakSanitizer,
+this program reports a 4-byte direct leak from `main`:
+
+```bpl
+frame run(f: Lambda<void>()) {
+    f();
+}
+
+frame main() ret int {
+    local x: int = 5;
+    run(|| {
+        printf("%d\n", x);
+    });
+    return 0;
+}
+```
+
+Capture-free lambdas, bound methods and `defer` closures are not
+affected; BUG-319 made deferred callbacks release their own captures.
+Fixing this needs an ownership rule for closure values, such as freeing
+a context that never escapes its scope or reference counting it. Until
+then, long-running programs should not create capturing lambdas in a
+loop. Tests that run under LeakSanitizer use top-level functions or
+bound methods instead. Found while testing `PendingResource` in
+`bpl-laravel`, whose probe used capturing lambdas to collect
+registration errors. The lambda guide now states the limitation.
+`ModelEvents.observe` in `bpl-laravel` hit it again (one 8-byte context
+per event and observer). It registers bound methods of the observer, which
+dispatch to subclass overrides without allocating.
+
+### BUG-849: One thrown error in an imported module hid all its exports
+
+**Status**: Fixed
+
+When `bpl check`, `bpl build` or `bpl run` loaded an imported module, a
+declaration error that the checker throws instead of records (such as
+`Method 'name' conflicts with field in struct 'Thing'`) abandoned the
+whole module. Every export of that module then failed in its importers,
+so one mistake produced `Undefined type` and `Undefined symbol` errors
+for unrelated declarations. A module imported from two places was
+loaded again by the second importer, and its symbols were redefined.
+That produced `Duplicate symbol definition: X in module ...` at 0:0. The
+entry module already recovered statement by statement. `ImportHandler`
+now does the same for imported modules, and records each error through
+the checker's `addError`. Found while adding `PendingResource` to
+`bpl-laravel`, where a field named like a method produced 35 errors.
+
+### BUG-848: `bpl check` could not index a string returned by a call
+
+**Status**: Fixed
+
+`bpl check` rejected `word()[0]` and `this.first(key)[0]` with
+`Type 'string' is not indexable` when the function returned `string`.
+`bpl run` and `bpl build` accepted the same code and ran it correctly.
+Indexing a `string` local always worked. The call's declared return type
+reached `checkIndex` as the unresolved alias `string` (a pointer depth of
+0 that names `*char`), so the pointer branch never matched. `checkIndex`
+now resolves a non-pointer, non-array basic type before the pointer
+check. Found while writing `bpl-laravel/validation`; the MessageBag there
+had used a temporary local as a workaround.
+
+### BUG-847: Bun rewrites escapes and astral characters inside String.raw
+
+**Status**: External (Bun 1.3.14); worked around in tests
+
+Under `bun test`, Bun transpiles test files, and the transpiled
+`String.raw` templates are not byte-identical to the source. An astral
+character such as `😀` became the text `\u{1f600}`, and `\u00eb` became
+`\u00EB`. A BPL probe embedded with `String.raw` therefore compiled
+different source under `bun test` than when run any other way. In
+WebLaravelCasts, the probe's JSON literal stopped parsing, and only the
+test run failed. Running the same file directly or through `bun -e`
+kept the original text.
+
+Workaround: spell astral characters in embedded BPL with BPL escapes
+(`\uD83D\uDE00`). Write expected output that contains `\u` escapes as
+ordinary strings with doubled backslashes, not `String.raw`.
+
+### BUG-846: The token grammar rejected escaped character literals
+
+**Status**: Fixed
+
+The generic lexer behind the formatter, editor features and
+`lexWithGrammar` matched character literals with
+`/'(?:\\.|[^'\n\r])'/`, which allows one character after a backslash.
+Valid literals such as `'\x41'`, `'\x08'` and `'\u0041'` (R-LEX-9) failed
+with `Unrecognized token`, so `bpl format` could not process files that
+used them, although they compiled. The pattern now accepts a run of
+characters or escapes, as `bpl.peggy` does, and the parser's width check
+decides validity. `grammar/grammar.bpl` was updated to match.
+
+### BUG-845: String constant references used the UTF-16 length
+
+**Status**: Fixed
+
+String constants have been emitted with their UTF-8 byte length since
+BUG-118, but the `getelementptr` that references one still used the
+JavaScript string length. `"ë😀"` was declared `[7 x i8]` and referenced
+as `[4 x i8]`. Opaque pointers made this harmless at run time, and
+`llvm-as` accepted it, but the IR was inconsistent. The same applied to
+the null-access trap messages. All three sites now use the UTF-8 length,
+and tests/AuditAstralStringLiterals.test.ts checks every reference
+against its declaration.
+
+### BUG-844: Unknown escapes in character literals read as the letter
+
+**Status**: Fixed (breaking)
+
+The parser decoded an unknown escape in a character literal to the
+escaped character, so `'\b'` was `'b'` (98), and likewise `'\f'`, `'\a'`,
+`'\v'`, `'\e'` and `'\q'`. R-LEX-8 keeps unknown escapes with their
+backslash, which makes such a literal two characters and invalid under
+R-LEX-9. bpl-laravel's JSON encoder compared bytes with `'\b'` and so
+escaped every `b` it wrote. Such literals are now rejected with "Unknown
+escape sequence \b in character literal" and the list of supported
+escapes. Write `'\x08'` for a backspace. No repository code depended on
+the old reading; one test that asserted `'\q'` was `'q'` now expects the
+error.
+
+### BUG-843: Importing a module links every library its functions use
+
+**Status**: Open (workaround in bpl-laravel/testing)
+
+The compiler emits every function of every imported module, whether or
+not the program can reach it. A program therefore needs every native
+library that any imported function calls. When `bpl-laravel/testing`
+imported `session.bpl` only for the `SessionStore` type, test programs
+that never touch sessions failed to link with `undefined reference to
+sqlite3_prepare_v2` and related symbols, unless they also passed
+`-l:libsqlite3.so.0`. The same applies to any package module that wraps
+a C library. Importing it, even for one type, makes that library a link
+requirement.
+
+Workaround: `testing.bpl` takes the session operations it needs as
+lambdas in a dependency-free `TestSessions` struct
+(`SessionStore.forTesting()`), so it never imports `session.bpl`. A fix
+would drop unreachable imported functions before codegen, or emit them
+so that the linker can discard them (for example with
+`-ffunction-sections` and `--gc-sections`, or weak references to
+externs).
+
+### BUG-842: bpl-laravel throws both literal and heap-allocated messages
+
+**Status**: Open (library design); fixed for SMTP reply errors
+
+String exceptions from bpl-laravel are sometimes string literals and
+sometimes heap buffers built for the message. For example, the mailer
+threw `Connection could not be established with host` as a literal and
+`Expected response code ...` as a heap string. A caller cannot tell which
+one it caught, so it cannot free the message safely, and every heap
+message leaks. Code that retries internally, such as the failover mailer
+or the EHLO-to-HELO fallback, leaked one message per failure. Several
+fixtures disable ASan leak detection partly for this reason.
+
+SMTP reply errors now go into the mailer's `lastError` field, and the
+thrown pointer stays valid until the next error. Callers never free it,
+just as they never free literals. Other modules still build heap messages
+for assertions and validation. A general fix needs one ownership rule for
+the whole package, such as owner-held message buffers or typed exceptions
+with destructors.
+
+### BUG-841: bpl-http-client waited for EOF after a complete response
+
+**Status**: Fixed
+
+The client sends `Connection: close` and read the response until the
+server closed the connection. Bun keeps the connection open after a
+response its handler produced asynchronously (after an `await`), despite
+that header. A request to such a handler stalled until the read deadline
+(failing with `Response read timed out` at the default 5 seconds) or until
+Bun's idle timeout closed the socket about 10 seconds later. The response
+had arrived after a few hundred milliseconds. Earlier fixtures answered
+synchronously and never hit it; an `Http::pool` fixture with delayed
+handlers did.
+
+The read loop now stops as soon as a response is complete: a
+`Content-Length` body is fully read, a chunked body decodes (with its last
+chunk), or the response has no body (HEAD, 204, 304). Responses framed by
+the end of the connection are still read until EOF.
+`tests/WebHttpClientFraming.test.ts` covers delayed length-framed, chunked,
+HEAD, and 204 responses.
+
+### BUG-840: `defer f(&local)` acts on a snapshot of the local
+
+**Status**: Open (language usability); worked around in `bpl-laravel/auth`
+
+Deferred code runs against copies of the values it uses (R-DEFER-5), and
+`&local` inside a `defer` takes the address of that copy. The compiler
+accepts the call without a warning. Code that changes the local after the
+`defer` (an owned field replaced and its old buffer freed) then runs the
+deferred cleanup on the stale copy and frees the old buffer a second time:
+
+```bpl
+local user: User = found.unwrap();
+defer release(&user);          # releases the copy taken here
+cycleToken(&user);             # frees user.token, stores a new one
+# exit: release frees the old token again (double free), leaks the new one
+```
+
+`SessionGuard.attempt` hit this once `login` could give the user a new
+remember token. The guard now uses the existing idiom of capturing a
+pointer (`local owner: *User = &user; defer release(owner);`). R-DEFER-5
+already rejects assignments to captured locals. A diagnostic for
+address-of a captured local in deferred code would catch this class of
+error, as would treating `&local` in a `defer` as the original's address.
+
+### BUG-828: A null HTTP listener host crashes bpl-express
+
+**Status**: Fixed
+
+Calling `App.open(0, nullptr)` passed the null string to libc's `inet_addr`.
+The process exited with SIGSEGV before a BPL `catch` could handle the invalid
+configuration.
+
+The listener now rejects a null host before opening a socket.
+`tests/WebShutdown.test.ts` checks that the error is catchable and a valid
+loopback listener still opens afterward.
+
+### BUG-829: The documented test command discovers local audit fixtures
+
+**Status**: Fixed in the contributor instructions
+
+Bare `bun test` discovered ignored test files beneath `docs/audits/` in a
+checkout with local audit evidence. A nested-aggregate audit fixture flagged
+Clang/BPL LLVM declaration differences for AArch64 Linux, Apple arm64, and
+WebAssembly during the default test scan. Those assertions compare declaration
+shapes and do not establish a runtime C calling-convention failure.
+
+The contributor instructions now use `bun run test`, the existing package
+script that runs the maintained suite under `tests/`.
+
+### BUG-830: The checkout-only Laravel scaffolder entered the npm tarball
+
+**Status**: Fixed
+
+The Laravel scaffolder lived under `tools/`, which BPL includes in the npm
+package for its package-script helpers. It needs the checkout's compiler
+source and starter files. Both the release metadata test and release smoke
+rejected the unexpected tarball entry.
+
+The scaffolder now lives under `scripts/`. Its documented invocation and
+outside-checkout scaffold test use the new path.
+
+### BUG-831: The Laravel HTTP fixture intermittently resets a request socket
+
+**Status**: Fixed in the fixture
+
+The Notes integration test observed `ECONNRESET` on a POST following a 413
+response during a broader test run. The starter serves one request per
+connection. The fixture now disables the test client's connection pool on
+every request, including health checks and requests after a server restart.
+
+### BUG-832: The bpl-quant JSON fixture intermittently resets a request socket
+
+**Status**: Fixed in the fixture
+
+A parallel repository test run observed `ECONNRESET` on the JSON API
+simulation request. The fixture now opens a fresh connection for each JSON
+request, matching the server's one-request-per-connection behavior and the
+Notes fixture change in BUG-831.
+
+### BUG-833: The bpl-quant golden self-test is cut short by Bun's test timeout
+
+**Status**: Fixed in the fixture
+
+Under concurrent compiler test load, Bun's five-second test timeout interrupted
+the self-test and left incomplete output for the golden comparison. The
+fixture allowed 60 seconds for the subprocess. The outer test now allows
+70 seconds so the subprocess timeout determines when to stop the run.
+
+### BUG-834: The deque boundary fixture times out during the parallel suite
+
+**Status**: Fixed in the fixture
+
+The deque boundary test imported the standard library umbrella module, ran
+the program at both optimization levels, and validated both LLVM outputs.
+A parallel repository run exceeded Bun's 60-second outer deadline. With a
+longer outer deadline, the optimized LLVM emission subprocess also exceeded
+its own limit. The fixture now imports `std/deque.bpl` directly and keeps the
+same runtime assertions, optimization levels, LLVM checks, and time limits.
+
+### BUG-835: Parallel LLVM fixtures exceed their compile and test limits
+
+**Status**: Fixed in the test harness
+
+During a parallel repository run, the iterator consumer fixture produced its
+optimized LLVM file but the child command exited without a status. The
+correctness helper used a 30-second total limit for the command, which emits
+LLVM and then runs the native compiler, and omitted the subprocess error
+from its diagnostic. The iterator allocation fixture also received a null
+exit status from its LLVM build. The language specification's literal-forms
+fixture produced optimized LLVM before the same compile failure appeared
+in the older suite run. Both helpers now report subprocess errors
+and allow 60 seconds for this build step. The JSON array alias, intrinsic
+shadowing, and primitive conversion fixtures also exceeded their 60-second
+outer limits during the LLVM checks. They now allow 120 seconds for the
+full sequence while preserving the individual verifier limits. The LLVM
+and runtime assertions retain their original coverage. The same run
+exhausted the correctness corpus's 60-second shared deadline on its
+seventh case. The corpus now allows 180 seconds for the complete sequence.
+The documentation introduction example hit the same outer deadline after
+emitting optimized LLVM. Documented output checks now allow 120 seconds for
+both native runs and LLVM checks.
+
+### BUG-836: An authentication provider literal loses its generic struct layout
+
+**Status**: Open; workaround in the Laravel package
+
+An installed application's optimized build failed with a missing layout for
+`UserProvider<User, Credentials>`. The application constructed the imported
+generic struct from bound provider callbacks and passed it by value into the
+generic session guard. Using a constructor moved the failure to LLVM, which
+rejected unsized and undefined struct types. A reduced, two-module example
+also fails when concrete types share the names of both generic parameters.
+The backend's generic struct identity check compares names alone and can
+skip emitting a concrete layout in this case.
+Renaming the package's type parameters to `TUser` and `TCredentials` fixed
+both the reduced build and the installed authentication fixture.
+
+### BUG-837: bpl-express sent "Response" as every status line's reason phrase
+
+**Status**: Fixed
+
+Every response started with `HTTP/1.1 <code> Response`, so a 404 read
+`404 Response` and a 304 read `304 Response`. HTTP/1.1 clients ignore the
+reason phrase, but logs, proxies and people reading raw responses saw a
+misleading status line. It surfaced while checking the Laravel Blade home
+page with `curl -i`.
+
+Responses now use the RFC 9110 phrase for common codes (`200 OK`,
+`404 Not Found`, `419 Page Expired`) and an empty phrase otherwise.
+`tests/WebPackages.test.ts` and `tests/WebCompression.test.ts` assert the
+new 304 and 406 status lines.
+
+### BUG-838: A namespaced function used as a value loaded an undefined global
+
+**Status**: Fixed
+
+With `import * as m from "./handlers.bpl";`, a direct call `m.up(1)` worked,
+but passing `m.up` as an argument or storing it in a `Func` or `Lambda` made
+the backend emit `load void (i32)*, void (i32)** @up`. Clang rejected the IR
+with "use of undefined value '@down'", since functions are emitted under
+their mangled names (`@up_i32`) and no such global exists. It surfaced when
+the generated Laravel migration registry passed `migration1.up` and
+`migration1.down` to `Migrator.add`.
+
+The checker recorded a declaration for namespaced variables only, so the
+backend fell back to the member's bare name. It now records the function or
+extern declaration on the member expression, and the backend lowers such a
+member to the function's mangled symbol, as it does for an imported function
+identifier. A local with the same name as the member does not shadow it.
+`tests/NamespaceFunctionValues.test.ts` covers calls, `Func` and `Lambda`
+arguments, stored values, and a shadowing local.
+
+### BUG-839: Every caught struct exception leaked its heap box
+
+**Status**: Fixed
+
+`throw` copies a struct payload, such as `IOError`, into a `malloc`'d box and
+stores its address in `exception_value`. No handler freed the box. Each
+caught struct exception leaked its size (40 bytes for `IOError`), whether a
+typed clause bound it or a catch-all handled it. LeakSanitizer found this in
+the Laravel storage disk, which probes paths with `FS.lstat` inside
+`try`/`catch`.
+
+Struct exception type ids now carry a boxed-payload bit. A typed struct
+clause frees the box after copying the value into its binding. A catch-all
+frees it when the bit is set. A clause that does not match still forwards
+the original box to the next handler. `tests/CaughtExceptionBoxRelease.test.ts`
+runs typed, catch-all, propagated, rethrown, and string exceptions under
+LeakSanitizer.
+
 ## Compression codec port (2026-11-17)
 
 Found while porting a context-mixing compressor (a C reference, ~600 lines of
@@ -242,7 +2202,7 @@ and the constants are not accepted in global initializers.
 examples/target_specific_code; "Target-specific code" in
 docs/39-compiler-options.md.
 
-### BUG-828: `int` loop indexes are slower than `long` ones
+### BUG-967: `int` loop indexes are slower than `long` ones
 
 **Status**: Fixed · **Priority**: P3
 
@@ -1968,13 +3928,15 @@ is `"0"`. `f32` globals already used the exact hex form.
 
 ### BUG-469: Bun drops a call statement to a function named `declare` (external)
 
-**Status**: Open (upstream) · **Priority**: P3
+**Status**: Fixed upstream in Bun 1.4.2 (1.3.x still affected) · **Priority**: P3
 
 With Bun 1.3.14, `const declare = (x: string) => ...; declare("a");` never
 calls the function: the statement is stripped as if it were a TypeScript
 `declare` ambient declaration, while `tsc` accepts it as a call. It hid a
 whole feature of the fuzz generator until the closure was renamed. Avoid
-naming functions `declare` in TypeScript run by Bun; report upstream.
+naming functions `declare` in TypeScript run by Bun. Bun 1.4.2, the version
+CI pins in `.bun-version`, keeps the call; the repository still bans the
+name because local installs may be older (`tests/BunDeclareCalls.test.ts`).
 
 ### BUG-467: Parenthesized assignment targets are rejected, but `(*p)++` is not
 

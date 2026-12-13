@@ -1,0 +1,13 @@
+{
+  "name": "laravel-notes",
+  "version": "0.1.0",
+  "type": "app",
+  "description": "A BPL notes API with Laravel-style conventions",
+  "main": "main.bpl",
+  "scripts": {
+    "build": "bpl build --project --clang-flag=-l:libsqlite3.so.0 -o notes",
+    "serve": "./notes serve",
+    "migrate": "./notes migrate",
+    "route:list": "./notes route:list"
+  }
+}

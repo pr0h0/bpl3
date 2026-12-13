@@ -34,5 +34,6 @@ Cache stats: modules=11 hits=8 misses=3 compiled=3 reused=8 jobs=4 sizeKb=304.64
 ```
 
 High `hits` means unchanged module objects were reused. High `misses` after a
-small edit usually means the changed module exposed a public ABI change, or the
-module graph has more public coupling than intended.
+small edit usually means that a type, global variable or function signature other
+modules use has changed. Objects compiled separately cannot inline each other's
+functions, so use `--jobs` for quick rebuilds and leave it out for a release.

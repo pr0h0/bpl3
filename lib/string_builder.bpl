@@ -131,6 +131,24 @@ struct StringBuilder {
     }
 
     /#
+        Appends `size` bytes from `data`, which may contain NUL bytes
+        (toString() then stops at the first one; use length for the
+        rest). The data must not point into this builder.
+    #/
+    frame appendBytes(this: *StringBuilder, data: string, size: long) {
+        if ((data == nullptr) || (size <= cast<long>(0))) {
+            return;
+        }
+        if (size > (cast<long>(2147483646) - cast<long>(this.length))) {
+            throw "StringBuilder capacity exceeded";
+        }
+        this.ensureCapacity(cast<int>(size));
+        memcpy(cast<*void>(this.buffer + cast<long>(this.length)), cast<*void>(data), size);
+        this.length = this.length + cast<int>(size);
+        this.buffer[this.length] = cast<char>(0);
+    }
+
+    /#
         Appends a String object to the builder
     #/
     frame appendString(this: *StringBuilder, str: String) {
@@ -211,6 +229,20 @@ struct StringBuilder {
         this.length = 0;
         if (this.buffer != nullptr) {
             this.buffer[0] = cast<char>(0);
+        }
+    }
+
+    /#
+        Shortens the contents to their first `length` bytes, keeping the
+        memory. Throws when `length` is negative or past the end.
+    #/
+    frame truncate(this: *StringBuilder, length: int) {
+        if ((length < 0) || (length > this.length)) {
+            throw "StringBuilder.truncate: length out of range";
+        }
+        this.length = length;
+        if (this.buffer != nullptr) {
+            this.buffer[length] = cast<char>(0);
         }
     }
 

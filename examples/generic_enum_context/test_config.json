@@ -1,0 +1,12 @@
+{
+  "expectedOutput": [
+    "4 0",
+    "pending ok refused ok",
+    "1 0",
+    "8 9",
+    "signal 7",
+    "outcome thrown",
+    "uint 5",
+    "lambda 12"
+  ]
+}

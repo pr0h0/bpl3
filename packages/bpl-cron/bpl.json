@@ -1,0 +1,7 @@
+{
+  "name": "bpl-cron",
+  "version": "0.1.0",
+  "description": "Cron expressions as Laravel's scheduler reads them (dragonmantank/cron-expression)",
+  "main": "index.bpl",
+  "license": "MIT"
+}

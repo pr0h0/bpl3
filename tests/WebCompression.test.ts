@@ -72,7 +72,7 @@ frame main(argc:int,argv:*string)ret int{
       const forced = run("gzip, identity;q=0");
       expect(gunzipSync(forced.body)).toEqual(expected);
       const rejected = run("br, identity;q=0");
-      expect(rejected.headers).toContain("406 Response");
+      expect(rejected.headers).toContain("406 Not Acceptable");
       const head = run("gzip", "HEAD");
       expect(head.body).toHaveLength(0);
       expect(head.headers).toContain(

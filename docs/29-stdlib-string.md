@@ -29,19 +29,15 @@ storage remains alive and unchanged. Do not free those borrowed pointers.
 Assigning a `String` value copies its pointer and length; it does not clone its
 storage. Destroying both shallow copies would free the same allocation twice.
 
-`defer` also captures values by copy. If a string's storage may change before
-cleanup, capture a pointer to the variable so cleanup uses its current buffer:
+`defer` works on the variable itself, so a deferred `destroy()` frees the
+buffer the string holds at scope exit, even after `assign` or `append` replaced
+it:
 
 ```bpl
 local s: String = String.new("before");
-local sPtr: *String = &s;
-defer { sPtr.destroy(); }
+defer s.destroy();
 s.assign("after");
 ```
-
-Using `defer { s.destroy(); }` here would retain the old buffer, which `assign`
-already frees. That form is suitable only when the string keeps the same buffer
-until cleanup.
 
 `length` counts bytes. Embedded NUL bytes are not supported as string content.
 Indexing, substring, reversal, and case conversion operate on bytes; case
@@ -189,26 +185,27 @@ These `StringUtils` functions treat a null input as an empty string. Those
 returning `String` or `Array<String>` allocate; destroy the results
 (`StringUtils.destroyAll(&parts)` destroys an array of Strings and the array).
 
-| Function                                              | Result                                                              |
-| ----------------------------------------------------- | ------------------------------------------------------------------- |
-| `contains`, `indexOf`, `lastIndexOf`                  | Substring search (`""` matches at 0, or at the end for `last`)      |
-| `countOccurrences(text, needle)`                      | Non-overlapping matches of a non-empty needle                       |
-| `compareIgnoreCase`, `equalsIgnoreCase`               | ASCII case-insensitive comparison                                   |
-| `isBlank`                                             | Empty or only ASCII whitespace                                      |
-| `trimWhitespace`, `trimStart`, `trimEnd`              | Trim space, tab, CR, LF, VT and FF                                  |
-| `trimChars(text, chars)`                              | Trim any byte listed in `chars`                                     |
-| `removePrefix`, `removeSuffix`                        | Copy without the affix when present                                 |
-| `splitBy(text, separator)`                            | Split on a string, keeping empty fields                             |
-| `splitWhitespace`, `splitLines`                       | Split on whitespace runs, or on LF/CRLF/CR                          |
-| `joinStrings(&parts, separator)`                      | Join an `Array<String>`                                             |
-| `toLowerAscii`, `toUpperAscii`, `capitalize`          | ASCII case changes                                                  |
-| `toTitleCase`, `toSnakeCase`, `toKebabCase`           | Word-case conversions (`parseHTTPResponse` → `parse_http_response`) |
-| `toCamelCase`, `toPascalCase`                         | `hello_big-world` → `helloBigWorld` / `HelloBigWorld`               |
-| `padCenter(text, width, fill)`, `repeat(text, count)` | Centring (extra fill on the right) and repetition                   |
-| `truncate(text, width, ellipsis)`                     | At most `width` bytes, ending with `ellipsis` when cut              |
-| `wordWrap(text, width)`                               | Greedy wrap joined with `\n`; long words stay whole                 |
-| `editDistance`, `commonPrefixLength`                  | Levenshtein distance and shared prefix length in bytes              |
-| `escape`, `unescape`                                  | C-style escapes (`\n`, `\t`, `\r`, `\"`, `\\`, `\xHH`)              |
+| Function                                              | Result                                                                 |
+| ----------------------------------------------------- | ---------------------------------------------------------------------- |
+| `contains`, `indexOf`, `lastIndexOf`                  | Substring search (`""` matches at 0, or at the end for `last`)         |
+| `countOccurrences(text, needle)`                      | Non-overlapping matches of a non-empty needle                          |
+| `compareIgnoreCase`, `equalsIgnoreCase`               | ASCII case-insensitive comparison                                      |
+| `matchesWildcard(pattern, value)`                     | `*` matches any run of bytes (Laravel's `Str::is`); null never matches |
+| `isBlank`                                             | Empty or only ASCII whitespace                                         |
+| `trimWhitespace`, `trimStart`, `trimEnd`              | Trim space, tab, CR, LF, VT and FF                                     |
+| `trimChars(text, chars)`                              | Trim any byte listed in `chars`                                        |
+| `removePrefix`, `removeSuffix`                        | Copy without the affix when present                                    |
+| `splitBy(text, separator)`                            | Split on a string, keeping empty fields                                |
+| `splitWhitespace`, `splitLines`                       | Split on whitespace runs, or on LF/CRLF/CR                             |
+| `joinStrings(&parts, separator)`                      | Join an `Array<String>`                                                |
+| `toLowerAscii`, `toUpperAscii`, `capitalize`          | ASCII case changes                                                     |
+| `toTitleCase`, `toSnakeCase`, `toKebabCase`           | Word-case conversions (`parseHTTPResponse` → `parse_http_response`)    |
+| `toCamelCase`, `toPascalCase`                         | `hello_big-world` → `helloBigWorld` / `HelloBigWorld`                  |
+| `padCenter(text, width, fill)`, `repeat(text, count)` | Centring (extra fill on the right) and repetition                      |
+| `truncate(text, width, ellipsis)`                     | At most `width` bytes, ending with `ellipsis` when cut                 |
+| `wordWrap(text, width)`                               | Greedy wrap joined with `\n`; long words stay whole                    |
+| `editDistance`, `commonPrefixLength`                  | Levenshtein distance and shared prefix length in bytes                 |
+| `escape`, `unescape`                                  | C-style escapes (`\n`, `\t`, `\r`, `\"`, `\\`, `\xHH`)                 |
 
 Widths and lengths count bytes, not display columns. `unescape` throws on a
 malformed escape.
@@ -220,7 +217,9 @@ Besides `append`, `appendChar`, `appendString` and `appendInt`, a
 `appendFloat(value)` in its shortest `%g` form (`0.25`, `1e+20`, `inf`),
 `appendFixed(value, decimals)` with exactly `decimals` digits after the point
 (clamped to 0 to 17; halves round to even, as in C's `printf`), and
-`appendBool(value)` as `true` or `false`.
+`appendBool(value)` as `true` or `false`. `appendBytes(data, size)` copies
+`size` raw bytes, NUL bytes included; `toString()` then stops at the first NUL,
+so read `length` for binary content.
 
 ## Concatenation failures
 

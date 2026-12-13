@@ -42,9 +42,11 @@ runs `tests/PlaygroundExampleContracts.test.ts`,
 `tests/Integration.test.ts`, and `tests/PlaygroundExamples.test.ts`, runs the
 VS Code extension suite, checks the generated `bpl-v3/cli` registry shim with
 `bun run release:cli-registry`, then runs discovered top-level CI-safe unit
-tests in sequential batches of at most 100 files. Each batch gets its own step
+tests in sequential batches of at most 50 files. Each batch gets its own step
 budget, so adding tests does not force the entire unit suite into one 20-minute
-process. Batch discovery preserves sorted coverage without duplicates or skips.
+process; the slowest batch of 100 had reached 19 minutes on CI. The
+correctness jobs allow 120 minutes, because the CI-safe suite alone takes
+about 75 minutes on the Ubuntu runner. Batch discovery preserves sorted coverage without duplicates or skips.
 The suite intentionally excludes the full correctness corpora, long fuzz
 runners, sanitizer runtime suite, golden LLVM shape suite, and full release
 smoke suite because those have dedicated scripts and CI jobs. Each delegated
@@ -130,7 +132,8 @@ bun test tests/Integration.test.ts -t "valid for the integration harness"
 ```
 
 To reproduce just the wasm toolchain, runtime, playground linker, and
-compatibility coverage:
+compatibility coverage (the script builds the native runtime object first,
+because some wasm tests compare their output with a native build):
 
 ```bash
 bun run test:wasm
@@ -422,6 +425,9 @@ Each campaign iteration picks one input lane:
   globals, structs with methods and copies, by-value struct parameters,
   struct-returning functions (assigned to struct locals and thrown as
   exceptions),
+  functions with statement bodies (early returns out of loops, `switch` and
+  `try`, `defer`, writes to globals, parameters and a pointer argument, and
+  exceptions that escape to the caller),
   inheritance with virtual dispatch (direct, through `*Parent`, and on a sliced
   copy), tuples returned and destructured, pointers and pointer-writing
   helpers, arrays (copied when passed by value, written through slices,
@@ -431,10 +437,14 @@ Each campaign iteration picks one input lane:
   arguments, shifts by up to the operand width, negative divisors,
   enums with payloads and `match`, generic functions and
   structs, a generic function constrained by a spec that some structs
-  implement, capturing lambdas, recursion, while, C-style and infinite loops
+  implement, capturing lambdas (also created inside blocks and loops, with
+  shadowing names, locals and early returns), recursion, while, C-style and infinite loops
   with `break`/`continue` and `defer`, `switch` on integers, enum values
   and strings with `fallthrough`, `match` on integers (negative literals and
-  guards), `bool`, `double` and tuples, `defer` blocks writing through pointers
+  guards), `bool`, `double` and tuples, locals declared inside blocks (half of
+  them shadowing an outer local or global that their initializer may read),
+  interpolated strings (oracle programs only, as they import `String`),
+  `defer` blocks writing through pointers
   and to globals, lambdas writing through captured pointers, global arrays, nested `try`/`catch` with exceptions thrown directly
   or from a called function, through intermediate functions that run a
   `defer` or rethrow as another type (including typed clauses that do not
@@ -459,33 +469,170 @@ Each campaign iteration picks one input lane:
   `T[2][2]` arrays, global structs, nested generics, `Func` fields, closures
   returned from closures, spec dispatch through pointers (including spec pointers returned from functions and kept in struct fields), three-level
   inheritance, nested enums, arrays of tuples, slices, heap lists, automatic
-  destructors and implicit `new` constructors. Every fifth `--oracle-only`
+  destructors and implicit `new` constructors. Every sixth `--oracle-only`
   iteration is a multi-file program from `fuzz/moduleProgramGenerator.ts`: a
   diamond of modules sharing globals, with private names repeated across
   modules. Its companion files are `# fuzz-module:` comments in the main source,
-  so a saved failure stays one replayable file. Another fifth comes from
-  `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections, `BigInt`,
+  so a saved failure stays one replayable file. Another sixth comes from
+  `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections
+  (including the ordered `TreeMap` with floor, ceiling and range queries and
+  the `LruCache` eviction order, `RingBuffer` at both ends and when full,
+  `UnionFind` set sizes and `Trie` prefix queries), `BigInt`, `Decimal`
+  (against exact BigInt arithmetic up to the 64-bit limits), `Csv` (RFC 4180
+  formatting that must parse back, and malformed quoting),
   `Rational`, `Parse`, dates, paths, URLs, UTF-8, regular expressions, JSON
   (including `JSON.stringify<T>`, `JSON.parse<T>` and `TypeInfo` on random
-  structs), the codecs, the SHA-2 and HMAC hashes, the `std/hash` checksums
+  structs), the codecs (Ascii85 and Z85 too, with malformed input), `UUID`
+  parsing, ordering and v7 creation order, `std/compress` (raw, zlib and gzip
+  streams from Node's zlib at random levels, window sizes and strategies, damaged
+  zlib streams rejected exactly when Node rejects them, and its own compression
+  round-tripped), `Ini` lookups and the text `toText` writes, which must parse
+  back to the same entries, `Table` rendering in all three styles with UTF-8 and
+  ANSI-coloured cells, `Graph` traversals, shortest paths, Bellman-Ford,
+  topological order, components, strongly connected components, spanning
+  forests and bipartiteness on graphs with loops and parallel edges, `Bits`
+  (and the integer intrinsics behind it), `ByteReader`/`ByteWriter` cursors,
+  `ArgParser` on random command lines with subcommands, defaults and errors,
+  the `StringUtils` search, trim, split, case-conversion, layout and escaping
+  helpers, `Range` lengths, membership, indexing and reversal at the `int`
+  extremes, `std/iter` pipelines (ranges, arrays, counters, repeats and
+  successors through map, filter, take, skip, the while adapters, stepBy,
+  chain, scan, dedupBy, fuse, filterMap, flatMap, enumerate, zip and chunks
+  into every consumer and `Peekable`), `SemVer` parsing, precedence, bumps
+  and npm ranges (against a node-semver style desugaring), the integer
+  `std/math` functions (number theory, floor division, checked arithmetic and
+  Miller-Rabin primality) against BigInt, `Result` combinator chains and
+  `ScopeStack` scoping, `Ansi` colour and cursor sequences, `paint`, and
+  `strip`/`visibleWidth` on text mixing UTF-8, CSI, OSC, lone and
+  unterminated escapes, `Duration` parsing of Go-style and ISO 8601 text
+  and reading back `format`/`formatIso` up to the limits, `Matrix`
+  arithmetic, determinant, rank, adjugate, norm and printing on integer
+  matrices against exact BigInt models, Gaussian-integer `Complex` and
+  integer `Vec2`/`Vec3` arithmetic with integral lengths, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
-  Node models. A further
-  fifth comes from `fuzz/typeMutation.ts`, which damages valid programs: the
-  checker must reject the result, or it must compile to valid IR, so an error
-  from code generation is a bug.
+  Node models; its optional second argument names the blocks to use (such as
+  `["csvBlock"]`) for a targeted run. A third comes from
+  `fuzz/specProgramGenerator.ts`: random
+  hierarchies of generic specs and structs whose declarations reuse a few type
+  parameter names, called directly, through `*Spec` and parent pointers, and
+  from constrained generic functions, methods and structs, with `is` and `as`
+  tests on the way. Half of these are split over several modules by
+  `fuzz/moduleSplitter.ts`, which mixes every import form and lets modules
+  declare different things under one name; globals move between modules too
+  and are written through their imports. These take turns with programs from
+  `fuzz/enumProgramGenerator.ts` (generic enums with unit, tuple and struct
+  variants that nest in each other, built with and without type arguments and
+  through aliases, matched with nested patterns, compared, switched on, thrown
+  and caught), from `fuzz/matchProgramGenerator.ts` (matches on nested tuples,
+  enums and scalars whose guards print when they are tried, with arms that use
+  their bindings in lambdas, `defer` blocks and further matches), from
+  `fuzz/closureProgramGenerator.ts` (lambdas, bound methods and functions kept in
+  locals, struct fields, arrays, tuples and enums, nested in each other,
+  called after the captured variables changed, from `defer` blocks and from
+  `catch` clauses, and hiding variables of the same name), from
+  `fuzz/anyProgramGenerator.ts` (values of every kind passed as `Any`, told
+  apart by type-pattern arms with guards, `is`, `match<T>` and read back with
+  `as` and `cast`, with types named through primitive, user and import
+  aliases), from `fuzz/genericProgramGenerator.ts` (generic structs, enums
+  and aliases instantiated with each other, passed through generic functions
+  that call generic functions, generic static and instance methods, a method
+  with its own type parameter, spec-constrained functions and structs,
+  a generic spec implemented by two generic structs, a generic parent whose
+  method a generic child overrides (called through a parent pointer, on a
+  value, and after converting the child to the parent), a generic struct
+  with overloaded `+`, `-`, `==`, `!=`, `[]` and `[]=` operators used on
+  temporaries, variables and inside a generic function,
+  generic functions as `Func` values and bound methods of generic structs,
+  with `sizeof` of instantiations checked against C layout), from
+  `fuzz/asmProgramGenerator.ts` (`intel`, `att` and `llvm` blocks computing on
+  locals, parameters, globals, captured variables and `catch` and `match`
+  bindings through inputs, outputs and addresses, with pinned registers and
+  with and without clobber lists; WebAssembly rounds skip it), from
+  `fuzz/variadicProgramGenerator.ts` (native `...T` parameters of every
+  element kind called with none to several arguments, forwarded between
+  variadic functions and through generic variadics), from
+  `fuzz/numericProgramGenerator.ts` (all eight integer types under every
+  alias, `double` and `f32`: wrapping arithmetic, division and remainder,
+  constant and runtime-masked shifts, right operands of other types, casts
+  that truncate, extend, round and saturate, NaN and infinities, implicit
+  conversions in initializers, arguments, returns and chained assignments,
+  compound assignments and `++`/`--` on locals, fields, array elements,
+  pointer targets and globals whose constant initializers the compiler
+  folds, `local const` and `global const` values, loop bodies whose `defer`
+  runs after every iteration, also one a `switch` case ends with
+  `continue`, helpers updating two
+  distinct locations through `@[noalias]` pointers, helpers carrying random
+  valid function attributes, `if` statements on target constants whose
+  branch no target takes calls a function that does not exist, `switch` statements whose
+  bodies fall through, break or continue a loop, with floats printed by
+  their bits), from
+  `fuzz/tupleProgramGenerator.ts` (tuples nested two levels deep holding
+  integers, `bool`, `double`, strings, a struct and an array, named directly
+  or through aliases, stored in locals, struct fields and arrays, read and
+  assigned through element paths, destructured with nested patterns and `_`,
+  swapped by tuple assignment, chosen by ternaries, passed by value to
+  functions that change their copy and captured by lambdas that return
+  them after the original changed), from
+  `fuzz/interpolationProgramGenerator.ts` (interpolated strings with
+  escapes and printf-like text, holes of every primitive kind at their
+  extremes, `-0.0` and infinities, owned and borrowed strings, structs with
+  owning and borrowed `toString`, calls, nested interpolations, made in
+  loops and helpers and destroyed directly or by `defer`), from
+  `fuzz/inheritanceProgramGenerator.ts` (struct hierarchies up to four levels
+  deep, some generic over `T` with `T` fields and generic parents, whose
+  methods take `this` by pointer or by value, override, read
+  inherited fields, call through `this` and call ancestors by name, reached
+  on values, through pointers of every
+  ancestor type, helpers, arrays of parent pointers and bound methods taken
+  from pointers or values and called again after the object changes,
+  lambdas capturing a parent pointer or a copy of a value, with
+  slicing, inherited static methods, `is`/`as`, `sizeof` and `offsetof`
+  checked) and from
+  `fuzz/ownershipProgramGenerator.ts`: structs with
+  destructors, inherited, nested in structs, arrays, tuples and generic boxes,
+  made as locals and temporaries, passed, returned, thrown and caught, also by
+  lambdas, between loops, branches, `defer` blocks and early exits. Every value
+  prints when it is made and when it is destroyed, so a missing, repeated or
+  misplaced destructor changes the output. One round in three of these programs
+  also has `fuzz/attributeMutation.ts` mark random functions `@[inline]`,
+  `@[noinline]`, `@[always_inline]`, `@[hot]`, `@[cold]`, `@[optsize]`,
+  `@[minsize]`, `@[optnone]` or `@[unchecked]`, which must not change their
+  output, and another third has `fuzz/targetMutation.ts` put `printf`
+  statements under conditions on the target constants, with a call to an
+  undefined `extern` in the branch that does not run: only the running branch
+  may be compiled, so the program must still link and print the same. A further sixth comes from
+  `fuzz/typeMutation.ts`, which damages valid programs: the checker must reject
+  the result, or it must compile to valid IR, so an error from code generation is
+  a bug, except for an owning value copied by generic code.
+  Each oracle program is also compiled with debug information, and
+  `fuzz/debugInfoCheck.ts` compares the debug type of every variable with the
+  LLVM type it is stored as, and reports two variables with the same name in one
+  debugger scope.
   `--oracle-only` (or `FUZZ_ORACLE_ONLY=1`) makes every iteration an oracle
   program, for a local campaign aimed at miscompiles:
   `bun run fuzz -- --oracle-only --iterations 2000 --seeds 0x1,0x2`.
   `--wasm` (or `FUZZ_WASM=1`) marks the programs with `# fuzz-target: wasm`
-  and also builds them for `wasm32-unknown-unknown` with the hosted runtime
-  and runs them with the playground's host adapter; that output must match
-  too. It needs `wasm-ld`, and is skipped without it.
+  and also builds them for `wasm32-unknown-unknown` with the hosted runtime,
+  at `-O0` and `-O3`, and runs them with the playground's host adapter; that output must match
+  too. It needs `wasm-ld`, and stops with an error without it.
 - **differential**: templates whose O0 and O3 behavior must match.
+- **C boundary**: `bun run fuzz:c-abi [from] [to] [directory]` lowers random
+  signatures with by-value structs for every supported target and compares the
+  declarations with clang's. It then builds random programs that are half BPL
+  and half C (`fuzz/ffiProgramGenerator.ts`): either side calls the other with
+  scalars, enums, structs, struct pointers, exports and callbacks, and the
+  receiver prints every field it got. It needs `clang`.
+- **cached builds**: `bun run fuzz:cached-build [from] [to] [directory]` builds
+  two random multi-module programs in one directory as A, A, B, A with `--cache`,
+  with and without `--jobs` and `--debug`. Each build must print what its own
+  source says, and building an unchanged program again must compile nothing.
 - **language server**: `bun run fuzz:language-server [from] [to] [renames]`
   sends hover, definition, completion, signature help and the other requests
   to generated programs and damaged copies of them. No request may throw, and
   renaming a symbol must leave the program compiling and printing the same
-  output.
+  output, also in multi-module programs whose modules repeat private names
+  (renames of imported and exported names are declined). The lane also lints and documents the programs, and checks that
+  `bpl lint --fix` removes exactly the unused imports it adds.
 
 To find which statement of a failing generated program diverges, regenerate it
 with tracing, which prints every value after each top-level statement. Use the

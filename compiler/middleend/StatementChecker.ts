@@ -6,14 +6,18 @@
 import * as AST from "../common/AST";
 import { ENUM_VARIANT_LABELS } from "./CallChecker";
 import { CompilerError, DiagnosticSeverity } from "../common/CompilerError";
-import { INTEGER_TYPES, TypeUtils } from "./TypeUtils";
+import {
+  INTEGER_TYPES,
+  TypeUtils,
+  namesDeclaration,
+  namesSameType,
+} from "./TypeUtils";
 import {
   isImplicitIntegerToBool,
   lowerImplicitConversion,
 } from "./lowering/ImplicitConversions";
 import type { CheckerContext } from "./CheckerContext";
 import type { Symbol, SymbolTable } from "./SymbolTable";
-import { CaptureAnalyzer } from "./CaptureAnalyzer";
 import { evaluateConstantInitializer } from "../common/ConstantInitializer";
 import {
   ASSIGNMENT_TARGET_CONSTANT_CODE,
@@ -22,7 +26,6 @@ import {
   SWITCH_CASE_DUPLICATE_CODE,
   SWITCH_CASE_TERMINATOR_MISSING_CODE,
   ASM_FLAVOR_UNKNOWN_CODE,
-  CAPTURED_VALUE_ASSIGNED_CODE,
   BREAK_OUTSIDE_CONTEXT_CODE,
   CONDITION_TYPE_MISMATCH_CODE,
   CONTINUE_OUTSIDE_LOOP_CODE,
@@ -39,7 +42,9 @@ import {
   EXCEPTION_TYPE_UNSUPPORTED_CODE,
   VARIABLE_TYPE_ANNOTATION_MISSING_CODE,
   VOID_TYPE_INVALID_CODE,
+  resolveQualifiedTypeSymbol,
 } from "./TypeCheckerBase";
+import { formatDiagnosticTypePair } from "./DiagnosticTypeFormatter";
 
 function isUnsafeStackAddressSymbol(symbol: Symbol | undefined): boolean {
   if (!symbol || (symbol.kind !== "Variable" && symbol.kind !== "Parameter")) {
@@ -268,7 +273,7 @@ function findReturnedArrayViewCast(
       aggregateType.genericArgs.length > 0 &&
       (aggregateType.resolvedDeclaration === variantInfo.enumDecl ||
         (aggregateType.resolvedDeclaration?.kind !== "EnumDecl" &&
-          aggregateType.name === variantInfo.enumDecl.name))
+          namesDeclaration(aggregateType, variantInfo.enumDecl)))
         ? aggregateType.genericArgs
         : variantInfo.genericArgs;
     variantInfo.enumDecl.genericParams.forEach((parameter, index) => {
@@ -367,13 +372,6 @@ function findReturnedArrayViewCast(
           expr.callee.resolvedType &&
           context.resolveType(expr.callee.resolvedType);
         const overload = expr.operatorOverload;
-        const overloadContext =
-          overload?.targetType.kind === "BasicType"
-            ? context.resolveMemberWithContext(
-                overload.targetType,
-                overload.methodName,
-              )
-            : undefined;
         for (const [index, argument] of expr.args.entries()) {
           const payload = variantInfo?.variant.dataType;
           let fieldType =
@@ -385,11 +383,8 @@ function findReturnedArrayViewCast(
             signature?.kind === "LambdaType"
           ) {
             fieldType = signature.paramTypes[index];
-          } else if (overload?.methodDeclaration.params[index + 1]) {
-            fieldType = context.substituteType(
-              overload.methodDeclaration.params[index + 1]!.type,
-              overloadContext?.genericMap ?? new Map(),
-            );
+          } else if (overload) {
+            fieldType = overload.methodType.paramTypes[index + 1] ?? fieldType;
           }
           const cast = findReturnedArrayViewCast(context, argument, fieldType);
           if (cast) return cast;
@@ -649,6 +644,7 @@ export function checkBlock(
       } catch (e) {
         if (this.collectAllErrors && e instanceof CompilerError) {
           this.errors.push(e);
+          declareFailedLocal.call(this, s);
           continue;
         }
         throw e;
@@ -824,12 +820,12 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
     return;
   }
 
-  if (
-    stmt.value &&
-    this.currentFunctionReturnType &&
+  // Inside a match arm a return yields the arm's value.
+  const valueTarget =
     this.matchContext.length === 0
-  )
-    this.noteValueTarget(stmt.value, this.currentFunctionReturnType);
+      ? this.currentFunctionReturnType
+      : this.matchContext[this.matchContext.length - 1]!.expectedType;
+  if (stmt.value && valueTarget) this.noteValueTarget(stmt.value, valueTarget);
   let returnType = stmt.value
     ? this.checkExpression(stmt.value)
     : this.makeVoidType();
@@ -890,10 +886,12 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
     }
 
     if (!this.areTypesCompatible(resolvedExpected, resolvedActual)) {
+      const [expected, actual] = formatDiagnosticTypePair(
+        resolvedExpected,
+        resolvedActual,
+      );
       throw new CompilerError(
-        `Return type mismatch: expected ${this.formatDiagnosticType(
-          resolvedExpected,
-        )}, got ${this.formatDiagnosticType(resolvedActual)}`,
+        `Return type mismatch: expected ${expected}, got ${actual}`,
         "Ensure the returned value matches the function's return type.",
         stmt.location,
         RETURN_TYPE_MISMATCH_CODE,
@@ -926,7 +924,9 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
 
     // Returning a local or a parameter hands ownership to the caller; any
     // other place expression copies the value and leaves two owners.
-    if (stmt.value && !isOwnershipTransfer(this, stmt.value)) {
+    if (stmt.value && isOwnershipTransfer(this, stmt.value)) {
+      this.rejectOwningSlice(stmt.value, this.currentFunctionReturnType);
+    } else if (stmt.value) {
       this.rejectOwningCopy(
         stmt.value,
         this.currentFunctionReturnType,
@@ -968,7 +968,12 @@ export function checkReturn(this: CheckerContext, stmt: AST.ReturnStmt): void {
  * Check a try statement
  */
 export function checkTry(this: CheckerContext, stmt: AST.TryStmt): void {
-  checkBlock.call(this, stmt.tryBlock);
+  this.tryScopes.push(this.currentScope);
+  try {
+    checkBlock.call(this, stmt.tryBlock);
+  } finally {
+    this.tryScopes.pop();
+  }
 
   // Check catch clauses
   for (const clause of stmt.catchClauses) {
@@ -980,7 +985,21 @@ export function checkTry(this: CheckerContext, stmt: AST.TryStmt): void {
         this.ensureKnownType(clause.type);
         const caughtType = this.resolveType(clause.type);
         rejectUnsupportedExceptionType(this, caughtType, clause.type.location);
-        this.defineSymbol(clause.variable, "Variable", caughtType, clause);
+        clause.bindingDeclaration = {
+          kind: "VariableDecl",
+          isGlobal: false,
+          isConst: false,
+          name: clause.variable,
+          typeAnnotation: clause.type,
+          resolvedType: caughtType,
+          location: clause.location,
+        };
+        this.defineSymbol(
+          clause.variable,
+          "Variable",
+          caughtType,
+          clause.bindingDeclaration,
+        );
       }
       checkBlock.call(this, clause.body);
     } finally {
@@ -1013,8 +1032,10 @@ function rejectUnsupportedExceptionType(
 export function checkThrow(this: CheckerContext, stmt: AST.ThrowStmt): void {
   const type = this.checkExpression(stmt.expression);
   rejectUnsupportedExceptionType(this, type, stmt.expression.location);
-  // Throwing a local hands the value over; anything else copies it.
-  if (!isOwnershipTransfer(this, stmt.expression)) {
+  // Throwing a local hands the value over, unless the local is declared
+  // outside a `try` that may catch it: it is still in use there. Anything
+  // else copies the value.
+  if (!isOwnershipTransfer(this, stmt.expression, this.tryScopes.at(-1))) {
     this.rejectOwningCopy(
       stmt.expression,
       type,
@@ -1333,6 +1354,25 @@ export function checkContinue(
 /**
  * Check a variable declaration
  */
+/**
+ * A local whose declaration failed, for example because its type is
+ * undefined, still declares its name, so later uses do not report it as
+ * undefined or unused. Its type is the declared one when that resolved.
+ */
+function declareFailedLocal(this: CheckerContext, stmt: AST.Statement): void {
+  if (stmt.kind !== "VariableDecl" || stmt.isGlobal) return;
+  if (Array.isArray(stmt.name)) return;
+  if (this.currentScope.getInCurrentScope(stmt.name)) return;
+  this.currentScope.define({
+    name: stmt.name,
+    kind: "Variable",
+    type: stmt.resolvedType,
+    declaration: stmt,
+    isConst: stmt.isConst,
+    used: true,
+  });
+}
+
 export function checkVariableDecl(
   this: CheckerContext,
   decl: AST.VariableDecl,
@@ -1438,10 +1478,12 @@ export function checkVariableDecl(
             const resolvedTarget = this.resolveType(target.type);
             const resolvedInferred = this.resolveType(inferredType);
             if (!this.areTypesCompatible(resolvedTarget, resolvedInferred)) {
+              const [from, to] = formatDiagnosticTypePair(
+                resolvedInferred,
+                resolvedTarget,
+              );
               throw new CompilerError(
-                `Type mismatch: cannot assign ${this.formatDiagnosticType(
-                  resolvedInferred,
-                )} to ${this.formatDiagnosticType(resolvedTarget)}`,
+                `Type mismatch: cannot assign ${from} to ${to}`,
                 "Ensure the destructuring target type matches the tuple element type.",
                 decl.location,
                 "E001",
@@ -1564,26 +1606,6 @@ export function checkVariableDecl(
 
     if (initType) {
       if (declaredType) {
-        // Infer generic arguments for enum variants if target type has them
-        if (
-          declaredType.kind === "BasicType" &&
-          declaredType.genericArgs.length > 0 &&
-          initType.kind === "BasicType" &&
-          initType.name === declaredType.name &&
-          (!initType.genericArgs || initType.genericArgs.length === 0)
-        ) {
-          // Check if initializer is an enum variant
-          const enumVariantInfo = (decl.initializer as any).enumVariantInfo;
-          if (enumVariantInfo) {
-            // Update generic args
-            enumVariantInfo.genericArgs = declaredType.genericArgs;
-            // Also update initType to match declaredType
-            initType = declaredType;
-            // Update resolvedType on initializer
-            decl.initializer.resolvedType = declaredType;
-          }
-        }
-
         const resolvedInit =
           decl.initializer.resolvedType ?? this.resolveType(initType);
         const resolvedDecl = declaredType;
@@ -1620,15 +1642,17 @@ export function checkVariableDecl(
             const isStructLiteralToPointer =
               resolvedDecl.kind === "BasicType" &&
               resolvedInit.kind === "BasicType" &&
-              resolvedDecl.name === resolvedInit.name &&
+              namesSameType(resolvedDecl, resolvedInit) &&
               resolvedDecl.pointerDepth === resolvedInit.pointerDepth + 1 &&
               decl.initializer?.kind === "StructLiteral";
 
             if (!isStructLiteralToPointer) {
+              const [from, to] = formatDiagnosticTypePair(
+                resolvedInit,
+                resolvedDecl,
+              );
               throw new CompilerError(
-                `Type mismatch: cannot assign ${this.formatDiagnosticType(
-                  resolvedInit,
-                )} to ${this.formatDiagnosticType(resolvedDecl)}`,
+                `Type mismatch: cannot assign ${from} to ${to}`,
                 "Ensure the initializer type matches the declared type.",
                 decl.location,
                 "E001",
@@ -1641,15 +1665,17 @@ export function checkVariableDecl(
           const isStructLiteralToPointer =
             resolvedDecl.kind === "BasicType" &&
             resolvedInit.kind === "BasicType" &&
-            resolvedDecl.name === resolvedInit.name &&
+            namesSameType(resolvedDecl, resolvedInit) &&
             resolvedDecl.pointerDepth === resolvedInit.pointerDepth + 1 &&
             decl.initializer?.kind === "StructLiteral";
 
           if (!isStructLiteralToPointer) {
+            const [from, to] = formatDiagnosticTypePair(
+              resolvedInit,
+              resolvedDecl,
+            );
             throw new CompilerError(
-              `Type mismatch: cannot assign ${this.formatDiagnosticType(
-                resolvedInit,
-              )} to ${this.formatDiagnosticType(resolvedDecl)}`,
+              `Type mismatch: cannot assign ${from} to ${to}`,
               "Ensure the initializer type matches the declared type.",
               decl.location,
               "E001",
@@ -1833,8 +1859,9 @@ export function checkAsm(this: CheckerContext, stmt: AST.AsmBlockStmt): void {
   }
 
   // Match the operand forms accepted by codegen:
-  // (varName), (&varName), (=varName), and optional LLVM constraints.
-  const regex = /\((=?)(&?)(\w+)(?::\s*"([^"]+)")?\)/g;
+  // (varName), (&varName), (=varName), and optional LLVM constraints. A
+  // global may be named through a module namespace (`ns.name`).
+  const regex = /\((=?)(&?)(\w+(?:\.\w+)*)(?::\s*"([^"]+)")?\)/g;
   let match;
   let operandIndex = 0;
   while ((match = regex.exec(stmt.content)) !== null) {
@@ -1842,7 +1869,9 @@ export function checkAsm(this: CheckerContext, stmt: AST.AsmBlockStmt): void {
     const operand = stmt.operands?.[operandIndex++];
     const operandLocation =
       operand?.name === varName ? operand.location : stmt.location;
-    const symbol = this.currentScope.resolve(varName);
+    const symbol = varName.includes(".")
+      ? resolveQualifiedTypeSymbol(this.currentScope, varName)
+      : this.currentScope.resolve(varName);
     if (!symbol) {
       throw new CompilerError(
         `Undefined variable '${varName}' in asm block`,
@@ -1902,20 +1931,6 @@ export function checkDefer(this: CheckerContext, stmt: AST.DeferStmt): void {
     this.inDefer = prevInDefer;
     this.loopDepth = prevLoopDepth;
     this.switchDepth = prevSwitchDepth;
-  }
-
-  // The block runs against copies of the values it uses, so a write that does
-  // not go through a pointer is discarded rather than reaching the variable it
-  // names.
-  for (const write of CaptureAnalyzer.findDiscardedWrites(stmt.statement)) {
-    this.addError(
-      new CompilerError(
-        `Cannot assign to '${write.name}' inside a defer block`,
-        "A defer block runs against copies of the values it uses, so this write would be discarded. Capture a pointer to the variable and write through it.",
-        write.node.location,
-        CAPTURED_VALUE_ASSIGNED_CODE,
-      ),
-    );
   }
 }
 

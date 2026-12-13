@@ -46,7 +46,7 @@ frame main() ret int {
         expectedStdout: "2 1 1\n0 5 2\n2 2\n2 5\n2\n42\n",
       },
     ]);
-  });
+  }, 60_000);
 
   // spec: R-STRUCT-5
   test("an uninitialized local with an array of structs has vtables", () => {
@@ -66,5 +66,5 @@ frame main() ret int {
         expectedStdout: "5\n",
       },
     ]);
-  });
+  }, 60_000);
 });

@@ -48,35 +48,14 @@ struct Vec2: Equatable<Vec2>, Cloneable<Vec2> {
     }
 
     /#
-        Length of the vector. The previous implementation ran ten Newton steps
-        from an initial guess of half the sum of squares, which is nowhere near
-        the root for large components: a vector of length one million reported
-        488281932. The square root is taken directly, with the larger component
-        factored out so squaring cannot overflow or underflow on its own.
+        Length of the vector, by `Math.hypot`: correctly rounded when the sum
+        of squares is exact (as for integer components), and free of
+        overflow and underflow for very large or small components. An
+        earlier version ran ten Newton steps from half the sum of squares,
+        which reported 488281932 for a vector of length one million.
     #/
     frame length(this: *Vec2) ret float {
-        # Classify non-finite components before normalization can form inf/inf.
-        if (Math.isInfinite(this.x)) {
-            return Math.abs(this.x);
-        }
-        if (Math.isInfinite(this.y)) {
-            return Math.abs(this.y);
-        }
-        if (Math.isNan(this.x) || Math.isNan(this.y)) {
-            return this.x + this.y;
-        }
-        local larger: float = Math.abs(this.x);
-        local smaller: float = Math.abs(this.y);
-        if (larger < smaller) {
-            local swap: float = larger;
-            larger = smaller;
-            smaller = swap;
-        }
-        if (larger == 0.0) {
-            return 0.0;
-        }
-        local ratio: float = smaller / larger;
-        return larger * Math.sqrt(1.0 + (ratio * ratio));
+        return Math.hypot(this.x, this.y);
     }
 
     /#

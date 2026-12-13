@@ -9,7 +9,7 @@ import getpeername, inet_ntop from "./libc.bpl";
 import [Map] from "std/map.bpl";
 import [Option] from "std/option.bpl";
 import [Router], [RouteHandler] from "./router.bpl";
-import [Request], [Response], [HttpMethod] from "./http.bpl";
+import [Request], [Response], [HttpMethod], [HttpException], [ExceptionHandler], reasonPhrase from "./http.bpl";
 import socket, bind, listen, accept, read, close, setsockopt, htons, printf, sprintf, memset, strncmp, strlen, open, lseek, malloc, free, strcmp, realpath, inet_addr from "./libc.bpl";
 import kill, fork, waitpid, getpid, getppid, prctl, _exit, usleep, clock_gettime, poll, __errno_location, [timespec], [pollfd] from "./libc.bpl";
 import [sockaddr_in], [timeval] from "./libc.bpl";
@@ -45,6 +45,9 @@ struct App {
     # keep-alive. Set with keepAlive().
     keep_alive_requests: int,
     keep_alive_idle_seconds: long,
+    # Renders the response for a handler that threw (see fail()).
+    exception_handler: ExceptionHandler,
+    has_exception_handler: bool,
     frame new() ret App {
         local app: App;
         app.router = Router.new();
@@ -55,6 +58,7 @@ struct App {
         app.shutdown_timeout_seconds = 10;
         app.worker_restart_limit = 30;
         app.worker_shutdown = defaultWorkerShutdown;
+        app.has_exception_handler = false;
         app.static_url = "";
         app.static_dir = "";
         app.static_middleware = defaultStaticMiddleware;
@@ -83,7 +87,52 @@ struct App {
     frame afterRequest(this: *App, handler: RouteHandler) {
         this.after_requests.push(handler);
     }
+    # Sets the handler that reports and renders exceptions thrown by
+    # request hooks and routes.
+    frame onException(this: *App, handler: ExceptionHandler) {
+        this.exception_handler = handler;
+        this.has_exception_handler = true;
+    }
+    # Ends a request whose handler threw. `status` is an HttpException's
+    # status, or 0 for any other exception, which also closes the
+    # connection. With headers already sent the response just ends.
+    # Otherwise the exception handler renders it; when there is none, when
+    # it throws, or when it sends nothing, an HttpException gets its
+    # message (or reason phrase) as text and anything else a 500.
+    frame fail(this: *App, req: *Request, res: *Response, status: int, message: string) {
+        if (status == 0) {
+            res.handler_failed = true;
+        }
+        if (res.headers_sent) {
+            res.end();
+            return;
+        }
+        if (this.has_exception_handler) {
+            local handler: ExceptionHandler = this.exception_handler;
+            try {
+                handler(req, res, status, message);
+            } catch {
+                res.handler_failed = true;
+            }
+        }
+        if (res.headers_sent) {
+            res.end();
+            return;
+        }
+        if (status > 0) {
+            local text: string = reasonPhrase(status);
+            if ((message != nullptr) && (message[0] != 0)) {
+                text = message;
+            }
+            res.status(status).text(text);
+        } else {
+            res.status(500).text("Internal server error");
+        }
+    }
     frame complete(this: *App, req: *Request, res: *Response) {
+        if (!res.runCompletions(req)) {
+            return;
+        }
         loop (local i: int = 0; i < this.after_requests.len(); i = i + 1) {
             local observer: RouteHandler = this.after_requests.get(i);
             try {
@@ -122,6 +171,9 @@ struct App {
     frame open(this: *App, port: int, host: string) ret int {
         if ((port < 0) || (port > 65535)) {
             throw "Invalid listen port";
+        }
+        if (host == nullptr) {
+            throw "Invalid listen host";
         }
         local fd: int = socket(2, 2049, 0);
         if (fd < 0) {
@@ -720,20 +772,19 @@ struct App {
                     }
                 }
                 if (!res.body_sent) {
-                    if (req.method == HttpMethod.UNKNOWN) {
+                    if ((req.method == HttpMethod.UNKNOWN) && !this.router.methodFallback) {
                         res.status(405).text("Unsupported method");
                     } else if (!this.tryServeStatic(&req, &res)) {
                         this.router.handle(&req, &res);
                     }
                 }
                 res.end();
+            } catch (failure: HttpException) {
+                this.fail(&req, &res, failure.status, failure.message);
+            } catch (message: string) {
+                this.fail(&req, &res, 0, message);
             } catch {
-                res.handler_failed = true;
-                if (!res.headers_sent) {
-                    res.status(500).text("Internal server error");
-                } else {
-                    res.end();
-                }
+                this.fail(&req, &res, 0, nullptr);
             }
             if (!res.keep_alive || res.io_failed || res.handler_failed || !res.body_sent) {
                 return false;
@@ -888,6 +939,7 @@ struct App {
     # Moves allocations from parsed into Request. Do not destroy parsed afterward.
     frame fromParsed(this: *App, parsed: *ParsedRequest) ret Request {
         local req: Request;
+        req.target = parsed.target;
         req.path = parsed.path;
         req.body = parsed.body;
         req.body_length = parsed.body_length;
@@ -899,6 +951,8 @@ struct App {
         req.peer_ip[0] = 0;
         req.started_at = 0;
         req.method = HttpMethod.UNKNOWN;
+        req.original_method = Option<HttpMethod>.None;
+        req.session_context = nullptr;
         if (strcmp(parsed.method, "GET") == 0) {
             req.method = HttpMethod.GET;
         } else if (strcmp(parsed.method, "POST") == 0) {
@@ -913,6 +967,8 @@ struct App {
             req.method = HttpMethod.OPTIONS;
         } else if (strcmp(parsed.method, "HEAD") == 0) {
             req.method = HttpMethod.HEAD;
+        } else if (strcmp(parsed.method, "QUERY") == 0) {
+            req.method = HttpMethod.QUERY;
         }
         free(parsed.method);
         parsed.method = nullptr;

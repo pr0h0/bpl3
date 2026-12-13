@@ -129,6 +129,199 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
   }
 
   /**
+   * Lowers one argument to its parameter's type, as `type value`. Every kind
+   * of call uses it, so each borrows arrays and structs the same way.
+   * `castReceiver` handles a method's receiver when it needs a cast.
+   */
+  protected generateArgument(
+    arg: AST.Expression,
+    targetTypeNode: AST.TypeNode,
+    castReceiver?: (srcType: string, destType: string) => string | undefined,
+  ): string {
+    const destType = this.resolveType(targetTypeNode);
+
+    // Treat function identifiers as FunctionType even if TypeChecker resolved them to BasicType (e.g. implicitly)
+    let resolvedArgType = arg.resolvedType!;
+
+    if (
+      arg.kind === "Identifier" &&
+      arg.resolvedDeclaration &&
+      arg.resolvedDeclaration.kind === "FunctionDecl"
+    ) {
+      const fnDecl = arg.resolvedDeclaration as AST.FunctionDecl;
+      resolvedArgType = {
+        kind: "FunctionType",
+        returnType: fnDecl.returnType,
+        paramTypes: fnDecl.params.map((p) => p.type),
+        declaration: fnDecl,
+        isVariadic: false,
+        location: arg.location,
+      };
+    }
+
+    const srcType = this.resolveType(resolvedArgType);
+
+    if (
+      targetTypeNode &&
+      targetTypeNode.kind === "LambdaType" &&
+      resolvedArgType.kind === "FunctionType"
+    ) {
+      const val = this.generateExpression(arg);
+      const adapted = this.emitCast(
+        val,
+        srcType,
+        destType,
+        resolvedArgType,
+        targetTypeNode,
+      );
+      return `${destType} ${adapted}`;
+    }
+
+    const conversion = lowerImplicitConversion(targetTypeNode, resolvedArgType);
+
+    if (
+      conversion.kind === "array-to-slice" &&
+      this.isSliceTypeNode(targetTypeNode) &&
+      this.isFixedArrayTypeNode(resolvedArgType)
+    ) {
+      let sliceVal: string;
+      try {
+        const sourceAddr = this.generateAddress(arg);
+        sliceVal = this.emitSliceFromArrayAddress(
+          sourceAddr,
+          resolvedArgType,
+          targetTypeNode,
+        );
+      } catch {
+        const val = this.generateExpression(arg);
+        sliceVal = this.emitSliceFromArrayValue(
+          val,
+          resolvedArgType,
+          targetTypeNode,
+        );
+      }
+      return `${destType} ${sliceVal}`;
+    }
+
+    // Check for Struct* -> Spec* cast
+    if (targetTypeNode.kind === "BasicType") {
+      let specDecl = this.specMap.get(targetTypeNode.name);
+      if (
+        !specDecl &&
+        targetTypeNode.resolvedDeclaration &&
+        targetTypeNode.resolvedDeclaration.kind === "SpecDecl"
+      ) {
+        specDecl = targetTypeNode.resolvedDeclaration as AST.SpecDecl;
+      }
+
+      if (specDecl) {
+        // It is a spec!
+        // Check if arg is a struct pointer
+        const argType =
+          this.currentTypeMap.size > 0
+            ? this.substituteType(resolvedArgType, this.currentTypeMap)
+            : resolvedArgType;
+        if (argType.kind === "BasicType" && argType.pointerDepth === 1) {
+          // Check if it's a struct
+          let structDecl = this.structMap.get(argType.name);
+          if (
+            !structDecl &&
+            argType.resolvedDeclaration &&
+            argType.resolvedDeclaration.kind === "StructDecl"
+          ) {
+            structDecl = argType.resolvedDeclaration as AST.StructDecl;
+          }
+
+          if (structDecl) {
+            // Generate fat pointer
+            const structType = { ...argType, pointerDepth: 0 };
+            const srcVal = this.generateExpression(arg);
+            const pair = this.emitSpecFatPointer(
+              srcVal,
+              srcType,
+              structType,
+              targetTypeNode,
+              specDecl,
+            );
+            return `{ i8*, i8* } ${pair}`;
+          }
+        }
+      }
+    }
+
+    const receiver = castReceiver?.(srcType, destType);
+    if (receiver !== undefined) return receiver;
+
+    // Optimize for L-values passing to pointer: take address directly (T -> *T)
+    if (destType === srcType + "*") {
+      try {
+        const addr = this.generateAddress(arg as any);
+        return `${destType} ${addr}`;
+      } catch {
+        // R-value passed where pointer expected: spill to stack
+        const val = this.generateExpression(arg);
+        const spill = this.allocateStack(
+          `arg_spill_${this.labelCount++}`,
+          srcType,
+        );
+        this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+        this.adoptTemporary(spill, val, arg.resolvedType);
+        return `${destType} ${spill}`;
+      }
+    }
+
+    if (
+      srcType.startsWith("[") &&
+      !srcType.endsWith("*") &&
+      destType.endsWith("*")
+    ) {
+      if (
+        arg.kind === "Identifier" ||
+        arg.kind === "Member" ||
+        arg.kind === "Index"
+      ) {
+        const addr = this.generateAddress(arg as any);
+
+        const decayReg = this.newRegister();
+        this.emit(
+          `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${addr}, i64 0, i64 0`,
+        );
+        return `${destType} ${decayReg}`;
+      }
+      // Handle R-value arrays (ArrayLiteral) by spilling to stack
+      const val = this.generateExpression(arg);
+      const spill = this.allocateStack(
+        `array_lit_${this.labelCount++}`,
+        srcType,
+      );
+      this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+      this.adoptTemporary(spill, val, arg.resolvedType);
+
+      const decayReg = this.newRegister();
+      this.emit(
+        `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${spill}, i64 0, i64 0`,
+      );
+      return `${destType} ${decayReg}`;
+    }
+
+    const castVal =
+      arg.kind === "TupleLiteral" && targetTypeNode.kind === "TupleType"
+        ? this.generateTupleLiteralForTarget(
+            arg as AST.TupleLiteralExpr,
+            targetTypeNode,
+          )
+        : this.emitCast(
+            this.generateExpression(arg),
+            srcType,
+            destType,
+            resolvedArgType,
+            targetTypeNode,
+          );
+    const extension = this.getCAbiParameterExtension(targetTypeNode);
+    return `${destType} ${extension}${castVal}`;
+  }
+
+  /**
    * Generate virtual method call through vtable
    */
   protected generateVirtualCall(
@@ -155,12 +348,14 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
     callExpr: AST.CallExpr,
     memberExpr: AST.MemberExpr,
     specDecl: AST.SpecDecl,
+    receiverType: AST.BasicTypeNode,
   ): string {
     return emitSpecMethodCall(
       this as unknown as SpecMethodCallHost,
       callExpr,
       memberExpr,
       specDecl,
+      receiverType,
     );
   }
 
@@ -207,7 +402,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
   protected handleCallOperatorOverload(expr: AST.CallExpr): string | null {
     if (!expr.operatorOverload) return null;
 
-    const method = expr.operatorOverload.methodDeclaration;
+    const { methodDeclaration: method, methodType } = expr.operatorOverload;
     // Use ordinary method lowering for specialization, ABI conversions, receiver
     // evaluation and void returns rather than a second, incomplete call path.
     return this.generateCall({
@@ -218,13 +413,31 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         kind: "Member",
         object: expr.callee,
         property: method.name,
-        resolvedType: method.resolvedType,
+        // The type of a bound method: without the receiver parameter.
+        resolvedType: {
+          kind: "LambdaType",
+          returnType: methodType.returnType,
+          paramTypes: methodType.paramTypes.slice(1),
+          declaration: method,
+          location: method.location,
+        } as AST.LambdaTypeNode,
         location: expr.callee.location,
       },
     });
   }
 
   protected generateCall(expr: AST.CallExpr): string {
+    // What an argument borrows ends with the statement.
+    const storesViews = this.storesViews;
+    this.storesViews = false;
+    try {
+      return this.lowerCall(expr);
+    } finally {
+      this.storesViews = storesViews;
+    }
+  }
+
+  private lowerCall(expr: AST.CallExpr): string {
     let calleeName = "";
     if (expr.callee.kind === "Identifier") {
       calleeName = (expr.callee as AST.IdentifierExpr).name;
@@ -422,6 +635,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
       callee = genExpr.base;
       genericArgs = genExpr.genericArgs;
     }
+
+    // A tuple element is a value, never a method: `pair.0(x)` calls the
+    // callable the element holds (BUG-929).
+    const isMethodCallee =
+      callee.kind === "Member" &&
+      callee.object.resolvedType?.kind !== "TupleType";
 
     if (callee.kind === "Identifier") {
       const ident = callee as AST.IdentifierExpr;
@@ -738,7 +957,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           funcName = decl.name;
         }
       }
-    } else if (callee.kind === "Member") {
+    } else if (isMethodCallee) {
       const memberExpr = callee as AST.MemberExpr;
       const objType = memberExpr.object.resolvedType;
 
@@ -798,17 +1017,19 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           expr.resolvedDeclaration.kind === "FunctionDecl"
         ) {
           const funcDecl = expr.resolvedDeclaration as AST.FunctionDecl;
-          const funcDeclType = funcDecl.resolvedType as AST.FunctionTypeNode;
-          funcName = this.getMangledName(funcDecl.name, funcDeclType);
-        } else if (
-          expr.resolvedType &&
-          expr.resolvedType.kind === "FunctionType"
-        ) {
-          // Fallback: use function name with type-based mangling
-          funcName = this.getMangledName(
-            memberExpr.property,
-            expr.resolvedType as AST.FunctionTypeNode,
-          );
+          if (funcDecl.genericParams.length > 0) {
+            funcName = this.resolveMonomorphizedFunction(funcDecl, genericArgs);
+            funcDecl.genericParams.forEach((param, index) =>
+              callSubstitutionMap.set(param.name, genericArgs[index]!),
+            );
+          } else {
+            funcName = this.getMangledName(
+              funcDecl.name,
+              funcDecl.resolvedType as AST.FunctionTypeNode,
+            );
+          }
+        } else if (expr.resolvedDeclaration?.kind === "Extern") {
+          funcName = expr.resolvedDeclaration.name;
         } else {
           funcName = memberExpr.property;
         }
@@ -819,18 +1040,19 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         let prefix: string | undefined;
 
         if (objType.kind === "BasicType") {
-          // Check if it is a Spec
-          let specDecl = this.specMap.get(objType.name);
-          if (
-            !specDecl &&
-            objType.resolvedDeclaration &&
-            objType.resolvedDeclaration.kind === "SpecDecl"
-          ) {
-            specDecl = objType.resolvedDeclaration as AST.SpecDecl;
-          }
-
+          // A type parameter may itself stand for a spec.
+          const receiverType = this.substituteType(
+            objType,
+            this.currentTypeMap,
+          ) as AST.BasicTypeNode;
+          const specDecl = this.getSpecDeclarationForType(receiverType);
           if (specDecl) {
-            return this.generateSpecMethodCall(expr, memberExpr, specDecl);
+            return this.generateSpecMethodCall(
+              expr,
+              memberExpr,
+              specDecl,
+              receiverType,
+            );
           }
 
           // Use resolved type name to handle monomorphization
@@ -1162,6 +1384,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
                   .join("_");
                 structName = `${inner.name}_${argNames}`;
                 prefix = structName;
+                // Instantiate the struct now: the owner lookup below reads
+                // the specialization, which a program that names it only in
+                // this call has not produced yet (BUG-950).
+                if (structDecl.kind === "StructDecl") {
+                  this.resolveMonomorphizedType(structDecl, substitutedArgs);
+                }
               }
             }
 
@@ -1174,27 +1402,48 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
               structName = ownerDecl.name;
               prefix = structName;
               let current = this.structMap.get(inner.name);
+              // Each parent's arguments are written in terms of the type
+              // parameters of the struct that lists it (`H<U> : G<U>`), so
+              // they are substituted level by level (BUG-950).
+              let levelMap = new Map<string, AST.TypeNode>();
+              current?.genericParams.forEach((param, index) => {
+                const arg = inner.genericArgs?.[index];
+                if (arg) {
+                  levelMap.set(
+                    param.name,
+                    this.substituteType(arg, this.currentTypeMap),
+                  );
+                }
+              });
               while (current) {
                 const parent = current.inheritanceList[0];
                 if (!parent || parent.kind !== "BasicType") break;
                 const template = this.structMap.get(parent.name);
                 if (!template) break;
+                const parentArgs = parent.genericArgs.map((arg) =>
+                  this.substituteType(arg, levelMap),
+                );
                 if (
                   template.genericParams.length > 0 &&
-                  this.resolveMonomorphizedType(
-                    template,
-                    parent.genericArgs,
-                  ).substring(8) === ownerDecl.name
+                  this.resolveMonomorphizedType(template, parentArgs).substring(
+                    8,
+                  ) === ownerDecl.name
                 ) {
                   contextMap ??= new Map();
                   template.genericParams.forEach((param, index) => {
-                    const arg = parent.genericArgs[index];
+                    const arg = parentArgs[index];
                     if (!arg) return;
                     contextMap!.set(param.name, arg);
                     callSubstitutionMap.set(param.name, arg);
                   });
                   break;
                 }
+                const nextMap = new Map<string, AST.TypeNode>();
+                template.genericParams.forEach((param, index) => {
+                  const arg = parentArgs[index];
+                  if (arg) nextMap.set(param.name, arg);
+                });
+                levelMap = nextMap;
                 current = template;
               }
             }
@@ -1323,7 +1572,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
       } else {
         callTarget = `@${funcName}`;
       }
-    } else if (callee.kind === "Member") {
+    } else if (isMethodCallee) {
       const memberExpr = callee as AST.MemberExpr;
       const objType = memberExpr.object.resolvedType as AST.BasicTypeNode;
       if (objType && objType.kind === "BasicType") {
@@ -1491,47 +1740,31 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         expr.location,
       );
     }
-    // The checker's callee type is already instantiated (`id<Wrap<T>>` has
-    // parameter `Wrap<T>`). Applying the call's map {T: Wrap<T>} to it again
-    // would give `Wrap<Wrap<T>>` when the callee's parameter is also named T
-    // (BUG-603), so the map is applied to the declared signature instead.
-    const calleeDeclaration = funcType?.declaration as
-      AST.FunctionDecl | undefined;
-    // A method's declared signature also lists `this`, which the call's type
-    // omits, so only free and static calls use it.
-    // Only when a type argument mentions one of the callee's own parameter
-    // names: other calls keep the checker's type, which also carries resolved
-    // array aliases (`select<Row>(grid, 2)` with `type Row = int[2]`).
-    const calleeParameterNames = new Set(
-      (calleeDeclaration?.genericParams ?? []).map((param) => param.name),
-    );
-    const declaredSignature =
-      !isInstanceCall &&
-      calleeDeclaration?.kind === "FunctionDecl" &&
-      calleeDeclaration.genericParams.length > 0 &&
-      calleeDeclaration.genericParams.every((param) =>
-        callSubstitutionMap.has(param.name),
-      ) &&
-      [...callSubstitutionMap.values()].some((argument) =>
-        typeMentionsName(argument, calleeParameterNames),
-      ) &&
-      calleeDeclaration.resolvedType?.kind === "FunctionType"
-        ? (calleeDeclaration.resolvedType as AST.FunctionTypeNode)
+    // The checker's callee type is already instantiated, in the names of the
+    // calling function (`id<Wrap<T>>` has parameter `Wrap<T>`), so only the
+    // caller's bindings apply to it. `callSubstitutionMap` binds the callee's
+    // parameters and is for types taken from its declaration: applied here it
+    // would give `Wrap<Wrap<T>>` when both name a parameter T (BUG-603).
+    const callerBindings = new Map(this.currentTypeMap);
+    const receiver =
+      isInstanceCall && callee.kind === "Member"
+        ? callee.object.resolvedType
         : undefined;
-    const signature: AST.FunctionTypeNode = declaredSignature ?? funcType;
-
     if (
-      funcType.declaration &&
-      (funcType.declaration as any).kind === "SpecMethod"
+      receiver &&
+      (funcType.declaration as AST.ASTNode | undefined)?.kind === "SpecMethod"
     ) {
-      if (isInstanceCall) {
-        const memberExpr = callee as AST.MemberExpr;
-        const objType = memberExpr.object.resolvedType;
-        if (objType) {
-          callSubstitutionMap.set("Self", objType);
-        }
-      }
+      const self = this.substituteType(receiver, this.currentTypeMap);
+      callerBindings.set("Self", self);
+      callSubstitutionMap.set("Self", self);
     }
+    const signature =
+      callerBindings.size > 0
+        ? (this.substituteType(
+            funcType,
+            callerBindings,
+          ) as AST.FunctionTypeNode)
+        : funcType;
 
     // Try to find the actual method declaration in the owner struct (for inheritance)
     let targetMethodDecl: AST.FunctionDecl | undefined;
@@ -1563,9 +1796,11 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
 
     const generateArg = (arg: AST.Expression, i: number): string => {
       let targetTypeNode: AST.TypeNode | undefined;
+      // The receiver's type comes from the declaration.
+      const isReceiver = isInstanceCall && i === 0;
 
       if (isInstanceCall) {
-        if (i === 0) {
+        if (isReceiver) {
           if (targetMethodDecl && targetMethodDecl.params.length > 0) {
             targetTypeNode = targetMethodDecl.params[0]!.type;
           } else if (
@@ -1585,131 +1820,19 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
 
       if (targetTypeNode) {
         // Apply substitution
-        if (callSubstitutionMap.size > 0) {
+        if (isReceiver && callSubstitutionMap.size > 0) {
           targetTypeNode = this.substituteType(
             targetTypeNode,
             callSubstitutionMap,
           );
         }
 
-        const destType = this.resolveType(targetTypeNode);
-
-        // Treat function identifiers as FunctionType even if TypeChecker resolved them to BasicType (e.g. implicitly)
-        let resolvedArgType = arg.resolvedType!;
-
-        if (
-          arg.kind === "Identifier" &&
-          arg.resolvedDeclaration &&
-          arg.resolvedDeclaration.kind === "FunctionDecl"
-        ) {
-          const fnDecl = arg.resolvedDeclaration as AST.FunctionDecl;
-          resolvedArgType = {
-            kind: "FunctionType",
-            returnType: fnDecl.returnType,
-            paramTypes: fnDecl.params.map((p) => p.type),
-            declaration: fnDecl,
-            isVariadic: false,
-            location: arg.location,
-          };
-        }
-
-        const srcType = this.resolveType(resolvedArgType);
-
-        if (
-          targetTypeNode &&
-          targetTypeNode.kind === "LambdaType" &&
-          resolvedArgType.kind === "FunctionType"
-        ) {
-          const val = this.generateExpression(arg);
-          const adapted = this.emitCast(
-            val,
-            srcType,
-            destType,
-            resolvedArgType,
-            targetTypeNode,
-          );
-          return `${destType} ${adapted}`;
-        }
-
-        const conversion = lowerImplicitConversion(
-          targetTypeNode,
-          resolvedArgType,
-        );
-
-        if (
-          conversion.kind === "array-to-slice" &&
-          this.isSliceTypeNode(targetTypeNode) &&
-          this.isFixedArrayTypeNode(resolvedArgType)
-        ) {
-          let sliceVal: string;
-          try {
-            const sourceAddr = this.generateAddress(arg);
-            sliceVal = this.emitSliceFromArrayAddress(
-              sourceAddr,
-              resolvedArgType,
-              targetTypeNode,
-            );
-          } catch {
-            const val = this.generateExpression(arg);
-            sliceVal = this.emitSliceFromArrayValue(
-              val,
-              resolvedArgType,
-              targetTypeNode,
-            );
-          }
-          return `${destType} ${sliceVal}`;
-        }
-
-        // Check for Struct* -> Spec* cast
-        if (targetTypeNode.kind === "BasicType") {
-          let specDecl = this.specMap.get(targetTypeNode.name);
-          if (
-            !specDecl &&
-            targetTypeNode.resolvedDeclaration &&
-            targetTypeNode.resolvedDeclaration.kind === "SpecDecl"
-          ) {
-            specDecl = targetTypeNode.resolvedDeclaration as AST.SpecDecl;
-          }
-
-          if (specDecl) {
-            // It is a spec!
-            // Check if arg is a struct pointer
-            const argType = resolvedArgType;
-            if (argType.kind === "BasicType" && argType.pointerDepth === 1) {
-              // Check if it's a struct
-              let structDecl = this.structMap.get(argType.name);
-              if (
-                !structDecl &&
-                argType.resolvedDeclaration &&
-                argType.resolvedDeclaration.kind === "StructDecl"
-              ) {
-                structDecl = argType.resolvedDeclaration as AST.StructDecl;
-              }
-
-              if (structDecl) {
-                // Generate fat pointer
-                const structType = { ...argType, pointerDepth: 0 };
-                const srcVal = this.generateExpression(arg);
-                const pair = this.emitSpecFatPointer(
-                  srcVal,
-                  srcType,
-                  structType,
-                  targetTypeNode,
-                  specDecl,
-                );
-                return `{ i8*, i8* } ${pair}`;
-              }
-            }
-          }
-        }
-
         // Handle 'this' pointer cast for inherited methods
-        if (
-          isInstanceCall &&
-          i === 0 &&
-          targetThisType &&
-          srcType !== targetThisType
-        ) {
+        const castReceiver = (
+          srcType: string,
+          destType: string,
+        ): string | undefined => {
+          if (!targetThisType || srcType === targetThisType) return undefined;
           // Check if we are casting a primitive to its wrapper struct
           // e.g. i32 -> %struct.Int*
           let wrapperStructName = "";
@@ -1843,6 +1966,10 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
                 srcType,
               );
               this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
+              // A value receiver is handed over instead of borrowed.
+              if (destType === targetThisType) {
+                this.adoptTemporary(spill, val, arg.resolvedType);
+              }
               ptrVal = spill;
               ptrType = srcType + "*";
             }
@@ -1866,73 +1993,13 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           }
           // Fallback: return casted pointer (might be wrong if types don't match, but better than nothing)
           return `${targetThisType} ${castReg}`;
-        }
+        };
 
-        // Optimize for L-values passing to pointer: take address directly (T -> *T)
-        if (destType === srcType + "*") {
-          try {
-            const addr = this.generateAddress(arg as any);
-            return `${destType} ${addr}`;
-          } catch {
-            // R-value passed where pointer expected: spill to stack
-            const val = this.generateExpression(arg);
-            const spill = this.allocateStack(
-              `arg_spill_${this.labelCount++}`,
-              srcType,
-            );
-            this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
-            return `${destType} ${spill}`;
-          }
-        }
-
-        if (
-          srcType.startsWith("[") &&
-          !srcType.endsWith("*") &&
-          destType.endsWith("*")
-        ) {
-          if (
-            arg.kind === "Identifier" ||
-            arg.kind === "Member" ||
-            arg.kind === "Index"
-          ) {
-            const addr = this.generateAddress(arg as any);
-
-            const decayReg = this.newRegister();
-            this.emit(
-              `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${addr}, i64 0, i64 0`,
-            );
-            return `${destType} ${decayReg}`;
-          }
-          // Handle R-value arrays (ArrayLiteral) by spilling to stack
-          const val = this.generateExpression(arg);
-          const spill = this.allocateStack(
-            `array_lit_${this.labelCount++}`,
-            srcType,
-          );
-          this.emit(`  store ${srcType} ${val}, ${srcType}* ${spill}`);
-
-          const decayReg = this.newRegister();
-          this.emit(
-            `  ${decayReg} = getelementptr inbounds ${srcType}, ${srcType}* ${spill}, i64 0, i64 0`,
-          );
-          return `${destType} ${decayReg}`;
-        }
-
-        const castVal =
-          arg.kind === "TupleLiteral" && targetTypeNode.kind === "TupleType"
-            ? this.generateTupleLiteralForTarget(
-                arg as AST.TupleLiteralExpr,
-                targetTypeNode,
-              )
-            : this.emitCast(
-                this.generateExpression(arg),
-                srcType,
-                destType,
-                resolvedArgType,
-                targetTypeNode,
-              );
-        const extension = this.getCAbiParameterExtension(targetTypeNode);
-        return `${destType} ${extension}${castVal}`;
+        return this.generateArgument(
+          arg,
+          targetTypeNode,
+          isReceiver ? castReceiver : undefined,
+        );
       }
 
       const isExternVariadic =
@@ -2035,7 +2102,12 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
       const fixedArgs = argsToGenerate.slice(0, fixedCount);
       const varArgs = argsToGenerate.slice(fixedCount);
 
-      const fixedArgStrs = fixedArgs.map((arg, i) => generateArg(arg, i));
+      const held: AST.TemporaryCleanupStmt[] = [];
+      const fixedArgStrs = fixedArgs.map((arg, i) => {
+        const lowered = generateArg(arg, i);
+        this.holdUnowned(held, argsToGenerate, i);
+        return lowered;
+      });
 
       // Determine if homogeneous
       let isHomogeneous = false;
@@ -2074,6 +2146,8 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
 
         const val = this.generateExpression(arg);
         const srcType = this.resolveType(arg.resolvedType!);
+        // The callee reads variadic arguments from this frame's array.
+        this.spillUnowned(val, arg.resolvedType);
 
         if (!isHomogeneous) {
           const anyVal = this.generateAnyConstruction(
@@ -2116,12 +2190,21 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         `  ${anyPtr} = getelementptr inbounds ${arrayType}, ${arrayType}* ${arrayPtr}, i32 0, i32 0`,
       );
 
+      this.releaseHeld(held);
       fixedArgStrs.push(`${elementType}* ${anyPtr}`);
       fixedArgStrs.push(`i64 ${count}`);
 
       args = fixedArgStrs.join(", ");
     } else {
-      args = argsToGenerate.map((arg, i) => generateArg(arg, i)).join(", ");
+      const held: AST.TemporaryCleanupStmt[] = [];
+      args = argsToGenerate
+        .map((arg, i) => {
+          const lowered = generateArg(arg, i);
+          this.holdUnowned(held, argsToGenerate, i);
+          return lowered;
+        })
+        .join(", ");
+      this.releaseHeld(held);
     }
 
     if (
@@ -2219,12 +2302,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
         }
 
         paramTypes.push(
-          ...signature.paramTypes.map((t, _i) => {
-            let resolved = t;
-            if (callSubstitutionMap.size > 0) {
-              resolved = this.substituteType(t, callSubstitutionMap);
-            }
-
+          ...signature.paramTypes.map((resolved) => {
             if (
               resolved.kind === "BasicType" &&
               resolved.genericArgs.length > 0
@@ -2254,10 +2332,7 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
           }),
         );
 
-        const substitutedRet =
-          callSubstitutionMap.size > 0
-            ? this.substituteType(signature.returnType, callSubstitutionMap)
-            : funcType.returnType;
+        const substitutedRet = signature.returnType;
 
         let retTypeStr: string;
         if (
@@ -2468,26 +2543,5 @@ export abstract class CallExpressionGenerator extends BinaryExpressionGenerator 
     this.definedFunctions.add(lowered.wrapperName);
     this.cAbiWrappers.set(decl.name, lowered.wrapperName);
     return lowered.wrapperName;
-  }
-}
-
-/** Whether `type` names any of `names`, at any depth. */
-function typeMentionsName(type: AST.TypeNode, names: Set<string>): boolean {
-  switch (type.kind) {
-    case "BasicType":
-      return (
-        names.has(type.name) ||
-        type.genericArgs.some((argument) => typeMentionsName(argument, names))
-      );
-    case "TupleType":
-      return type.types.some((element) => typeMentionsName(element, names));
-    case "FunctionType":
-    case "LambdaType":
-      return (
-        typeMentionsName(type.returnType, names) ||
-        type.paramTypes.some((param) => typeMentionsName(param, names))
-      );
-    default:
-      return false;
   }
 }

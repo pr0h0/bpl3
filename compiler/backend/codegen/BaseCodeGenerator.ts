@@ -27,6 +27,8 @@ export interface CodegenScope {
   isFunction: boolean;
   isSwitch?: boolean;
   previousExceptionFrame?: string;
+  /** A declaration keeps a view of a temporary: its block cleans up. */
+  outlivesStatement?: boolean;
 }
 
 /**
@@ -277,6 +279,42 @@ export class BaseCodeGenerator {
   protected thunks: Set<string> = new Set();
   protected loopStack: { continueLabel: string; breakLabel: string }[] = [];
   protected scopeStack: CodegenScope[] = [];
+
+  /** Values in registers that own a destructor and have no owner yet. */
+  protected unownedValues = new Set<string>();
+  /** The newest of them, with the expression that produced it. */
+  protected newestUnowned?: {
+    expr: AST.Expression;
+    value: string;
+    type: AST.TypeNode;
+  };
+  /** True while generating a value that a variable will keep. */
+  protected storesViews = false;
+
+  /**
+   * `value` was spilled to `address` to be borrowed. If it is a fresh owning
+   * value, nothing else will destroy it, so its statement has to.
+   */
+  protected adoptTemporary(
+    _address: string,
+    _value: string,
+    _type: AST.TypeNode | undefined,
+    _isView = false,
+  ): void {}
+
+  /**
+   * The operand at `index` was evaluated and its new owner takes it once the
+   * operands after it are. If it owns a destructor and one of those can throw,
+   * it is kept as a temporary until `releaseHeld(held)`.
+   */
+  protected holdUnowned(
+    _held: AST.TemporaryCleanupStmt[],
+    _operands: readonly AST.Expression[],
+    _index: number,
+  ): void {}
+
+  /** The held operands now belong to the value or call that uses them. */
+  protected releaseHeld(_held: readonly AST.TemporaryCleanupStmt[]): void {}
   protected declaredFunctions: Set<string> = new Set();
   // The LLVM signature each external symbol was first declared with. A module
   // only sees its own `extern` line, so two modules can describe the same C
@@ -314,7 +352,7 @@ export class BaseCodeGenerator {
   /**
    * True while emitting a function marked `@[nsw]`: signed integer `+`, `-`,
    * `*`, `<<`, `++`, `--` and negation carry LLVM `nsw`, so overflow there is
-   * undefined instead of wrapping (BUG-828).
+   * undefined instead of wrapping (BUG-967).
    */
   protected currentFunctionNoSignedWrap = false;
 
@@ -343,6 +381,8 @@ export class BaseCodeGenerator {
   protected enumDeclMap: Map<string, AST.EnumDecl> = new Map(); // Track enum declarations
   protected enumDataSizes: Map<string, number> = new Map(); // Track enum data array sizes
   protected definedFunctions: Set<string> = new Set(); // Track functions defined in the current module
+  /** Source file of each generated function and global, by symbol name. */
+  readonly definitionFiles = new Map<string, string>();
   protected emittedFunctions: Set<string> = new Set(); // Track functions actually emitted to LLVM
   protected typeAliasMap: Map<string, AST.TypeAliasDecl> = new Map(); // Track type aliases
   protected vtableLayouts: Map<string, string[]> = new Map(); // StructName -> [MethodName]
@@ -373,7 +413,8 @@ export class BaseCodeGenerator {
       this.stringLiterals.set(content, varName);
     }
     const varName = this.stringLiterals.get(content)!;
-    const len = content.length + 1;
+    // The constant holds UTF-8 bytes (BUG-118); reference it with the same type.
+    const len = this.getUtf8ByteLength(content) + 1;
     return `getelementptr inbounds ([${len} x i8], [${len} x i8]* ${varName}, i64 0, i64 0)`;
   }
 
@@ -414,6 +455,8 @@ export class BaseCodeGenerator {
   }
 
   protected currentSubprogramId: number = -1;
+  /** The function, or the block inside it, that new locations belong to. */
+  protected currentDebugScopeId: number = -1;
   protected currentFunctionDebugLocation: SourceLocation | null = null;
 
   // setjmp/longjmp adds a return path that ordinary LLVM control flow cannot
@@ -449,7 +492,7 @@ export class BaseCodeGenerator {
         ? this.debugInfoGenerator.createLocation(
             location.startLine,
             location.startColumn || 0,
-            this.currentSubprogramId,
+            this.currentDebugScopeId,
           )
         : -1;
 
@@ -956,7 +999,7 @@ export class BaseCodeGenerator {
       );
     }
     const msgVar = this.stringLiterals.get(msg)!;
-    const msgLen = msg.length + 1;
+    const msgLen = this.getUtf8ByteLength(msg) + 1;
 
     this.emit(
       `  call void @__bpl_write_stderr(i8* getelementptr inbounds ([${msgLen} x i8], [${msgLen} x i8]* ${msgVar}, i64 0, i64 0))`,

@@ -57,7 +57,7 @@ export class DebugInfoGenerator {
   private fileNodes: Map<string, number> = new Map(); // filePath -> node ID
   private subprograms: number[] = [];
   private compileUnitId: number = -1;
-  private typeCache: Map<string, number> = new Map();
+  private uniqueNodes: Map<string, number> = new Map();
   private locationCache: Map<string, number> = new Map();
 
   constructor(
@@ -71,7 +71,7 @@ export class DebugInfoGenerator {
     this.fileNodes.clear();
     this.subprograms = [];
     this.compileUnitId = -1;
-    this.typeCache.clear();
+    this.uniqueNodes.clear();
     this.locationCache.clear();
   }
 
@@ -83,6 +83,24 @@ export class DebugInfoGenerator {
     const id = this.getNextId();
     this.metadataNodes.set(id, content);
     return id;
+  }
+
+  /** The node with this content, added unless it already exists. */
+  public uniqueNode(content: string): number {
+    const existing = this.uniqueNodes.get(content);
+    if (existing !== undefined) return existing;
+    const id = this.addNode(content);
+    this.uniqueNodes.set(content, id);
+    return id;
+  }
+
+  /** An id for a node that other nodes refer to before it is complete. */
+  public reserveNode(): number {
+    return this.addNode("!{}");
+  }
+
+  public setNode(id: number, content: string): void {
+    this.metadataNodes.set(id, content);
   }
 
   public getFileNodeId(filePath: string): number {
@@ -129,6 +147,18 @@ export class DebugInfoGenerator {
     return id;
   }
 
+  /** A block with variables of its own inside a function or another block. */
+  public createLexicalBlock(
+    scopeId: number,
+    fileId: number,
+    line: number,
+    column: number,
+  ): number {
+    return this.addNode(
+      `distinct !DILexicalBlock(scope: !${scopeId}, file: !${fileId}, line: ${line}, column: ${column})`,
+    );
+  }
+
   public createSubroutineType(
     returnTypeId: number,
     paramTypeIds: number[],
@@ -162,107 +192,6 @@ export class DebugInfoGenerator {
     return id;
   }
 
-  public createBasicType(
-    name: string,
-    sizeInBits: number,
-    encoding: number,
-  ): number {
-    // !4 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
-    const key = `basic:${name}:${encoding}`;
-    if (this.typeCache.has(key)) return this.typeCache.get(key)!;
-
-    const content = `!DIBasicType(name: "${name}", size: ${sizeInBits}, encoding: ${encoding})`;
-    const id = this.addNode(content);
-    this.typeCache.set(key, id);
-    return id;
-  }
-
-  public createPointerType(pointeeTypeId: number, sizeInBits = 64): number {
-    // !5 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !4, size: 64)
-    const key = `ptr:${pointeeTypeId}:${sizeInBits}`;
-    if (this.typeCache.has(key)) return this.typeCache.get(key)!;
-
-    const baseType = pointeeTypeId === 0 ? "null" : `!${pointeeTypeId}`;
-    const content = `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${baseType}, size: ${sizeInBits})`;
-    const id = this.addNode(content);
-    this.typeCache.set(key, id);
-    return id;
-  }
-
-  public createForwardDecl(
-    tag: string,
-    name: string,
-    fileId: number,
-    line: number,
-  ): number {
-    const key = `struct:${name}`;
-    if (this.typeCache.has(key)) return this.typeCache.get(key)!;
-
-    const content = `!DICompositeType(tag: ${tag}, name: "${name}", file: !${fileId}, line: ${line}, flags: DIFlagFwdDecl)`;
-    const id = this.addNode(content);
-    this.typeCache.set(key, id);
-    return id;
-  }
-
-  public createStructType(
-    name: string,
-    sizeInBits: number,
-    fileId: number,
-    line: number,
-    elements: number[],
-    force: boolean = false,
-  ): number {
-    // !6 = !DICompositeType(tag: DW_TAG_structure_type, name: "Point", file: !1, line: 10, size: 128, elements: !7)
-    const key = `struct:${name}`;
-    if (!force && this.typeCache.has(key)) return this.typeCache.get(key)!;
-
-    const elementsId = this.addNode(
-      `!{${elements.map((e) => "!" + e).join(", ")}}`,
-    );
-    const content = `!DICompositeType(tag: DW_TAG_structure_type, name: "${name}", file: !${fileId}, line: ${line}, size: ${sizeInBits}, elements: !${elementsId})`;
-    const id = this.addNode(content);
-    this.typeCache.set(key, id);
-    return id;
-  }
-
-  public createArrayType(
-    size: number,
-    elementTypeId: number,
-    sizeInBits: number,
-    alignInBits: number,
-  ): number {
-    // !10 = !DICompositeType(tag: DW_TAG_array_type, baseType: !4, size: 160, elements: !11)
-    // !11 = !{!12}
-    // !12 = !DISubrange(count: 5)
-
-    const key = `array:${size}:${elementTypeId}`;
-    if (this.typeCache.has(key)) return this.typeCache.get(key)!;
-
-    const subrangeId = this.addNode(`!DISubrange(count: ${size})`);
-    const elementsId = this.addNode(`!{!${subrangeId}}`);
-
-    const baseType = elementTypeId === 0 ? "null" : `!${elementTypeId}`;
-    const content = `!DICompositeType(tag: DW_TAG_array_type, baseType: ${baseType}, size: ${sizeInBits}, align: ${alignInBits}, elements: !${elementsId})`;
-
-    const id = this.addNode(content);
-    this.typeCache.set(key, id);
-    return id;
-  }
-
-  public createMemberType(
-    name: string,
-    fileId: number,
-    line: number,
-    sizeInBits: number,
-    offsetInBits: number,
-    baseTypeId: number,
-  ): number {
-    // !8 = !DIDerivedType(tag: DW_TAG_member, name: "x", file: !1, line: 11, baseType: !4, size: 32, offset: 0)
-    const baseType = baseTypeId === 0 ? "null" : `!${baseTypeId}`;
-    const content = `!DIDerivedType(tag: DW_TAG_member, name: "${name}", file: !${fileId}, line: ${line}, baseType: ${baseType}, size: ${sizeInBits}, offset: ${offsetInBits})`;
-    return this.addNode(content);
-  }
-
   public createGlobalVariable(options: {
     name: string;
     linkageName: string;
@@ -285,39 +214,21 @@ export class DebugInfoGenerator {
     return this.addNode(exprContent);
   }
 
-  public createAutoVariable(
-    name: string,
-    fileId: number,
-    line: number,
-    typeId: number,
-    scopeId: number,
-  ): number {
-    // !12 = !DILocalVariable(name: "a", scope: !5, file: !1, line: 2, type: !4)
+  /** A local variable, or a parameter when it has an argument number. */
+  public createLocalVariable(options: {
+    name: string;
+    argument?: number;
+    fileId: number;
+    line: number;
+    typeId: number;
+    scopeId: number;
+  }): number {
+    const { name, argument, fileId, line, typeId, scopeId } = options;
     const type = typeId === 0 ? "null" : `!${typeId}`;
-    const content = `!DILocalVariable(name: "${name}", scope: !${scopeId}, file: !${fileId}, line: ${line}, type: ${type})`;
-    return this.addNode(content);
-  }
-
-  public createParameterVariable(
-    name: string,
-    argIndex: number,
-    fileId: number,
-    line: number,
-    typeId: number,
-    scopeId: number,
-  ): number {
-    // !13 = !DILocalVariable(name: "p", arg: 1, scope: !5, file: !1, line: 1, type: !4)
-    const type = typeId === 0 ? "null" : `!${typeId}`;
-    const content = `!DILocalVariable(name: "${name}", arg: ${argIndex}, scope: !${scopeId}, file: !${fileId}, line: ${line}, type: ${type})`;
-    return this.addNode(content);
-  }
-
-  public hasType(key: string): boolean {
-    return this.typeCache.has(key);
-  }
-
-  public getType(key: string): number | undefined {
-    return this.typeCache.get(key);
+    const arg = argument === undefined ? "" : ` arg: ${argument},`;
+    return this.addNode(
+      `!DILocalVariable(name: "${name}",${arg} scope: !${scopeId}, file: !${fileId}, line: ${line}, type: ${type})`,
+    );
   }
 
   public generateMetadataOutput(): string[] {

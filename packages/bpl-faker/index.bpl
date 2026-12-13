@@ -1,0 +1,506 @@
+# Fake data in the spirit of FakerPHP (en_US), as Laravel's fake() and model
+# factories use it: names, lorem text, emails, user names, UUIDs, patterns
+# (numerify/lexify/bothify), random elements, numbers, dates, unique()
+# values and seeding for repeatable output.
+
+import [Array] from "std/array.bpl";
+import [DateTime] from "std/date.bpl";
+import [Rand] from "std/rand.bpl";
+import [String] from "std/string.bpl";
+import [StringBuilder] from "std/string_builder.bpl";
+import free, strcmp, strlen from "std/c.bpl";
+
+extern time(ptr: *long) ret long;
+
+export [Faker];
+
+global FAKER_FIRST_NAMES: string[40] = ["James", "Mary", "John", "Patricia", "Robert", "Jennifer", "Michael", "Linda", "William", "Elizabeth", "David", "Barbara", "Richard", "Susan", "Joseph", "Jessica", "Thomas", "Sarah", "Charles", "Karen", "Christopher", "Nancy", "Daniel", "Lisa", "Matthew", "Betty", "Anthony", "Margaret", "Mark", "Sandra", "Donald", "Ashley", "Steven", "Kimberly", "Paul", "Emily", "Andrew", "Donna", "Joshua", "Michelle"];
+global FAKER_LAST_NAMES: string[40] = ["Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia", "Miller", "Davis", "Rodriguez", "Martinez", "Hernandez", "Lopez", "Gonzalez", "Wilson", "Anderson", "Thomas", "Taylor", "Moore", "Jackson", "Martin", "Lee", "Perez", "Thompson", "White", "Harris", "Sanchez", "Clark", "Ramirez", "Lewis", "Robinson", "Walker", "Young", "Allen", "King", "Wright", "Scott", "Torres", "Nguyen", "Hill", "Flores"];
+global FAKER_WORDS: string[64] = ["alias", "consequatur", "aut", "perferendis", "sit", "voluptatem", "accusantium", "doloremque", "aperiam", "eaque", "ipsa", "quae", "ab", "illo", "inventore", "veritatis", "et", "quasi", "architecto", "beatae", "vitae", "dicta", "sunt", "explicabo", "aspernatur", "odit", "fugit", "sed", "quia", "consequuntur", "magni", "dolores", "eos", "qui", "ratione", "sequi", "nesciunt", "neque", "dolorem", "ipsum", "dolor", "amet", "consectetur", "adipisci", "velit", "non", "numquam", "eius", "modi", "tempora", "incidunt", "ut", "labore", "dolore", "magnam", "aliquam", "quaerat", "enim", "minima", "veniam", "quis", "nostrum", "exercitationem", "ullam"];
+global FAKER_FREE_DOMAINS: string[3] = ["gmail.com", "yahoo.com", "hotmail.com"];
+global FAKER_SAFE_DOMAINS: string[3] = ["example.com", "example.net", "example.org"];
+
+global FAKE_FIRST_NAME: int = 1;
+global FAKE_LAST_NAME: int = 2;
+global FAKE_NAME: int = 3;
+global FAKE_WORD: int = 4;
+global FAKE_WORDS: int = 5;
+global FAKE_SENTENCE: int = 6;
+global FAKE_PARAGRAPH: int = 7;
+global FAKE_EMAIL: int = 8;
+global FAKE_SAFE_EMAIL: int = 9;
+global FAKE_USER_NAME: int = 10;
+global FAKE_UUID: int = 11;
+global FAKE_NUMERIFY: int = 12;
+global FAKE_LEXIFY: int = 13;
+global FAKE_BOTHIFY: int = 14;
+global FAKE_ELEMENT: int = 15;
+global FAKE_DATE: int = 16;
+global FAKE_DATE_TIME: int = 17;
+global FAKE_SLUG: int = 18;
+global FAKE_TEXT: int = 19;
+global FAKE_NUMBER: int = 20;
+
+global FAKER_MAX_RETRIES: int = 10000;
+
+# A fake-data generator. Generated text is owned by the Faker and stays
+# valid until destroy(), so callers can borrow it (bpl-laravel's factories
+# put it in SqlRow values). Seed it for repeatable output.
+struct Faker {
+    rng: Rand,
+    strings: Array<String>,
+    seen: Array<String>,
+    uniqueNext: bool,
+
+    frame new() ret Faker {
+        local now: long = 0;
+        time(&now);
+        return Faker.seeded(cast<ulong>(now));
+    }
+
+    # A Faker whose sequence is fixed by `seed`, as fake()->seed().
+    frame seeded(seed: ulong) ret Faker {
+        return Faker { rng: Rand.seed(seed), strings: Array<String>.new(16), seen: Array<String>.new(0), uniqueNext: false };
+    }
+
+    frame destroy(this: *Faker) {
+        loop (local i: int = 0; i < this.strings.len(); i = i + 1) {
+            this.strings.getRef(i).destroy();
+        }
+        this.strings.destroy();
+        this.resetUnique();
+        this.seen.destroy();
+    }
+
+    # Makes the next generator return a value it has not returned under
+    # unique() before, as fake()->unique(). Values are tracked per
+    # generator; a generator that runs out throws after 10000 retries.
+    frame unique(this: *Faker) ret *Faker {
+        this.uniqueNext = true;
+        return this;
+    }
+
+    # Forgets the values unique() has returned, as unique(reset: true).
+    frame resetUnique(this: *Faker) {
+        loop (local i: int = 0; i < this.seen.len(); i = i + 1) {
+            this.seen.getRef(i).destroy();
+        }
+        this.seen.clear();
+    }
+
+    # An integer in [min, max], both inclusive.
+    frame between(this: *Faker, min: long, max: long) ret long {
+        if (max <= min) {
+            return min;
+        }
+        return min + cast<long>(this.rng.nextBelow(cast<ulong>((max - min) + 1)));
+    }
+
+    frame pick(this: *Faker, count: int) ret int {
+        return cast<int>(this.between(0, cast<long>(count - 1)));
+    }
+
+    frame numberBetween(this: *Faker, min: long, max: long) ret long {
+        if (!this.uniqueNext) {
+            return this.between(min, max);
+        }
+        this.uniqueNext = false;
+        local key: StringBuilder = StringBuilder.new(24);
+        local owner: *StringBuilder = &key;
+        defer owner.destroy();
+        loop (local tries: int = 0; tries < FAKER_MAX_RETRIES; tries = tries + 1) {
+            local value: long = this.between(min, max);
+            key.clear();
+            key.appendChar(cast<char>(FAKE_NUMBER));
+            key.appendLong(value);
+            if (!this.wasSeen(key.toString())) {
+                this.seen.push(String.new(key.toString()));
+                return value;
+            }
+        }
+        throw "Maximum retries of 10000 reached without finding a unique value";
+    }
+
+    # A digit from 0 to 9.
+    frame randomDigit(this: *Faker) ret long {
+        return this.numberBetween(0, 9);
+    }
+
+    # A number with up to `digits` digits.
+    frame randomNumber(this: *Faker, digits: int) ret long {
+        local max: long = 1;
+        loop (local i: int = 0; i < digits; i = i + 1) {
+            max = max * 10;
+        }
+        return this.numberBetween(0, max - 1);
+    }
+
+    # A number in [min, max] rounded to `decimals` places.
+    frame randomFloat(this: *Faker, decimals: int, min: double, max: double) ret double {
+        local scale: double = 1.0;
+        loop (local i: int = 0; i < decimals; i = i + 1) {
+            scale = scale * 10.0;
+        }
+        local value: double = min + (cast<double>(this.rng.nextFloat()) * (max - min));
+        return cast<double>(cast<long>((value * scale) + 0.5)) / scale;
+    }
+
+    # True with the given percent chance, as boolean($chanceOfGettingTrue).
+    frame boolean(this: *Faker, chance: int) ret bool {
+        return this.between(1, 100) <= cast<long>(chance);
+    }
+
+    frame firstName(this: *Faker) ret string {
+        return this.generate(FAKE_FIRST_NAME, 0, nullptr);
+    }
+
+    frame lastName(this: *Faker) ret string {
+        return this.generate(FAKE_LAST_NAME, 0, nullptr);
+    }
+
+    frame name(this: *Faker) ret string {
+        return this.generate(FAKE_NAME, 0, nullptr);
+    }
+
+    frame word(this: *Faker) ret string {
+        return this.generate(FAKE_WORD, 0, nullptr);
+    }
+
+    # `count` lorem words separated by spaces.
+    frame words(this: *Faker, count: int) ret string {
+        return this.generate(FAKE_WORDS, count, nullptr);
+    }
+
+    # A capitalized sentence of about `words` words ending in a period.
+    frame sentence(this: *Faker, words: int) ret string {
+        return this.generate(FAKE_SENTENCE, words, nullptr);
+    }
+
+    # About `sentences` sentences.
+    frame paragraph(this: *Faker, sentences: int) ret string {
+        return this.generate(FAKE_PARAGRAPH, sentences, nullptr);
+    }
+
+    # Sentences totalling at most `maxCharacters` characters (at least 5).
+    frame text(this: *Faker, maxCharacters: int) ret string {
+        return this.generate(FAKE_TEXT, maxCharacters, nullptr);
+    }
+
+    # Lowercase words joined by hyphens.
+    frame slug(this: *Faker, words: int) ret string {
+        return this.generate(FAKE_SLUG, words, nullptr);
+    }
+
+    frame email(this: *Faker) ret string {
+        return this.generate(FAKE_EMAIL, 0, nullptr);
+    }
+
+    # An address at example.com, example.net or example.org.
+    frame safeEmail(this: *Faker) ret string {
+        return this.generate(FAKE_SAFE_EMAIL, 0, nullptr);
+    }
+
+    frame userName(this: *Faker) ret string {
+        return this.generate(FAKE_USER_NAME, 0, nullptr);
+    }
+
+    # A random version 4 UUID.
+    frame uuid(this: *Faker) ret string {
+        return this.generate(FAKE_UUID, 0, nullptr);
+    }
+
+    # Replaces each '#' with a digit, as numerify("###-####").
+    frame numerify(this: *Faker, pattern: string) ret string {
+        return this.generate(FAKE_NUMERIFY, 0, pattern);
+    }
+
+    # Replaces each '?' with a lowercase letter.
+    frame lexify(this: *Faker, pattern: string) ret string {
+        return this.generate(FAKE_LEXIFY, 0, pattern);
+    }
+
+    # Applies numerify and lexify.
+    frame bothify(this: *Faker, pattern: string) ret string {
+        return this.generate(FAKE_BOTHIFY, 0, pattern);
+    }
+
+    frame phoneNumber(this: *Faker) ret string {
+        return this.generate(FAKE_NUMERIFY, 0, "###-###-####");
+    }
+
+    # One element of a comma-separated list, as randomElement([...]).
+    frame randomElement(this: *Faker, choices: string) ret string {
+        return this.generate(FAKE_ELEMENT, 0, choices);
+    }
+
+    # A date between 1970-01-01 and today as "Y-m-d".
+    frame date(this: *Faker) ret string {
+        return this.generate(FAKE_DATE, 0, nullptr);
+    }
+
+    # A date and time between 1970 and now as "Y-m-d H:i:s".
+    frame dateTime(this: *Faker) ret string {
+        return this.generate(FAKE_DATE_TIME, 0, nullptr);
+    }
+
+    frame wasSeen(this: *Faker, key: string) ret bool {
+        loop (local i: int = 0; i < this.seen.len(); i = i + 1) {
+            if (strcmp(this.seen.getRef(i).data, key) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    # Produces a value of `kind`, retrying under unique(), and keeps it.
+    frame generate(this: *Faker, kind: int, count: int, pattern: string) ret string {
+        local unique: bool = this.uniqueNext;
+        this.uniqueNext = false;
+        local out: StringBuilder = StringBuilder.new(32);
+        local owner: *StringBuilder = &out;
+        defer owner.destroy();
+        local key: StringBuilder = StringBuilder.new(32);
+        local keyOwner: *StringBuilder = &key;
+        defer keyOwner.destroy();
+        loop (local tries: int = 0; tries < FAKER_MAX_RETRIES; tries = tries + 1) {
+            out.clear();
+            this.produce(&out, kind, count, pattern);
+            if (!unique) {
+                return this.keep(out.toString());
+            }
+            key.clear();
+            key.appendChar(cast<char>(kind));
+            key.append(out.toString());
+            if (!this.wasSeen(key.toString())) {
+                this.seen.push(String.new(key.toString()));
+                return this.keep(out.toString());
+            }
+        }
+        throw "Maximum retries of 10000 reached without finding a unique value";
+    }
+
+    frame keep(this: *Faker, text: string) ret string {
+        this.strings.push(String.new(text));
+        return this.strings.getRef(this.strings.len() - 1).data;
+    }
+
+    frame appendWords(this: *Faker, out: *StringBuilder, count: int, separator: char) {
+        loop (local i: int = 0; i < count; i = i + 1) {
+            if (i > 0) {
+                out.appendChar(separator);
+            }
+            out.append(FAKER_WORDS[this.pick(64)]);
+        }
+    }
+
+    # Faker varies sentence and paragraph lengths by up to 40 percent.
+    frame vary(this: *Faker, count: int) ret int {
+        if (count < 1) {
+            return 1;
+        }
+        return cast<int>((cast<long>(count) * this.between(60, 140)) / 100) + 1;
+    }
+
+    frame appendSentence(this: *Faker, out: *StringBuilder, words: int) {
+        local start: int = out.len();
+        this.appendWords(out, this.vary(words), ' ');
+        local text: string = out.toString();
+        if ((text[start] >= 'a') && (text[start] <= 'z')) {
+            text[start] = text[start] - cast<char>(32);
+        }
+        out.appendChar('.');
+    }
+
+    frame appendUserName(this: *Faker, out: *StringBuilder) {
+        local first: string = FAKER_FIRST_NAMES[this.pick(40)];
+        local last: string = FAKER_LAST_NAMES[this.pick(40)];
+        local format: int = this.pick(3);
+        if (format == 0) {
+            appendLower(out, last);
+            out.appendChar('.');
+            appendLower(out, first);
+        } else if (format == 1) {
+            appendLower(out, first);
+            out.appendChar('.');
+            appendLower(out, last);
+        } else {
+            appendLower(out, first);
+            out.appendLong(this.between(0, 99));
+        }
+    }
+
+    frame appendPattern(this: *Faker, out: *StringBuilder, pattern: string, digits: bool, letters: bool) {
+        if (pattern == nullptr) {
+            throw "Faker pattern must not be null";
+        }
+        loop (local i: int = 0; pattern[i] != 0; i = i + 1) {
+            if (digits && (pattern[i] == '#')) {
+                out.appendChar(cast<char>('0' + cast<char>(this.between(0, 9))));
+            } else if (letters && (pattern[i] == '?')) {
+                out.appendChar(cast<char>('a' + cast<char>(this.between(0, 25))));
+            } else {
+                out.appendChar(pattern[i]);
+            }
+        }
+    }
+
+    frame appendElement(this: *Faker, out: *StringBuilder, choices: string) {
+        if ((choices == nullptr) || (choices[0] == 0)) {
+            throw "randomElement needs at least one choice";
+        }
+        local count: int = 1;
+        loop (local i: int = 0; choices[i] != 0; i = i + 1) {
+            if (choices[i] == ',') {
+                count = count + 1;
+            }
+        }
+        local wanted: int = this.pick(count);
+        local index: int = 0;
+        loop (local i: int = 0; choices[i] != 0; i = i + 1) {
+            if (choices[i] == ',') {
+                index = index + 1;
+            } else if ((index == wanted) && ((choices[i] != ' ') || (out.len() > 0))) {
+                out.appendChar(choices[i]);
+            }
+        }
+    }
+
+    frame appendTimestamp(this: *Faker, out: *StringBuilder, withTime: bool) {
+        local now: long = 0;
+        time(&now);
+        local at: DateTime = DateTime.fromTimestamp(this.between(0, now));
+        local formatted: string = at.format();
+        local length: int = cast<int>(strlen(formatted));
+        if (!withTime) {
+            length = 10;
+        }
+        loop (local i: int = 0; i < length; i = i + 1) {
+            out.appendChar(formatted[i]);
+        }
+        free(formatted);
+    }
+
+    frame produce(this: *Faker, out: *StringBuilder, kind: int, count: int, pattern: string) {
+        if (kind == FAKE_FIRST_NAME) {
+            out.append(FAKER_FIRST_NAMES[this.pick(40)]);
+        } else if (kind == FAKE_LAST_NAME) {
+            out.append(FAKER_LAST_NAMES[this.pick(40)]);
+        } else if (kind == FAKE_NAME) {
+            out.append(FAKER_FIRST_NAMES[this.pick(40)]);
+            out.appendChar(' ');
+            out.append(FAKER_LAST_NAMES[this.pick(40)]);
+        } else if (kind == FAKE_WORD) {
+            this.appendWords(out, 1, ' ');
+        } else if (kind == FAKE_WORDS) {
+            this.appendWords(out, count, ' ');
+        } else if (kind == FAKE_SLUG) {
+            this.appendWords(out, this.vary(count), '-');
+        } else if (kind == FAKE_SENTENCE) {
+            this.appendSentence(out, count);
+        } else if (kind == FAKE_PARAGRAPH) {
+            local sentences: int = this.vary(count);
+            loop (local i: int = 0; i < sentences; i = i + 1) {
+                if (i > 0) {
+                    out.appendChar(' ');
+                }
+                this.appendSentence(out, 6);
+            }
+        } else if (kind == FAKE_TEXT) {
+            this.appendText(out, count);
+        } else if ((kind == FAKE_EMAIL) || (kind == FAKE_SAFE_EMAIL)) {
+            this.appendUserName(out);
+            out.appendChar('@');
+            if (kind == FAKE_EMAIL) {
+                out.append(FAKER_FREE_DOMAINS[this.pick(3)]);
+            } else {
+                out.append(FAKER_SAFE_DOMAINS[this.pick(3)]);
+            }
+        } else if (kind == FAKE_USER_NAME) {
+            this.appendUserName(out);
+        } else if (kind == FAKE_UUID) {
+            this.appendUuid(out);
+        } else if (kind == FAKE_NUMERIFY) {
+            this.appendPattern(out, pattern, true, false);
+        } else if (kind == FAKE_LEXIFY) {
+            this.appendPattern(out, pattern, false, true);
+        } else if (kind == FAKE_BOTHIFY) {
+            this.appendPattern(out, pattern, true, true);
+        } else if (kind == FAKE_ELEMENT) {
+            this.appendElement(out, pattern);
+        } else if (kind == FAKE_DATE) {
+            this.appendTimestamp(out, false);
+        } else {
+            this.appendTimestamp(out, true);
+        }
+    }
+
+    # Whole sentences that fit `maxCharacters`, as Faker's text(); below 25
+    # characters it uses words instead.
+    frame appendText(this: *Faker, out: *StringBuilder, maxCharacters: int) {
+        if (maxCharacters < 5) {
+            throw "text() can only generate text of at least 5 characters";
+        }
+        local piece: StringBuilder = StringBuilder.new(64);
+        local owner: *StringBuilder = &piece;
+        defer owner.destroy();
+        loop {
+            piece.clear();
+            if (maxCharacters < 25) {
+                this.appendWords(&piece, 1, ' ');
+            } else {
+                this.appendSentence(&piece, 6);
+            }
+            local extra: int = piece.len();
+            if (out.len() > 0) {
+                extra = extra + 1;
+            }
+            if ((out.len() + extra) > (maxCharacters - 1)) {
+                if (out.len() == 0) {
+                    # A single piece longer than the limit is cut to fit.
+                    local text: string = piece.toString();
+                    loop (local i: int = 0; i < (maxCharacters - 1); i = i + 1) {
+                        out.appendChar(text[i]);
+                    }
+                }
+                break;
+            }
+            if (out.len() > 0) {
+                out.appendChar(' ');
+            }
+            out.append(piece.toString());
+        }
+        if (maxCharacters < 25) {
+            local text: string = out.toString();
+            if ((text[0] >= 'a') && (text[0] <= 'z')) {
+                text[0] = text[0] - cast<char>(32);
+            }
+            out.appendChar('.');
+        }
+    }
+
+    frame appendUuid(this: *Faker, out: *StringBuilder) {
+        local hex: string = "0123456789abcdef";
+        loop (local i: int = 0; i < 32; i = i + 1) {
+            if ((i == 8) || (i == 12) || (i == 16) || (i == 20)) {
+                out.appendChar('-');
+            }
+            local digit: int = this.pick(16);
+            if (i == 12) {
+                digit = 4;
+            } else if (i == 16) {
+                digit = 8 + (digit & 3);
+            }
+            out.appendChar(hex[digit]);
+        }
+    }
+}
+
+frame appendLower(out: *StringBuilder, text: string) {
+    loop (local i: int = 0; text[i] != 0; i = i + 1) {
+        local ch: char = text[i];
+        if ((ch >= 'A') && (ch <= 'Z')) {
+            ch = ch + cast<char>(32);
+        }
+        out.appendChar(ch);
+    }
+}

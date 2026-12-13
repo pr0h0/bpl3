@@ -295,6 +295,65 @@ struct JsonValue {
         return current;
     }
 
+    # Dotted assignment (Laravel's Arr::set) on an object, taking ownership
+    # of `item`: missing or non-object intermediate members become objects.
+    frame setPath(this: *JsonValue, dotted: string, item: *JsonValue) ret *JsonValue {
+        if ((dotted == nullptr) || (item == nullptr)) {
+            throw "JSON setPath requires a key and value";
+        }
+        local current: *JsonValue = this;
+        local start: long = 0;
+        local length: long = strlen(dotted);
+        loop {
+            local end: long = start;
+            loop ((end < length) && (dotted[end] != '.')) {
+                end = end + 1;
+            }
+            local segment: string = jsonCopyBytes(dotted + start, end - start);
+            if (end >= length) {
+                current.set(segment, item);
+                free(segment);
+                return this;
+            }
+            local next: *JsonValue = current.get(segment);
+            if ((next == nullptr) || (next.kind != JsonKind.Object)) {
+                next = JsonValue.newObject();
+                current.set(segment, next);
+            }
+            free(segment);
+            current = next;
+            start = end + 1;
+        }
+        return this;
+    }
+
+    # Dotted removal (Laravel's Arr::forget) from nested objects. Returns
+    # whether a member was removed.
+    frame removePath(this: *JsonValue, dotted: string) ret bool {
+        if (dotted == nullptr) {
+            return false;
+        }
+        local current: *JsonValue = this;
+        local start: long = 0;
+        local length: long = strlen(dotted);
+        loop ((current != nullptr) && (current.kind == JsonKind.Object)) {
+            local end: long = start;
+            loop ((end < length) && (dotted[end] != '.')) {
+                end = end + 1;
+            }
+            local segment: string = jsonCopyBytes(dotted + start, end - start);
+            if (end >= length) {
+                local removed: bool = current.remove(segment);
+                free(segment);
+                return removed;
+            }
+            current = current.get(segment);
+            free(segment);
+            start = end + 1;
+        }
+        return false;
+    }
+
     # Path lookups with fallbacks, for optional members: the fallback is
     # returned when any step is missing or the value has another kind.
     frame getString(this: *JsonValue, dotted: string, fallback: string) ret string {
@@ -604,6 +663,17 @@ struct JsonValue {
             snprintf(text, 40, "%.17g", n);
         }
         out.append(text);
+        # A whole double keeps a fraction (1.0, as serde_json writes it), so
+        # parsing the text back gives a double rather than an integer.
+        local plain: bool = true;
+        loop (local i: int = 0; text[i] != 0; i = i + 1) {
+            if ((text[i] == '.') || (text[i] == 'e') || (text[i] == 'E')) {
+                plain = false;
+            }
+        }
+        if (plain) {
+            out.append(".0");
+        }
     }
     # Writes `text` as a quoted JSON string, escaping quotes, backslashes and
     # control characters. Other bytes (including UTF-8) are copied verbatim.

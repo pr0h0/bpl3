@@ -438,6 +438,8 @@ function skipInterpolation(text: string, start: number): number {
       i++;
     } else if (ch === "/" && text[i + 1] === "#") {
       i = skipBlockComment(text, i);
+    } else if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
     } else if (ch === "{") {
       depth++;
       i++;
