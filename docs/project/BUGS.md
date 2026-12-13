@@ -4,6 +4,22 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-968: bpl-laravel storage throws both heap and literal strings
+
+**Status**: Open · **Priority**: P3
+
+`packages/bpl-laravel/storage.bpl` throws its path errors ("Path traversal
+detected: ...", "Unable to retrieve the visibility for file at location:
+...") as heap copies built by `storageFail`, but throws `"Invalid
+visibility"` as a string literal. A `catch (message: string)` cannot tell
+which it received, so it either leaks the first kind or must not free the
+second; the README does not say who owns a thrown string. CI's
+LeakSanitizer run of `tests/WebLaravelStorageVisibility.test.ts` reported
+the 66-byte visibility message as leaked on one run (whether LeakSanitizer
+notices depends on stale stack copies of the pointer); the probe now frees
+the message it knows is heap-allocated. A fix should give every thrown
+string one ownership rule across the package and document it.
+
 ### BUG-966: Vector lengths and Complex.abs missed exact results
 
 **Status**: Fixed

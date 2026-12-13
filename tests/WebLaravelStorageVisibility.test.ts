@@ -10,7 +10,7 @@ import { buildNative } from "./helpers/webPackages";
 // setVisibility/getVisibility, put with a visibility, and copies keeping
 // it.
 const probe = String.raw`import [Disk], [Storage] from "bpl-laravel/storage";
-import printf from "std/c.bpl";
+import printf, free from "std/c.bpl";
 
 extern umask(mask: int) ret int;
 
@@ -40,7 +40,10 @@ frame main(argc: int, argv: *string) ret int {
     try {
         local_.getVisibility("nope.txt");
     } catch (message: string) {
+        # storageFail throws a heap copy of its message; "Invalid
+        # visibility" below is a literal (BUG-968).
         printf("%s\n", message);
+        free(cast<*void>(message));
     }
     try {
         local_.setVisibility("notes/a.txt", "world");
