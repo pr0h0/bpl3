@@ -5280,6 +5280,481 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/iter` pipelines against JavaScript arrays with 32-bit wrapping. */
+  const iterBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const arrays: string[] = [];
+    const wrap = (value: number) => value | 0;
+    const mod = (a: number, b: number) => a % b;
+    const extreme = () =>
+      pick([
+        () => int(-20, 20),
+        () => 2147483647 - int(0, 2),
+        () => -2147483648 + int(0, 2),
+        () => int(-2147483648, 2147483647),
+      ])();
+    const optionLine = (label: string, expr: string, value: number | null) => {
+      code.push(
+        `match (${expr}) { Option<int>.Some(v) => printf("${label}=some %d\\n", v), Option<int>.None => printf("${label}=none\\n"), }`,
+      );
+      output.push(value === null ? `${label}=none` : `${label}=some ${value}`);
+    };
+    const source = (): { name: string; values: number[] } => {
+      const name = fresh("it");
+      switch (int(0, 7)) {
+        case 0: {
+          const a = int(-10, 20);
+          const b = int(-10, 20);
+          code.push(`local ${name}: Iter<int> = iterRange(${a}, ${b});`);
+          const values: number[] = [];
+          for (let x = a; x < b; x++) values.push(x);
+          return { name, values };
+        }
+        case 1: {
+          const a = int(-20, 20);
+          const b = int(-20, 20);
+          const step = pick([1, 2, 3, 5, -1, -2, -3, -5]);
+          code.push(
+            `local ${name}: Iter<int> = iterRangeStep(${a}, ${b}, ${step});`,
+          );
+          const values: number[] = [];
+          for (let x = a; step > 0 ? x < b : x > b; x += step) values.push(x);
+          return { name, values };
+        }
+        case 2: {
+          const array = fresh("items");
+          const values = Array.from({ length: int(0, 8) }, extreme);
+          code.push(
+            `local ${array}: Array<int> = Array<int>.new(4);`,
+            ...values.map((v) => `${array}.push(${v});`),
+            `local ${name}: Iter<int> = Iter<int>.fromArray(&${array});`,
+          );
+          arrays.push(array);
+          return { name, values };
+        }
+        case 3: {
+          const counter = fresh("counter");
+          const start = pick([int(-5, 5), 2147483647 - int(0, 3)]);
+          const count = int(-1, 7);
+          code.push(
+            `local ${counter}: Iter<int> = iterCounter(${start});`,
+            `local ${name}: Iter<int> = ${counter}.take(${count});`,
+          );
+          return {
+            name,
+            values: Array.from({ length: Math.max(count, 0) }, (_, i) =>
+              wrap(start + i),
+            ),
+          };
+        }
+        case 4: {
+          const value = extreme();
+          const count = int(-1, 6);
+          code.push(
+            `local ${name}: Iter<int> = Iter<int>.repeatN(${value}, ${count});`,
+          );
+          return {
+            name,
+            values: Array.from({ length: Math.max(count, 0) }, () => value),
+          };
+        }
+        case 5: {
+          const value = extreme();
+          code.push(`local ${name}: Iter<int> = Iter<int>.once(${value});`);
+          return { name, values: [value] };
+        }
+        case 6:
+          code.push(`local ${name}: Iter<int> = Iter<int>.empty();`);
+          return { name, values: [] };
+        default: {
+          const first = int(0, 20);
+          const limit = int(0, 500);
+          code.push(
+            `local ${name}: Iter<int> = Iter<int>.successors(${first}, |x: int| ret Option<int> { if (x < ${limit}) { return Option<int>.Some(x * 2 + 1); } return Option<int>.None; });`,
+          );
+          const values = [first];
+          while (values[values.length - 1]! < limit) {
+            values.push(values[values.length - 1]! * 2 + 1);
+          }
+          return { name, values };
+        }
+      }
+    };
+    let { name: current, values } = source();
+    for (let adapters = int(0, 5); adapters > 0; adapters--) {
+      const next = fresh("it");
+      const from = current;
+      const link = (expr: string) =>
+        code.push(`local ${next}: Iter<int> = ${expr};`);
+      switch (int(0, 15)) {
+        case 0: {
+          const k = int(-3, 3);
+          const c = extreme();
+          link(
+            `${from}.map<int>(|x: int| ret int { return x * ${k} + ${c}; })`,
+          );
+          values = values.map((x) => wrap(Math.imul(x, k) + c));
+          break;
+        }
+        case 1: {
+          const m = int(2, 5);
+          const r = int(-(m - 1), m - 1);
+          link(
+            `${from}.filter(|x: int| ret bool { return x % ${m} == ${r}; })`,
+          );
+          values = values.filter((x) => mod(x, m) === r);
+          break;
+        }
+        case 2: {
+          const n = int(-1, 8);
+          link(`${from}.take(${n})`);
+          values = values.slice(0, Math.max(n, 0));
+          break;
+        }
+        case 3: {
+          const n = int(-1, 6);
+          link(`${from}.skip(${n})`);
+          values = values.slice(Math.max(n, 0));
+          break;
+        }
+        case 4: {
+          const c = pick([int(-10, 20), extreme()]);
+          link(`${from}.takeWhile(|x: int| ret bool { return x < ${c}; })`);
+          const stop = values.findIndex((x) => !(x < c));
+          values = stop < 0 ? values : values.slice(0, stop);
+          break;
+        }
+        case 5: {
+          const c = pick([int(-10, 20), extreme()]);
+          link(`${from}.skipWhile(|x: int| ret bool { return x < ${c}; })`);
+          const stop = values.findIndex((x) => !(x < c));
+          values = stop < 0 ? [] : values.slice(stop);
+          break;
+        }
+        case 6: {
+          const step = int(1, 3);
+          link(`${from}.stepBy(${step})`);
+          values = values.filter((_, i) => i % step === 0);
+          break;
+        }
+        case 7: {
+          const other = source();
+          link(`${from}.chain(${other.name})`);
+          values = [...values, ...other.values];
+          break;
+        }
+        case 8: {
+          const initial = extreme();
+          link(
+            `${from}.scan<int>(${initial}, |s: int, x: int| ret int { return s + x; })`,
+          );
+          let state = initial;
+          values = values.map((x) => (state = wrap(state + x)));
+          break;
+        }
+        case 9: {
+          const parity = int(0, 1) === 0;
+          link(
+            `${from}.dedupBy(|a: int, b: int| ret bool { return ${parity ? "a % 2 == b % 2" : "a == b"}; })`,
+          );
+          const same = (a: number, b: number) =>
+            parity ? mod(a, 2) === mod(b, 2) : a === b;
+          const kept: number[] = [];
+          for (const x of values) {
+            if (kept.length === 0 || !same(kept[kept.length - 1]!, x)) {
+              kept.push(x);
+            }
+          }
+          values = kept;
+          break;
+        }
+        case 10:
+          link(`${from}.fuse()`);
+          break;
+        case 11: {
+          const m = int(2, 4);
+          link(
+            `${from}.filterMap<int>(|x: int| ret Option<int> { if (x % ${m} == 0) { return Option<int>.Some(x / ${m}); } return Option<int>.None; })`,
+          );
+          values = values
+            .filter((x) => mod(x, m) === 0)
+            .map((x) => Math.trunc(x / m));
+          break;
+        }
+        case 12:
+          link(
+            `${from}.flatMap<int>(|x: int| ret Iter<int> { return Iter<int>.repeatN(x, ((x % 3) + 3) % 3); })`,
+          );
+          values = values.flatMap((x) =>
+            Array.from({ length: ((x % 3) + 3) % 3 }, () => x),
+          );
+          break;
+        case 13: {
+          const pairs = fresh("pairs");
+          code.push(
+            `local ${pairs}: Iter<Enumerated<int>> = iterEnumerate<int>(${from});`,
+          );
+          link(
+            `${pairs}.map<int>(|p: Enumerated<int>| ret int { return p.index * 100 + p.value; })`,
+          );
+          values = values.map((x, i) => wrap(i * 100 + x));
+          break;
+        }
+        case 14: {
+          const other = source();
+          const pairs = fresh("pairs");
+          code.push(
+            `local ${pairs}: Iter<Zipped<int, int>> = ${from}.zip<int>(${other.name});`,
+          );
+          link(
+            `${pairs}.map<int>(|p: Zipped<int, int>| ret int { return p.first - p.second; })`,
+          );
+          const length = Math.min(values.length, other.values.length);
+          values = values
+            .slice(0, length)
+            .map((x, i) => wrap(x - other.values[i]!));
+          break;
+        }
+        default: {
+          const size = int(1, 4);
+          const chunks = fresh("chunks");
+          code.push(
+            `local ${chunks}: Iter<Array<int>> = iterChunks<int>(${from}, ${size});`,
+          );
+          link(
+            `${chunks}.map<int>(|chunk: Array<int>| ret int { local total: int = chunk.length * 1000; loop (local i: int = 0; i < chunk.length; i = i + 1) { total = total + chunk.get(i); } chunk.destroy(); return total; })`,
+          );
+          const sums: number[] = [];
+          for (let i = 0; i < values.length; i += size) {
+            const chunk = values.slice(i, i + size);
+            sums.push(chunk.reduce((t, x) => wrap(t + x), chunk.length * 1000));
+          }
+          values = sums;
+          break;
+        }
+      }
+      current = next;
+    }
+    const it = current;
+    let destroyIterator = true;
+    const compareKey = int(0, 1) === 0;
+    switch (int(0, 15)) {
+      case 0: {
+        const out = fresh("out");
+        code.push(
+          `local ${out}: Array<int> = ${it}.collect();`,
+          `printf("collect=%d:", ${out}.length);`,
+          `loop (local i: int = 0; i < ${out}.length; i = i + 1) { printf(" %d", ${out}.get(i)); }`,
+          `printf("\\n");`,
+          `${out}.destroy();`,
+        );
+        output.push(
+          `collect=${values.length}:${values.map((v) => ` ${v}`).join("")}`,
+        );
+        break;
+      }
+      case 1:
+        code.push(`printf("count=%d\\n", ${it}.count());`);
+        output.push(`count=${values.length}`);
+        break;
+      case 2:
+        code.push(`printf("sum=%ld\\n", sumInt(&${it}));`);
+        output.push(`sum=${values.reduce((t, x) => t + BigInt(x), 0n)}`);
+        break;
+      case 3: {
+        code.push(
+          `printf("fold=%ld\\n", ${it}.fold<long>(cast<long>(1), |acc: long, x: int| ret long { return acc * cast<long>(3) + cast<long>(x); }));`,
+        );
+        const folded = values.reduce(
+          (acc, x) => BigInt.asIntN(64, acc * 3n + BigInt(x)),
+          1n,
+        );
+        output.push(`fold=${folded}`);
+        break;
+      }
+      case 4:
+        optionLine(
+          "reduce",
+          `${it}.reduce(|a: int, b: int| ret int { return a - b; })`,
+          values.length === 0
+            ? null
+            : values.slice(1).reduce((a, b) => wrap(a - b), values[0]!),
+        );
+        break;
+      case 5: {
+        const c = pick([int(-10, 20), extreme()]);
+        const any = int(0, 1) === 0;
+        code.push(
+          `printf("${any ? "any" : "all"}=%d\\n", cast<int>(${it}.${any ? "any" : "all"}(|x: int| ret bool { return x > ${c}; })));`,
+        );
+        output.push(
+          `${any ? "any" : "all"}=${Number(any ? values.some((x) => x > c) : values.every((x) => x > c))}`,
+        );
+        break;
+      }
+      case 6: {
+        const m = int(2, 4);
+        const r = int(0, m - 1);
+        const predicate = `|x: int| ret bool { return x % ${m} == ${r}; }`;
+        const index = values.findIndex((x) => mod(x, m) === r);
+        if (int(0, 1) === 0) {
+          optionLine(
+            "find",
+            `${it}.find(${predicate})`,
+            index < 0 ? null : values[index]!,
+          );
+        } else {
+          optionLine(
+            "position",
+            `${it}.position(${predicate})`,
+            index < 0 ? null : index,
+          );
+        }
+        break;
+      }
+      case 7:
+        optionLine(
+          "last",
+          `${it}.last()`,
+          values.length === 0 ? null : values[values.length - 1]!,
+        );
+        break;
+      case 8: {
+        const index = int(-1, 6);
+        optionLine(
+          "nth",
+          `${it}.nth(${index})`,
+          index >= 0 && index < values.length ? values[index]! : null,
+        );
+        break;
+      }
+      case 9: {
+        const min = int(0, 1) === 0;
+        optionLine(
+          min ? "min" : "max",
+          `${min ? "minInt" : "maxInt"}(&${it})`,
+          values.length === 0
+            ? null
+            : min
+              ? Math.min(...values)
+              : Math.max(...values),
+        );
+        break;
+      }
+      case 10: {
+        const count = int(-1, 6);
+        const skipped = fresh("skipped");
+        code.push(
+          `local ${skipped}: int = ${it}.advanceBy(${count});`,
+          `printf("advance=%d rest=%d\\n", ${skipped}, ${it}.count());`,
+        );
+        const taken = Math.min(Math.max(count, 0), values.length);
+        output.push(`advance=${taken} rest=${values.length - taken}`);
+        break;
+      }
+      case 11: {
+        const yes = fresh("yes");
+        const no = fresh("no");
+        code.push(
+          `local (${yes}: Array<int>, ${no}: Array<int>) = ${it}.partition(|x: int| ret bool { return x % 2 == 0; });`,
+          `printf("partition=%d %d", ${yes}.length, ${no}.length);`,
+          `loop (local i: int = 0; i < ${yes}.length; i = i + 1) { printf(" %d", ${yes}.get(i)); }`,
+          `printf(" |");`,
+          `loop (local i: int = 0; i < ${no}.length; i = i + 1) { printf(" %d", ${no}.get(i)); }`,
+          `printf("\\n");`,
+          `${yes}.destroy();`,
+          `${no}.destroy();`,
+        );
+        const even = values.filter((x) => mod(x, 2) === 0);
+        const odd = values.filter((x) => mod(x, 2) !== 0);
+        output.push(
+          `partition=${even.length} ${odd.length}${even.map((v) => ` ${v}`).join("")} |${odd.map((v) => ` ${v}`).join("")}`,
+        );
+        break;
+      }
+      case 12: {
+        const out = fresh("sorted");
+        const key = compareKey ? "((a % 3) + 3) % 3" : "a";
+        const keyB = compareKey ? "((b % 3) + 3) % 3" : "b";
+        code.push(
+          `local ${out}: Array<int> = ${it}.sortedBy(|a: int, b: int| ret int { if (${key} < ${keyB}) { return -1; } if (${key} > ${keyB}) { return 1; } return 0; });`,
+          `printf("sorted=%d:", ${out}.length);`,
+          `loop (local i: int = 0; i < ${out}.length; i = i + 1) { printf(" %d", ${out}.get(i)); }`,
+          `printf("\\n");`,
+          `${out}.destroy();`,
+        );
+        const keyOf = (x: number) => (compareKey ? ((x % 3) + 3) % 3 : x);
+        const sorted = [...values].sort((a, b) => keyOf(a) - keyOf(b));
+        output.push(
+          `sorted=${sorted.length}:${sorted.map((v) => ` ${v}`).join("")}`,
+        );
+        break;
+      }
+      default: {
+        const peek = fresh("peek");
+        code.push(`local ${peek}: Peekable<int> = ${it}.peekable();`);
+        destroyIterator = false;
+        let position = 0;
+        for (let step = int(1, 6); step > 0; step--) {
+          const at = position < values.length ? values[position]! : null;
+          switch (int(0, 2)) {
+            case 0:
+              optionLine("peek", `${peek}.peek()`, at);
+              break;
+            case 1:
+              optionLine("next", `${peek}.next()`, at);
+              if (at !== null) position++;
+              break;
+            default: {
+              const c = int(-10, 20);
+              const taken = at !== null && at < c;
+              optionLine(
+                "nextIf",
+                `${peek}.nextIf(|x: int| ret bool { return x < ${c}; })`,
+                taken ? at : null,
+              );
+              if (taken) position++;
+              break;
+            }
+          }
+        }
+        code.push(`${peek}.destroy();`);
+        break;
+      }
+    }
+    if (destroyIterator) code.push(`${it}.destroy();`);
+    for (const array of arrays) code.push(`${array}.destroy();`);
+    const text = code.join("\n");
+    const iterNames = [
+      "[Iter]",
+      "[Peekable]",
+      "[Enumerated]",
+      "[Zipped]",
+      "iterEnumerate",
+      "iterChunks",
+      "iterRange",
+      "iterRangeStep",
+      "iterCounter",
+      "sumInt",
+      "minInt",
+      "maxInt",
+    ];
+    return {
+      imports: [
+        'import [Array] from "std/array.bpl";',
+        'import [Option] from "std/option.bpl";',
+        `import ${iterNames
+          .filter((name) =>
+            new RegExp(`\\b${name.replace(/[[\]]/g, "")}\\b`).test(text),
+          )
+          .join(", ")} from "std/iter.bpl";`,
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -5322,6 +5797,7 @@ export function generateStdlibProgram(
     argParserBlock,
     stringUtilsBlock,
     rangeBlock,
+    iterBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
