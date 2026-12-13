@@ -110,13 +110,20 @@ struct Duration {
         return this.milliseconds < 0;
     }
 
+    # The magnitude; throws "Duration overflow" for the minimum duration,
+    # whose magnitude does not fit.
     frame abs(this: *Duration) ret Duration {
         if (this.milliseconds < 0) {
+            if (this.milliseconds == cast<long>(0x8000000000000000)) {
+                throw "Duration overflow";
+            }
             return Duration.fromMs(-this.milliseconds);
         }
         return *this;
     }
 
+    # The duration multiplied by `factor` (any sign); throws "Duration
+    # overflow" when the result does not fit.
     frame scale(this: *Duration, factor: long) ret Duration {
         return Duration.fromMs(checkedTimeScale(this.milliseconds, factor));
     }
@@ -505,13 +512,22 @@ struct Time {
     }
 }
 
+# value * scale for any signs; throws "Duration overflow" when the product
+# does not fit. Dividing the limits by the scale only worked for a positive
+# scale, and trapped for a zero scale or the minimum long by -1.
 frame checkedTimeScale(value: long, scale: long) ret long {
-    local maximum: long = cast<long>(0x7fffffffffffffff);
+    if ((value == cast<long>(0)) || (scale == cast<long>(0))) {
+        return 0;
+    }
     local minimum: long = cast<long>(0x8000000000000000);
-    if ((value > (maximum / scale)) || (value < (minimum / scale))) {
+    if (((value == minimum) && (scale == cast<long>(-1))) || ((scale == minimum) && (value == cast<long>(-1)))) {
         throw "Duration overflow";
     }
-    return value * scale;
+    local product: long = value * scale;
+    if ((product / scale) != value) {
+        throw "Duration overflow";
+    }
+    return product;
 }
 
 frame readClock(monotonic: int, units: int) ret long {

@@ -4,6 +4,43 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-963: Rational.gcd returned the minimum long for a result of 2^63
+
+**Status**: Fixed
+
+`Rational.gcd` takes magnitudes only at the end, by negating a negative
+result. The greatest common divisor of the minimum long with zero or with
+itself is 2^63, so the negation wrapped and `gcd` returned
+-9223372036854775808, although its documentation promises a magnitude.
+The public `gcd` now throws "Rational.gcd result exceeds long" for that
+case, like `Math.gcdLong`. `simplify` relies on the signed value, because
+dividing both sides by the minimum long still reduces
+`Rational.new(minimum, minimum)` to 1/1, so it now calls a private
+`_gcdSigned` that keeps the old behavior. Found by an audit of the
+standard library for minimum-by-minus-one traps, which followed BUG-961.
+
+### BUG-962: Duration.scale failed for negative and zero factors
+
+**Status**: Fixed
+
+`Duration.scale` checked for overflow by comparing the value with the long
+limits divided by the factor. That test only holds for a positive factor:
+
+- every negative factor threw "Duration overflow", even
+  `Duration.fromMs(5).scale(-1)`
+- a zero factor aborted the program with a division-by-zero trap
+- the minimum long by -1 aborted with a division-overflow trap
+
+`Duration.abs` negated the minimum duration, which wrapped back to the
+minimum, so the result was still negative.
+
+The shared `checkedTimeScale` helper now returns 0 for a zero operand,
+throws for the minimum by -1, and checks the product by dividing it back.
+`Duration.scale` therefore works for every sign, and the constructors and
+sleeps that use the helper keep their behavior. `Duration.abs` throws
+"Duration overflow" for the minimum duration, as `+` and `-` do on
+overflow. Found by the same audit as BUG-963.
+
 ### BUG-961: Math.floorMod and floorDiv trapped on the minimum long by -1
 
 **Status**: Fixed

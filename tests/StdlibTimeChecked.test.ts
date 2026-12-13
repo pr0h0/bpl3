@@ -57,3 +57,39 @@ printf("checked time passed\\n");return 0;
     },
   ]);
 }, 60000);
+
+// BUG-962: scale divided the limits by the factor, so every negative factor
+// threw, a zero factor trapped, and the minimum by -1 trapped; abs wrapped
+// the minimum duration.
+test("Duration scale accepts every sign and abs rejects the minimum", () => {
+  const factors = [min, -2n, -1n, 0n, 1n, 2n, max];
+  const values = [min, min + 1n, -5n, 0n, 7n, max / 2n + 1n, max];
+  const lines: string[] = [];
+  const expected: string[] = [];
+  for (const v of values)
+    for (const f of factors) {
+      lines.push(
+        `try { d = Duration.fromMs(${literal(v)}).scale(${literal(f)}); printf("%ld\\n", d.milliseconds); } catch (e: string) { printf("%s\\n", e); }`,
+      );
+      const p = v * f;
+      expected.push(p < min || p > max ? "Duration overflow" : `${p}`);
+    }
+  for (const v of [min, min + 1n, -3n, 0n, max]) {
+    lines.push(
+      `try { a = Duration.fromMs(${literal(v)}); d = a.abs(); printf("%ld\\n", d.milliseconds); } catch (e: string) { printf("%s\\n", e); }`,
+    );
+    expected.push(v === min ? "Duration overflow" : `${v < 0n ? -v : v}`);
+  }
+  expectCorrectnessSuite([
+    {
+      name: "duration-scale-signs",
+      source: `import [Duration] from "std/time.bpl"; import printf from "std/c.bpl";
+frame main() ret int {
+local a: Duration; local d: Duration;
+${lines.join("\n")}
+return 0;
+}`,
+      expectedStdout: expected.join("\n") + "\n",
+    },
+  ]);
+}, 60000);

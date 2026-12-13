@@ -203,7 +203,9 @@ truncated to milliseconds) and ISO 8601 durations (`PT1H30M`, `P2DT3H`,
 returns false and leaves the output unchanged for anything else.
 `formatIso()` returns a newly allocated ISO string (`PT1H30M`, `PT0S`) the
 caller frees. `fromDays`, `toDays`, `isZero`, `isNegative`, `abs` and
-`scale(factor)` complete the arithmetic.
+`scale(factor)` complete the arithmetic. `scale` accepts a factor of any
+sign. Like `+` and `-`, it throws "Duration overflow" when the result does
+not fit, and so does `abs` for the minimum duration.
 
 ```bpl
 import [Duration] from "std/time.bpl";

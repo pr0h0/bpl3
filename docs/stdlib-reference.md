@@ -3524,6 +3524,7 @@ frame fromLong(value: long) ret Rational
 frame zero() ret Rational
 frame one() ret Rational
 frame gcd(a: long, b: long) ret long
+frame _gcdSigned(a: long, b: long) ret long
 frame simplify(this: *Rational)
 frame gcdWide(a: u64, b: u64) ret u64
 frame magnitude(value: long) ret u64
