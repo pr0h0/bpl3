@@ -130,7 +130,8 @@ bun test tests/Integration.test.ts -t "valid for the integration harness"
 ```
 
 To reproduce just the wasm toolchain, runtime, playground linker, and
-compatibility coverage:
+compatibility coverage (the script builds the native runtime object first,
+because some wasm tests compare their output with a native build):
 
 ```bash
 bun run test:wasm
