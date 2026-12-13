@@ -221,28 +221,27 @@ struct Graph {
         }
         seen.data[start] = true;
         order.push(start);
+        # The edge list is newest first; gather each vertex's targets, then
+        # walk them oldest first so a target repeated by parallel edges is
+        # placed where it was first inserted.
+        local targets: Array<int> = Array<int>.new(8);
         local cursor: int = 0;
         loop (cursor < order.length) {
             local vertex: int = order.data[cursor];
             cursor = cursor + 1;
-            # Visit neighbours in insertion order: collect, then reverse.
-            local first: int = order.length;
+            targets.clear();
             loop (local e: int = this.head.data[vertex]; e >= 0; e = this.edges.data[e].next) {
-                local next: int = this.edges.data[e].target;
+                targets.push(this.edges.data[e].target);
+            }
+            loop (local i: int = targets.length - 1; i >= 0; i = i - 1) {
+                local next: int = targets.data[i];
                 if (!seen.data[next]) {
                     seen.data[next] = true;
                     order.push(next);
                 }
             }
-            local last: int = order.length - 1;
-            loop (first < last) {
-                local swap: int = order.data[first];
-                order.data[first] = order.data[last];
-                order.data[last] = swap;
-                first = first + 1;
-                last = last - 1;
-            }
         }
+        targets.destroy();
         seen.destroy();
         return order;
     }

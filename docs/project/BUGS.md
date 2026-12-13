@@ -4,6 +4,21 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-958: Graph.bfs misordered vertices reached by parallel edges
+
+**Status**: Fixed
+
+`Graph.bfs` promises to follow edges in insertion order. It walked a vertex's
+newest-first edge list, appended each unseen target, and reversed the
+appended run. With parallel edges a target was first met at its newest edge,
+so after the reversal it sat after targets inserted later: from vertex 3 with
+edges to 1, 0 and again 1, the order came out 0, 1. `bfs` now gathers the
+targets and walks them oldest first, so each is placed at its first
+insertion. Found by the new `Graph` block of the standard library fuzzer,
+which checks traversals, shortest paths, Bellman-Ford, topological order,
+components, strongly connected components, spanning forests and
+bipartiteness against direct models.
+
 ### BUG-957: Renaming a parameter missed an `@[noalias]` declaration
 
 **Status**: Fixed

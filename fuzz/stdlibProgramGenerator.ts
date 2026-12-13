@@ -3865,6 +3865,310 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/graph` traversals and algorithms against direct models. */
+  const graphBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const UNREACHABLE = "9223372036854775807";
+    const n = int(1, 8);
+    const directed = int(0, 1) === 1;
+    const negative = int(0, 4) === 0;
+    type Edge = { source: number; target: number; weight: number };
+    const stored: Edge[] = []; // directed edges in storage order
+    const adjacency: Edge[][] = Array.from({ length: n }, () => []);
+    const name = fresh("g");
+    code.push(
+      `local ${name}: Graph = Graph.${directed ? "directedGraph" : "undirectedGraph"}(${n});`,
+    );
+    const link = (edge: Edge) => {
+      stored.push(edge);
+      adjacency[edge.source]!.push(edge);
+    };
+    const logicalEdges: Edge[] = []; // one per addEdge call
+    for (let index = int(0, 14); index > 0; index--) {
+      const source = int(0, n - 1);
+      // Repeat an earlier edge now and then, so parallel edges come up.
+      const target =
+        int(0, 4) === 0 && adjacency[source]!.length > 0
+          ? pick(adjacency[source]!).target
+          : int(0, n - 1);
+      const weight = negative && int(0, 3) === 0 ? int(-3, -1) : int(0, 9);
+      code.push(
+        weight === 1 && int(0, 1) === 0
+          ? `${name}.connect(${source}, ${target});`
+          : `${name}.addEdge(${source}, ${target}, ${weight});`,
+      );
+      link({ source, target, weight });
+      if (!directed && source !== target)
+        link({ source: target, target: source, weight });
+      logicalEdges.push({ source, target, weight });
+    }
+    const list = (
+      label: string,
+      expr: string,
+      values: readonly (number | string)[],
+    ) => {
+      const array = fresh("a");
+      code.push(
+        `local ${array}: Array<${typeof values[0] === "string" ? "long" : "int"}> = ${expr};`,
+        `printf("${label}=");`,
+        `loop (local i: int = 0; i < ${array}.len(); i = i + 1) { printf(" %ld", cast<long>(${array}.get(i))); }`,
+        `printf("\\n");`,
+        `${array}.destroy();`,
+      );
+      output.push(`${label}=${values.map((v) => ` ${v}`).join("")}`);
+    };
+    const start = int(0, n - 1);
+    code.push(
+      `printf("size=%d %d\\n", ${name}.len(), ${name}.edgeCount());`,
+      `try { ${name}.addEdge(0, ${n}, 1); } catch (e: string) { printf("%s\\n", e); }`,
+    );
+    output.push(
+      `size=${n} ${logicalEdges.length}`,
+      "Graph vertex out of range",
+    );
+    const probe = int(0, n - 1);
+    const other = int(0, n - 1);
+    code.push(
+      `printf("deg=%d %d\\n", ${name}.outDegree(${probe}), cast<int>(${name}.hasEdge(${probe}, ${other})));`,
+    );
+    output.push(
+      `deg=${adjacency[probe]!.length} ${Number(adjacency[probe]!.some((e) => e.target === other))}`,
+    );
+    list(
+      "nbrs",
+      `${name}.neighbors(${probe})`,
+      adjacency[probe]!.map((e) => e.target).reverse(),
+    );
+
+    // Breadth-first order follows edges in insertion order.
+    const bfs: number[] = [start];
+    const distance = Array<number>(n).fill(-1);
+    distance[start] = 0;
+    for (let cursor = 0; cursor < bfs.length; cursor++) {
+      for (const edge of adjacency[bfs[cursor]!]!) {
+        if (distance[edge.target]! < 0) {
+          distance[edge.target] = distance[bfs[cursor]!]! + 1;
+          bfs.push(edge.target);
+        }
+      }
+    }
+    list("bfs", `${name}.bfs(${start})`, bfs);
+    list("hops", `${name}.bfsDistances(${start})`, distance);
+    const dfs: number[] = [];
+    const visit = (vertex: number) => {
+      if (dfs.includes(vertex)) return;
+      dfs.push(vertex);
+      for (const edge of adjacency[vertex]!) visit(edge.target);
+    };
+    visit(start);
+    list("dfs", `${name}.dfs(${start})`, dfs);
+
+    // Shortest paths: Dijkstra rejects negative weights, Bellman-Ford finds
+    // a reachable negative cycle.
+    const relax = (rounds: number) => {
+      const best: (number | undefined)[] = Array(n).fill(undefined);
+      best[start] = 0;
+      let changed = false;
+      for (let round = 0; round < rounds; round++) {
+        changed = false;
+        for (const edge of stored) {
+          const from = best[edge.source];
+          if (from === undefined) continue;
+          if (
+            best[edge.target] === undefined ||
+            from + edge.weight < best[edge.target]!
+          ) {
+            best[edge.target] = from + edge.weight;
+            changed = true;
+          }
+        }
+        if (!changed) break;
+      }
+      return { best, changed };
+    };
+    const shown = (best: readonly (number | undefined)[]) =>
+      best.map((d) => (d === undefined ? UNREACHABLE : String(d)));
+    const target = int(0, n - 1);
+    if (stored.some((e) => e.weight < 0)) {
+      code.push(
+        `try { local d: Array<long> = ${name}.dijkstra(${start}); d.destroy(); } catch (e: string) { printf("%s\\n", e); }`,
+      );
+      output.push("Graph.dijkstra requires non-negative weights");
+    } else {
+      const { best } = relax(n);
+      list("dist", `${name}.dijkstra(${start})`, shown(best));
+      const path = fresh("path");
+      code.push(
+        `local ${path}: Array<int> = ${name}.shortestPath(${start}, ${target});`,
+        `if (${path}.len() == 0) { printf("path=none\\n"); } else { printf("path=%d %d\\n", ${path}.get(0), ${path}.get(${path}.len() - 1)); }`,
+        `${path}.destroy();`,
+      );
+      output.push(
+        best[target] === undefined ? "path=none" : `path=${start} ${target}`,
+      );
+    }
+    const bellman = relax(n);
+    code.push(
+      `match (${name}.bellmanFord(${start})) {`,
+      `    Option<Array<long>>.Some(d) => { printf("bf="); loop (local i: int = 0; i < d.len(); i = i + 1) { printf(" %ld", d.get(i)); } printf("\\n"); d.destroy(); },`,
+      `    Option<Array<long>>.None => printf("bf=cycle\\n"),`,
+      `}`,
+    );
+    output.push(
+      bellman.changed
+        ? "bf=cycle"
+        : `bf=${shown(bellman.best)
+            .map((d) => ` ${d}`)
+            .join("")}`,
+    );
+
+    // Kahn's algorithm takes the smallest ready vertex first.
+    const indegree = Array<number>(n).fill(0);
+    for (const edge of stored) indegree[edge.target]!++;
+    const ready = indegree.flatMap((d, v) => (d === 0 ? [v] : []));
+    const topo: number[] = [];
+    while (ready.length > 0) {
+      ready.sort((a, b) => a - b);
+      const vertex = ready.shift()!;
+      topo.push(vertex);
+      for (const edge of adjacency[vertex]!) {
+        if (--indegree[edge.target]! === 0) ready.push(edge.target);
+      }
+    }
+    code.push(
+      `match (${name}.topologicalSort()) {`,
+      `    Option<Array<int>>.Some(t) => { printf("topo="); loop (local i: int = 0; i < t.len(); i = i + 1) { printf(" %d", t.get(i)); } printf("\\n"); t.destroy(); },`,
+      `    Option<Array<int>>.None => printf("topo=none\\n"),`,
+      `}`,
+    );
+    output.push(
+      topo.length === n
+        ? `topo=${topo.map((v) => ` ${v}`).join("")}`
+        : "topo=none",
+    );
+
+    // Components treat edges as undirected.
+    const parent = Array.from({ length: n }, (_, i) => i);
+    const root = (x: number): number =>
+      parent[x] === x ? x : root(parent[x]!);
+    let cyclic = false;
+    for (const edge of logicalEdges) {
+      const a = root(edge.source);
+      const b = root(edge.target);
+      if (a === b) cyclic = true;
+      else parent[b] = a;
+    }
+    const labels: number[] = [];
+    const seenRoots: number[] = [];
+    for (let v = 0; v < n; v++) {
+      const r = root(v);
+      if (!seenRoots.includes(r)) seenRoots.push(r);
+      labels.push(seenRoots.indexOf(r));
+    }
+    const count = fresh("count");
+    code.push(`local ${count}: int = 0;`);
+    list("cc", `${name}.connectedComponents(&${count})`, labels);
+    code.push(
+      `printf("ccount=%d cycle=%d bip=%d\\n", ${count}, cast<int>(${name}.hasCycle()), cast<int>(${name}.isBipartite()));`,
+    );
+    const colour = Array<number>(n).fill(-1);
+    let bipartite = true;
+    for (let s = 0; s < n; s++) {
+      if (colour[s]! >= 0) continue;
+      colour[s] = 0;
+      const queue = [s];
+      while (queue.length > 0) {
+        const v = queue.shift()!;
+        for (const edge of stored) {
+          for (const [a, b] of [
+            [edge.source, edge.target],
+            [edge.target, edge.source],
+          ] as const) {
+            if (a !== v) continue;
+            if (colour[b]! < 0) {
+              colour[b] = 1 - colour[v]!;
+              queue.push(b);
+            } else if (colour[b] === colour[v]) bipartite = false;
+          }
+        }
+      }
+    }
+    output.push(
+      `ccount=${seenRoots.length} cycle=${Number(directed ? topo.length !== n : cyclic)} bip=${Number(bipartite)}`,
+    );
+
+    if (directed) {
+      // Strongly connected components as their smallest member, and labels
+      // that never decrease along an edge.
+      const reach = Array.from({ length: n }, (_, v) => {
+        const seen = new Set([v]);
+        const stack = [v];
+        while (stack.length > 0) {
+          for (const edge of adjacency[stack.pop()!]!) {
+            if (!seen.has(edge.target)) {
+              seen.add(edge.target);
+              stack.push(edge.target);
+            }
+          }
+        }
+        return seen;
+      });
+      const smallest = Array.from({ length: n }, (_, v) =>
+        Math.min(...[...reach[v]!].filter((u) => reach[u]!.has(v))),
+      );
+      const scc = fresh("scc");
+      code.push(
+        `local n${scc}: int = 0;`,
+        `local ${scc}: Array<int> = ${name}.stronglyConnectedComponents(&n${scc});`,
+        `printf("scc=%d", n${scc});`,
+        `loop (local v: int = 0; v < ${n}; v = v + 1) { local low: int = v; loop (local u: int = 0; u < v; u = u + 1) { if (${scc}.get(u) == ${scc}.get(v)) { low = u; break; } } printf(" %d", low); }`,
+        `local ordered${scc}: int = 1;`,
+        `loop (local u: int = 0; u < ${n}; u = u + 1) { loop (local v: int = 0; v < ${n}; v = v + 1) { if (${name}.hasEdge(u, v) && ${scc}.get(u) > ${scc}.get(v)) { ordered${scc} = 0; } } }`,
+        `printf(" ordered=%d\\n", ordered${scc});`,
+        `${scc}.destroy();`,
+      );
+      output.push(
+        `scc=${new Set(smallest).size}${smallest.map((s) => ` ${s}`).join("")} ordered=1`,
+      );
+    } else {
+      // Kruskal's total is the same for every minimum spanning forest.
+      const sorted = [...logicalEdges].sort((a, b) => a.weight - b.weight);
+      const forest = Array.from({ length: n }, (_, i) => i);
+      const find = (x: number): number =>
+        forest[x] === x ? x : find(forest[x]!);
+      let total = 0;
+      let chosen = 0;
+      for (const edge of sorted) {
+        const a = find(edge.source);
+        const b = find(edge.target);
+        if (a !== b) {
+          forest[b] = a;
+          total += edge.weight;
+          chosen++;
+        }
+      }
+      const mst = fresh("mst");
+      code.push(
+        `local total${mst}: long = 0;`,
+        `local ${mst}: Array<GraphEdge> = ${name}.minimumSpanningTree(&total${mst});`,
+        `printf("mst=%d %ld\\n", ${mst}.len(), total${mst});`,
+        `${mst}.destroy();`,
+      );
+      output.push(`mst=${chosen} ${total}`);
+    }
+    code.push(`${name}.destroy();`);
+    return {
+      imports: [
+        'import [Graph], [GraphEdge] from "std/graph.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [Option] from "std/option.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   // Keyed by name so that `only` can select blocks.
   const blocks: Record<string, () => Block> = {
     stringBlock,
@@ -3902,6 +4206,7 @@ export function generateStdlibProgram(
     compressBlock,
     iniBlock,
     tableBlock,
+    graphBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
