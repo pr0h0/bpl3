@@ -6,8 +6,9 @@ import { join, relative } from "path";
  * Bun's TypeScript transpiler treats a statement that starts with
  * `declare(` as an ambient declaration and drops it, so a helper named
  * `declare` silently never runs (the interpolation fuzz generator lost its
- * variables this way, and a stdlib fuzz block emptied its values). Keep the
- * name out of the repository's TypeScript.
+ * variables this way, and a stdlib fuzz block emptied its values). Bun 1.4.2,
+ * the version pinned in .bun-version for CI, keeps the call, but local
+ * installs may be older, so keep the name out of the repository's TypeScript.
  */
 const ROOT = join(import.meta.dir, "..");
 const DIRECTORIES = [
@@ -53,11 +54,16 @@ describe("Bun transpiler pitfalls", () => {
     expect(offenders).toEqual([]);
   });
 
-  test("Bun still drops a declare() call statement", () => {
-    // If this starts failing, Bun fixed the bug and the check above may go.
+  test("Bun drops a declare() call statement only before 1.4", () => {
+    // Bun 1.3.x drops the call and Bun 1.4.2 keeps it; 1.4.0 and 1.4.1 are
+    // unchecked. Once no supported Bun drops it, the check above may go.
     const transpiled = new Bun.Transpiler({ loader: "ts" }).transformSync(
       "const declare = (x: number) => x;\ndeclare(1);\nexport {};\n",
     );
-    expect(transpiled).not.toContain("declare(1)");
+    if (Bun.semver.satisfies(Bun.version, "<1.4.0")) {
+      expect(transpiled).not.toContain("declare(1)");
+    } else if (Bun.semver.satisfies(Bun.version, ">=1.4.2")) {
+      expect(transpiled).toContain("declare(1)");
+    }
   });
 });

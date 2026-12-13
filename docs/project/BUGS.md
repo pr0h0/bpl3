@@ -179,7 +179,8 @@ interpolated only literals and expressions, never variables, and `tsc`
 reported nothing. The helper is now `declareVariable`, and 75 interpolation
 programs (plain, multi-module and WebAssembly) pass with variables.
 `tests/BunDeclareCalls.test.ts` rejects `declare(` call statements in the
-repository's TypeScript and records that Bun still drops them. The same
+repository's TypeScript and records which Bun versions drop them (1.3.x
+does; 1.4.2, the CI pin, does not). The same
 pitfall emptied a new standard-library block before it was committed.
 
 ### BUG-958: Graph.bfs misordered vertices reached by parallel edges
@@ -3911,13 +3912,15 @@ is `"0"`. `f32` globals already used the exact hex form.
 
 ### BUG-469: Bun drops a call statement to a function named `declare` (external)
 
-**Status**: Open (upstream) · **Priority**: P3
+**Status**: Fixed upstream in Bun 1.4.2 (1.3.x still affected) · **Priority**: P3
 
 With Bun 1.3.14, `const declare = (x: string) => ...; declare("a");` never
 calls the function: the statement is stripped as if it were a TypeScript
 `declare` ambient declaration, while `tsc` accepts it as a call. It hid a
 whole feature of the fuzz generator until the closure was renamed. Avoid
-naming functions `declare` in TypeScript run by Bun; report upstream.
+naming functions `declare` in TypeScript run by Bun. Bun 1.4.2, the version
+CI pins in `.bun-version`, keeps the call; the repository still bans the
+name because local installs may be older (`tests/BunDeclareCalls.test.ts`).
 
 ### BUG-467: Parenthesized assignment targets are rejected, but `(*p)++` is not
 
