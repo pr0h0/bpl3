@@ -4,6 +4,31 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-964: Duration.parse could not read back large formatted durations
+
+**Status**: Fixed
+
+`Duration.parse` limited each component to 9e15 microseconds, about 285
+years, although a `Duration` spans about 292 million years. So `format` and
+`formatIso` wrote text that `parse` rejected, for example 1,700 years as
+`14912156h23m43.608s`. No duration beyond that limit, up to the
+largest and smallest, read back. The components were summed without a check, so
+repeating a large component (`2500000h` many times over) wrapped silently
+instead of failing. ISO 8601 designators were accepted in any order and more
+than once (`PT1S1H`, `PT1H1H`), and so were a `T` with nothing after it
+(`P1DT`), fractions on a component before the last (`PT1.5H30M`) and a
+separator without digits (`PT1.S`). The ISO form also kept only six
+fraction digits, which lost whole milliseconds for hours and days.
+
+`parse` now accumulates milliseconds plus a sub-millisecond carry, bounded
+by the long range for the sign (the minimum duration included). Every
+number must fit a long, both forms keep nine fraction digits, and the ISO
+form follows the standard's order and fraction rules. Found by the new
+`Duration` block of the standard library fuzzer. It checks parsing of
+random Go-style and ISO text, with mutations, against an exact BigInt model,
+and checks that `format` and `formatIso` read back for durations up to the
+limits.
+
 ### BUG-963: Rational.gcd returned the minimum long for a result of 2^63
 
 **Status**: Fixed

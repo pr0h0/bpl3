@@ -501,7 +501,8 @@ Each campaign iteration picks one input lane:
   Miller-Rabin primality) against BigInt, `Result` combinator chains and
   `ScopeStack` scoping, `Ansi` colour and cursor sequences, `paint`, and
   `strip`/`visibleWidth` on text mixing UTF-8, CSI, OSC, lone and
-  unterminated escapes, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
+  unterminated escapes, `Duration` parsing of Go-style and ISO 8601 text
+  and reading back `format`/`formatIso` up to the limits, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
   Node models; its optional second argument names the blocks to use (such as
   `["csvBlock"]`) for a targeted run. A third comes from

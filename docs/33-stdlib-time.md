@@ -197,10 +197,16 @@ GMT`. `Date` also has `weekdayName`, `monthName`, `isoWeekday`, `isoWeekYear`,
 ## Parsing and formatting durations
 
 `Duration.parse(text, &duration)` accepts Go-style text (`1h30m`, `1.5s`,
-`250ms`, `-2m`, units `h`, `m`, `s`, `ms`, `us`, `ns`, with finer units
-truncated to milliseconds) and ISO 8601 durations (`PT1H30M`, `P2DT3H`,
-`PT0.5S`; a day is 24 hours, and years, months and weeks are rejected). It
-returns false and leaves the output unchanged for anything else.
+`250ms`, `-2m`, units `h`, `m`, `s`, `ms`, `us`, `ns` in any order; each
+component is truncated to whole microseconds and the total to milliseconds)
+and ISO 8601 durations (`PT1H30M`, `P2DT3H`, `PT0.5S` or `PT0,5S`). ISO
+designators must come in the order `D`, `T`, `H`, `M`, `S`, each at most
+once, with a fraction only on the last component and at least one time
+component after `T`. A day is 24 hours, and years, months and weeks are
+rejected. Every number must fit a `long`, fraction digits after the ninth
+are ignored, and the total must fit a `Duration`, so anything `format` or
+`formatIso` writes reads back. `parse` returns false and leaves the output
+unchanged for anything else.
 `formatIso()` returns a newly allocated ISO string (`PT1H30M`, `PT0S`) the
 caller frees. `fromDays`, `toDays`, `isZero`, `isNegative`, `abs` and
 `scale(factor)` complete the arithmetic. `scale` accepts a factor of any

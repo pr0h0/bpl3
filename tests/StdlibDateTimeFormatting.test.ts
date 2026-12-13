@@ -51,3 +51,51 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-964: parse capped each component near 285 years, so it could not read
+// back what format and formatIso write; repeated components overflowed
+// silently; and ISO designators were accepted in any order and repeated.
+it("reads back every formatted duration and rejects malformed ISO text", () => {
+  const cases: Array<[string, string]> = [
+    ["2562047788015h12m55.807s", "1 9223372036854775807"],
+    ["-2562047788015h12m55.808s", "1 -9223372036854775808"],
+    ["2562047788015h12m55.808s", "0 -12345"],
+    ["P106751991167DT7H12M55.807S", "1 9223372036854775807"],
+    ["-P106751991167DT7H12M55.808S", "1 -9223372036854775808"],
+    ["P106751991168D", "0 -12345"],
+    ["30000000000h", "1 108000000000000000"],
+    [Array.from({ length: 3 }, () => "2562047788015h").join(""), "0 -12345"],
+    ["9223372036854775808ns", "0 -12345"],
+    ["9223372036854775807us", "1 9223372036854775"],
+    ["0.5ms0.5ms", "1 1"],
+    ["1.0000000009h", "1 3600000"],
+    ["PT0,5S", "1 500"],
+    ["PT1S1H", "0 -12345"],
+    ["PT1H1H", "0 -12345"],
+    ["P1DT", "0 -12345"],
+    ["PT1.5H30M", "0 -12345"],
+    ["PT1.S", "0 -12345"],
+    ["PT.5S", "0 -12345"],
+    ["pt1h2m", "1 3720000"],
+  ];
+  expectCorrectnessSuite([
+    {
+      name: "duration-parse-limits",
+      expectedStdout: cases
+        .map(([text, result]) => `${text} ${result}\n`)
+        .join(""),
+      source: `import [Duration] from "std/time.bpl";
+extern printf(fmt: string, ...);
+frame t(text: string) {
+    local d: Duration = Duration.fromMs(cast<long>(-12345));
+    local ok: bool = Duration.parse(text, &d);
+    printf("%s %d %ld\\n", text, cast<int>(ok), d.milliseconds);
+}
+frame main() ret int {
+${cases.map(([text]) => `    t("${text}");`).join("\n")}
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

@@ -7110,6 +7110,291 @@ export function generateStdlibProgram(
     };
   };
 
+  /**
+   * `Duration` text: Go-style and ISO 8601 parsing against an exact BigInt
+   * model, `format`/`formatIso`, and reading both forms back.
+   */
+  const durationBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const LONG_MAX = 2n ** 63n - 1n;
+    const LONG_MIN = -(2n ** 63n);
+    const digitsText = (min: number, max: number) =>
+      Array.from({ length: int(min, max) }, () => String(int(0, 9))).join("");
+    // Fraction digits after the ninth are ignored.
+    const fractionValue = (digits: string): [bigint, bigint] => {
+      const kept = digits.slice(0, 9);
+      return [kept === "" ? 0n : BigInt(kept), 10n ** BigInt(kept.length)];
+    };
+    const goUnits: Record<string, [bigint, bigint]> = {
+      h: [3600000000n, 1n],
+      m: [60000000n, 1n],
+      s: [1000000n, 1n],
+      ms: [1000n, 1n],
+      us: [1n, 1n],
+      ns: [1n, 1000n],
+    };
+    const isoUnits: Record<string, bigint> = {
+      D: 86400000n,
+      H: 3600000n,
+      M: 60000n,
+      S: 1000n,
+    };
+    const signed = (negative: boolean, magnitude: bigint): bigint | null => {
+      const value = negative ? -magnitude : magnitude;
+      return value >= LONG_MIN && value <= LONG_MAX ? value : null;
+    };
+    const parseGo = (text: string, negative: boolean): bigint | null => {
+      if (text === "0") return 0n;
+      if (text === "") return null;
+      let totalUs = 0n;
+      const component = /^([0-9]*)(?:\.([0-9]*))?(ms|us|ns|h|m|s)/;
+      let rest = text;
+      while (rest !== "") {
+        const match = component.exec(rest);
+        if (!match) return null;
+        const [all, whole = "", fraction, unit] = match;
+        if (whole === "" && (fraction ?? "") === "") return null;
+        const wholeValue = whole === "" ? 0n : BigInt(whole);
+        if (wholeValue > LONG_MAX) return null;
+        const [f, scale] = fractionValue(fraction ?? "");
+        const [num, den] = goUnits[unit!]!;
+        totalUs += ((wholeValue * scale + f) * num) / (scale * den);
+        rest = rest.slice(all.length);
+      }
+      return signed(negative, totalUs / 1000n);
+    };
+    const parseIso = (text: string, negative: boolean): bigint | null => {
+      const match =
+        /^(?:([0-9]+)(?:[.,]([0-9]+))?D)?(?:T(?:([0-9]+)(?:[.,]([0-9]+))?H)?(?:([0-9]+)(?:[.,]([0-9]+))?M)?(?:([0-9]+)(?:[.,]([0-9]+))?S)?)?$/i.exec(
+          text,
+        );
+      if (!match) return null;
+      const parts = [
+        [match[1], match[2], "D"],
+        [match[3], match[4], "H"],
+        [match[5], match[6], "M"],
+        [match[7], match[8], "S"],
+      ] as const;
+      const present = parts.filter(([whole]) => whole !== undefined);
+      if (present.length === 0) return null;
+      if (/T/i.test(text) && !present.some(([, , unit]) => unit !== "D")) {
+        return null;
+      }
+      // Only the last component may have a fraction.
+      if (present.slice(0, -1).some(([, fraction]) => fraction !== undefined)) {
+        return null;
+      }
+      let totalMs = 0n;
+      for (const [whole, fraction, unit] of present) {
+        const wholeValue = BigInt(whole!);
+        if (wholeValue > LONG_MAX) return null;
+        const [f, scale] = fractionValue(fraction ?? "");
+        totalMs += ((wholeValue * scale + f) * isoUnits[unit]!) / scale;
+      }
+      return signed(negative, totalMs);
+    };
+    const parse = (text: string): bigint | null => {
+      let rest = text;
+      let negative = false;
+      if (rest.startsWith("-") || rest.startsWith("+")) {
+        negative = rest[0] === "-";
+        rest = rest.slice(1);
+      }
+      if (/^p/i.test(rest)) return parseIso(rest.slice(1), negative);
+      return parseGo(rest, negative);
+    };
+    const formatGo = (ms: bigint): string => {
+      const sign = ms < 0n ? "-" : "";
+      const m = ms < 0n ? -ms : ms;
+      if (m === 0n) return "0s";
+      if (m < 1000n) return `${sign}${m}ms`;
+      const hours = m / 3600000n;
+      const minutes = (m / 60000n) % 60n;
+      const seconds = (m / 1000n) % 60n;
+      const millis = m % 1000n;
+      const fraction =
+        millis === 0n
+          ? ""
+          : `.${millis.toString().padStart(3, "0").replace(/0+$/, "")}`;
+      if (hours > 0n)
+        return `${sign}${hours}h${minutes}m${seconds}${fraction}s`;
+      if (minutes > 0n) return `${sign}${minutes}m${seconds}${fraction}s`;
+      return `${sign}${seconds}${fraction}s`;
+    };
+    const formatIso = (ms: bigint): string => {
+      const sign = ms < 0n ? "-" : "";
+      let m = ms < 0n ? -ms : ms;
+      const days = m / 86400000n;
+      m %= 86400000n;
+      const hours = m / 3600000n;
+      m %= 3600000n;
+      const minutes = m / 60000n;
+      m %= 60000n;
+      const seconds = m / 1000n;
+      const millis = m % 1000n;
+      let text = `${sign}P${days > 0n ? `${days}D` : ""}`;
+      if (hours + minutes + seconds + millis > 0n) {
+        text += "T";
+        if (hours > 0n) text += `${hours}H`;
+        if (minutes > 0n) text += `${minutes}M`;
+        if (millis > 0n) {
+          text += `${seconds}.${millis.toString().padStart(3, "0").replace(/0+$/, "")}S`;
+        } else if (seconds > 0n) {
+          text += `${seconds}S`;
+        }
+      } else if (days === 0n) {
+        text += "T0S";
+      }
+      return text;
+    };
+    const number = (): string =>
+      pick([
+        () => String(int(0, 99)),
+        () => digitsText(1, 3),
+        () => `0${int(0, 9)}`,
+        () => digitsText(10, 13),
+        () => digitsText(18, 20),
+      ])();
+    const fraction = (): string =>
+      pick(["", "", "", `.${digitsText(1, 3)}`, `.${digitsText(9, 12)}`, "."]);
+    const goText = (): string => {
+      if (int(0, 9) === 0) return "0";
+      const parts = Array.from({ length: int(1, 4) }, () => {
+        const unit = pick(Object.keys(goUnits));
+        return `${pick([number(), number(), ""])}${fraction()}${unit}`;
+      });
+      return parts.join("");
+    };
+    const isoText = (): string => {
+      const pieces: string[] = [];
+      const lower = int(0, 4) === 0;
+      if (int(0, 1) === 0) pieces.push(`${number()}D`);
+      const time = ["H", "M", "S"].filter(() => int(0, 1) === 0);
+      if (time.length > 0 || int(0, 5) === 0) {
+        pieces.push("T", ...time.map((unit) => `${number()}${unit}`));
+      }
+      if (pieces.length > 0 && int(0, 2) === 0) {
+        const last = pieces.length - 1;
+        if (pieces[last] !== "T") {
+          pieces[last] = pieces[last]!.replace(
+            /([A-Z])$/,
+            `${pick([".", ","])}${digitsText(1, 10)}$1`,
+          );
+        }
+      }
+      const text = `P${pieces.join("")}`;
+      return lower ? text.toLowerCase() : text;
+    };
+    const mutate = (text: string): string =>
+      pick([
+        () => `${text}x`,
+        () => text.replace(/[a-zA-Z]+$/, ""),
+        () => `${text}${text.replace(/^[-+]?P/i, "")}`,
+        () => text.replace(/\d/, ".5"),
+        () => text.replace(/(\d)([A-Za-z])/, "$1 $2"),
+        () => `-${text}`,
+        () => text.replace(/T/i, ""),
+        () => text.replace(/D/i, "Y"),
+        () => text.replace(/S$/i, "W"),
+        () => text.replace(/([0-9]+)H/i, "$1.5H"),
+        () =>
+          pick([
+            "",
+            "-",
+            "+",
+            "P",
+            "PT",
+            "P1DT",
+            "PT1S1H",
+            "PT1H1H",
+            "PT1.5H30M",
+            "PT1.S",
+            "PT.5S",
+            "P1H",
+            "PT1D",
+            "00",
+            "1.5.5s",
+            ".s",
+            "1",
+            "h",
+          ]),
+      ])();
+    const literal = (text: string) => `"${text}"`;
+    const parseLine = (text: string) => {
+      code.push(
+        `parsed = Duration.fromMs(cast<long>(-12345));`,
+        `printf("parse=%d %ld\\n", cast<int>(Duration.parse(${literal(text)}, &parsed)), parsed.milliseconds);`,
+      );
+      const value = parse(text);
+      output.push(value === null ? "parse=0 -12345" : `parse=1 ${value}`);
+    };
+    const longLit = (v: bigint) =>
+      v === LONG_MIN
+        ? "(cast<long>(-9223372036854775807) - 1)"
+        : `cast<long>(${v})`;
+    code.push("local parsed: Duration = Duration.fromMs(cast<long>(0));");
+    for (let index = int(6, 16); index > 0; index--) {
+      switch (int(0, 4)) {
+        case 0: {
+          const text = goText();
+          parseLine(
+            int(0, 4) === 0
+              ? mutate(text)
+              : `${pick(["", "", "-", "+"])}${text}`,
+          );
+          break;
+        }
+        case 1: {
+          const text = isoText();
+          parseLine(
+            int(0, 3) === 0 ? mutate(text) : `${pick(["", "", "-"])}${text}`,
+          );
+          break;
+        }
+        default: {
+          const ms = pick([
+            () => BigInt(int(-5000, 5000)),
+            () => BigInt(int(-2147483648, 2147483647)) * BigInt(int(1, 100000)),
+            () => LONG_MAX - BigInt(int(0, 2)),
+            () => LONG_MIN + BigInt(int(0, 2)),
+            () => BigInt(pick([1, -1])) * BigInt(int(0, 1000)) * 86400000n,
+          ])();
+          const name = fresh("duration");
+          code.push(
+            `local ${name}: Duration = Duration.fromMs(${longLit(ms)});`,
+            `local ${name}Go: string = ${name}.format();`,
+            `local ${name}Iso: string = ${name}.formatIso();`,
+            `printf("format=%s %s\\n", ${name}Go, ${name}Iso);`,
+            `parsed = Duration.fromMs(cast<long>(0));`,
+            `printf("back=%d %ld", cast<int>(Duration.parse(${name}Go, &parsed)), parsed.milliseconds);`,
+            `parsed = Duration.fromMs(cast<long>(0));`,
+            `printf(" %d %ld\\n", cast<int>(Duration.parse(${name}Iso, &parsed)), parsed.milliseconds);`,
+            `free(cast<*void>(${name}Go));`,
+            `free(cast<*void>(${name}Iso));`,
+          );
+          const go = formatGo(ms);
+          const iso = formatIso(ms);
+          output.push(`format=${go} ${iso}`);
+          const goBack = parse(go);
+          const isoBack = parse(iso);
+          output.push(
+            `back=${goBack === null ? "0 0" : `1 ${goBack}`} ${isoBack === null ? "0 0" : `1 ${isoBack}`}`,
+          );
+          break;
+        }
+      }
+    }
+    return {
+      imports: [
+        'import [free] from "std/c.bpl";',
+        'import [Duration] from "std/time.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -7158,6 +7443,7 @@ export function generateStdlibProgram(
     resultBlock,
     scopeStackBlock,
     ansiBlock,
+    durationBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))

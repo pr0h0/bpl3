@@ -4763,7 +4763,8 @@ frame isNegative(this: *Duration) ret bool
 frame abs(this: *Duration) ret Duration
 frame scale(this: *Duration, factor: long) ret Duration
 frame parse(text: string, output: *Duration) ret bool
-frame _parseIso(text: string, start: long, n: long, negative: bool, output: *Duration) ret bool
+frame _parseGo(text: string, start: long, n: long, total: *DurationTotal) ret bool
+frame _parseIso(text: string, start: long, n: long, total: *DurationTotal) ret bool
 frame formatIso(this: *Duration) ret string
 frame toMs(this: *Duration) ret long
 frame toSeconds(this: *Duration) ret long

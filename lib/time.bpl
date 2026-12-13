@@ -12,6 +12,88 @@ extern malloc(size: long) ret *void;
 extern snprintf(dst: string, size: long, format: string, ...) ret int;
 extern strlen(text: string) ret long;
 
+# One number of a duration: the integer part (which must fit a long) and up
+# to nine fraction digits.
+struct DurationNumber {
+    whole: ulong,
+    fraction: ulong,
+    fractionScale: ulong,
+    wholeDigits: int,
+    fractionDigits: int,
+    separator: bool,
+}
+
+# Reads digits, an optional '.' (or ',' when `allowComma`) and fraction
+# digits at `*position`. False when the integer part does not fit a long.
+frame _durationNumber(text: string, position: *long, n: long, allowComma: bool, number: *DurationNumber) ret bool {
+    local i: long = *position;
+    number.whole = 0;
+    number.fraction = 0;
+    number.fractionScale = 1;
+    number.wholeDigits = 0;
+    number.fractionDigits = 0;
+    number.separator = false;
+    loop ((i < n) && (text[i] >= '0') && (text[i] <= '9')) {
+        local digit: ulong = cast<ulong>(cast<int>(text[i]) - 48);
+        if (number.whole > ((cast<ulong>(9223372036854775807) - digit) / cast<ulong>(10))) {
+            return false;
+        }
+        number.whole = (number.whole * cast<ulong>(10)) + digit;
+        number.wholeDigits = number.wholeDigits + 1;
+        i = i + 1;
+    }
+    if ((i < n) && ((text[i] == '.') || (allowComma && (text[i] == ',')))) {
+        number.separator = true;
+        i = i + 1;
+        loop ((i < n) && (text[i] >= '0') && (text[i] <= '9')) {
+            if (number.fractionDigits < 9) {
+                number.fraction = (number.fraction * cast<ulong>(10)) + cast<ulong>(cast<int>(text[i]) - 48);
+                number.fractionScale = number.fractionScale * cast<ulong>(10);
+            }
+            number.fractionDigits = number.fractionDigits + 1;
+            i = i + 1;
+        }
+    }
+    *position = i;
+    return true;
+}
+
+# A running duration total: whole milliseconds plus a sub-millisecond carry
+# in microseconds, bounded by `limit` milliseconds.
+struct DurationTotal {
+    ms: ulong,
+    us: ulong,
+    limit: ulong,
+
+    # Adds `ms` milliseconds and `us` (< 1000) microseconds.
+    frame add(this: *DurationTotal, ms: ulong, us: ulong) ret bool {
+        this.us = this.us + us;
+        local carried: ulong = ms + (this.us / cast<ulong>(1000));
+        this.us = this.us % cast<ulong>(1000);
+        if ((carried < ms) || (carried > (this.limit - this.ms))) {
+            return false;
+        }
+        this.ms = this.ms + carried;
+        return true;
+    }
+
+    # Adds `number` units of `unitMs` milliseconds. The fraction is floored
+    # to microseconds when `microseconds`, otherwise to milliseconds.
+    frame addScaled(this: *DurationTotal, number: *DurationNumber, unitMs: ulong, microseconds: bool) ret bool {
+        if ((unitMs != cast<ulong>(0)) && (number.whole > (this.limit / unitMs))) {
+            return false;
+        }
+        local wholeMs: ulong = number.whole * unitMs;
+        # fraction < 10^9 and a unit of at most a day keep this in range.
+        if (microseconds) {
+            local fractionUs: ulong = (number.fraction * (unitMs * cast<ulong>(1000))) / number.fractionScale;
+            return this.add(wholeMs + (fractionUs / cast<ulong>(1000)), fractionUs % cast<ulong>(1000)) && (wholeMs <= this.limit);
+        }
+        local fractionMs: ulong = (number.fraction * unitMs) / number.fractionScale;
+        return this.add(wholeMs + fractionMs, cast<ulong>(0)) && (wholeMs <= this.limit);
+    }
+}
+
 struct Duration {
     milliseconds: long,
 
@@ -130,10 +212,16 @@ struct Duration {
 
     /#
         Parses Go-style durations such as "1h30m", "1.5s", "250ms", "-2m"
-        or "1h2m3.25s" (units h, m, s, ms, us and ns; finer units are
-        truncated to milliseconds), and ISO 8601 durations such as "PT1H30M",
-        "P2DT3H" or "PT0.5S" (days count as 24 hours; years, months and weeks
-        are rejected). Returns false, leaving `output` unchanged, otherwise.
+        or "1h2m3.25s" (units h, m, s, ms, us and ns, in any order and
+        repeatable; each component is truncated to whole microseconds and
+        the total to milliseconds), and ISO 8601 durations such as "PT1H30M",
+        "P2DT3H" or "PT0.5S" (designators D, then T and H, M, S, in that
+        order and at most once each, with a fraction only on the last; days
+        count as 24 hours; years, months and weeks are rejected). Every
+        number must fit a long, digits of a fraction after the ninth are
+        ignored, and the total must fit a Duration, so whatever `format` and
+        `formatIso` produce reads back. Returns false, leaving `output`
+        unchanged, otherwise.
     #/
     frame parse(text: string, output: *Duration) ret bool {
         if ((text == nullptr) || (output == nullptr)) {
@@ -149,58 +237,63 @@ struct Duration {
             negative = text[0] == '-';
             i = 1;
         }
+        local total: DurationTotal;
+        total.ms = 0;
+        total.us = 0;
+        # A negative total may reach 2^63 milliseconds.
+        total.limit = cast<ulong>(9223372036854775807);
+        if (negative) {
+            total.limit = total.limit + cast<ulong>(1);
+        }
         if ((i < n) && ((text[i] == 'P') || (text[i] == 'p'))) {
-            return Duration._parseIso(text, i + 1, n, negative, output);
-        }
-        if (((n - i) == cast<long>(1)) && (text[i] == '0')) {
-            *output = Duration.fromMs(0);
-            return true;
-        }
-        # Total in microseconds keeps "1.5ms" exact before truncation.
-        local totalUs: long = 0;
-        local any: bool = false;
-        loop (i < n) {
-            local whole: long = 0;
-            local fraction: long = 0;
-            local fractionScale: long = 1;
-            local digits: int = 0;
-            loop ((i < n) && (text[i] >= '0') && (text[i] <= '9')) {
-                if (whole > cast<long>(100000000000)) {
-                    return false;
-                }
-                whole = (whole * 10) + cast<long>(cast<int>(text[i]) - 48);
-                i = i + 1;
-                digits = digits + 1;
-            }
-            if ((i < n) && (text[i] == '.')) {
-                i = i + 1;
-                loop ((i < n) && (text[i] >= '0') && (text[i] <= '9')) {
-                    if (fractionScale < cast<long>(1000000000)) {
-                        fraction = (fraction * 10) + cast<long>(cast<int>(text[i]) - 48);
-                        fractionScale = fractionScale * 10;
-                    }
-                    i = i + 1;
-                    digits = digits + 1;
-                }
-            }
-            if (digits == 0) {
+            if (!Duration._parseIso(text, i + 1, n, &total)) {
                 return false;
             }
-            local unitUs: long = 0;
+        } else if (((n - i) == cast<long>(1)) && (text[i] == '0')) {
+            # The bare "0" needs no unit.
+        } else if (!Duration._parseGo(text, i, n, &total)) {
+            return false;
+        }
+        local magnitude: ulong = total.ms;
+        if (negative) {
+            magnitude = cast<ulong>(0) - magnitude;
+        }
+        *output = Duration.fromMs(cast<long>(magnitude));
+        return true;
+    }
+
+    frame _parseGo(text: string, start: long, n: long, total: *DurationTotal) ret bool {
+        local i: long = start;
+        if (i >= n) {
+            return false;
+        }
+        loop (i < n) {
+            local number: DurationNumber;
+            if (!_durationNumber(text, &i, n, false, &number)) {
+                return false;
+            }
+            if ((number.wholeDigits + number.fractionDigits) == 0) {
+                return false;
+            }
+            # Microseconds per unit; nanoseconds are handled apart.
+            local unitUs: ulong = 0;
             if (((i + 1) < n) && (text[i] == 'm') && (text[i + 1] == 's')) {
                 unitUs = 1000;
                 i = i + 2;
             } else if (((i + 1) < n) && (text[i] == 'u') && (text[i + 1] == 's')) {
-                unitUs = 1;
+                # Whole microseconds; a fraction of one adds nothing.
                 i = i + 2;
+                if (!total.add(number.whole / cast<ulong>(1000), number.whole % cast<ulong>(1000))) {
+                    return false;
+                }
+                continue;
             } else if (((i + 1) < n) && (text[i] == 'n') && (text[i + 1] == 's')) {
-                # Nanoseconds: scale the fraction instead.
-                fractionScale = fractionScale * 1000;
-                unitUs = 1;
-                local nanos: long = whole;
-                whole = nanos / 1000;
-                fraction = fraction + ((nanos % 1000) * (fractionScale / 1000));
                 i = i + 2;
+                local micros: ulong = number.whole / cast<ulong>(1000);
+                if (!total.add(micros / cast<ulong>(1000), micros % cast<ulong>(1000))) {
+                    return false;
+                }
+                continue;
             } else if ((i < n) && (text[i] == 'h')) {
                 unitUs = 3600000000;
                 i = i + 1;
@@ -213,28 +306,21 @@ struct Duration {
             } else {
                 return false;
             }
-            if (whole > (cast<long>(9000000000000000) / unitUs)) {
+            if (!total.addScaled(&number, unitUs / cast<ulong>(1000), true)) {
                 return false;
             }
-            totalUs = totalUs + (whole * unitUs) + ((fraction * unitUs) / fractionScale);
-            any = true;
         }
-        if (!any) {
-            return false;
-        }
-        local ms: long = totalUs / 1000;
-        if (negative) {
-            ms = -ms;
-        }
-        *output = Duration.fromMs(ms);
         return true;
     }
 
-    frame _parseIso(text: string, start: long, n: long, negative: bool, output: *Duration) ret bool {
+    frame _parseIso(text: string, start: long, n: long, total: *DurationTotal) ret bool {
         local i: long = start;
         local inTime: bool = false;
-        local totalMs: long = 0;
+        local timeComponents: int = 0;
+        # Designators must appear in the order D, H, M, S: 0 means none yet.
+        local lastOrder: int = 0;
         local any: bool = false;
+        local sawFraction: bool = false;
         loop (i < n) {
             if ((text[i] == 'T') || (text[i] == 't')) {
                 if (inTime) {
@@ -244,58 +330,53 @@ struct Duration {
                 i = i + 1;
                 continue;
             }
-            local whole: long = 0;
-            local fraction: long = 0;
-            local fractionScale: long = 1;
-            local digits: int = 0;
-            loop ((i < n) && (text[i] >= '0') && (text[i] <= '9')) {
-                if (whole > cast<long>(100000000000)) {
-                    return false;
-                }
-                whole = (whole * 10) + cast<long>(cast<int>(text[i]) - 48);
-                i = i + 1;
-                digits = digits + 1;
+            # Only the last component may carry a fraction.
+            if (sawFraction) {
+                return false;
             }
-            if ((i < n) && ((text[i] == '.') || (text[i] == ','))) {
-                i = i + 1;
-                loop ((i < n) && (text[i] >= '0') && (text[i] <= '9')) {
-                    if (fractionScale < cast<long>(1000000)) {
-                        fraction = (fraction * 10) + cast<long>(cast<int>(text[i]) - 48);
-                        fractionScale = fractionScale * 10;
-                    }
-                    i = i + 1;
-                }
+            local number: DurationNumber;
+            if (!_durationNumber(text, &i, n, true, &number)) {
+                return false;
             }
-            if ((digits == 0) || (i >= n)) {
+            if ((number.wholeDigits == 0) || (number.separator && (number.fractionDigits == 0)) || (i >= n)) {
                 return false;
             }
             local unit: char = text[i];
             i = i + 1;
-            local unitMs: long = 0;
+            local unitMs: ulong = 0;
+            local order: int = 0;
             if (!inTime && ((unit == 'D') || (unit == 'd'))) {
                 unitMs = 86400000;
+                order = 1;
             } else if (inTime && ((unit == 'H') || (unit == 'h'))) {
                 unitMs = 3600000;
+                order = 2;
             } else if (inTime && ((unit == 'M') || (unit == 'm'))) {
                 unitMs = 60000;
+                order = 3;
             } else if (inTime && ((unit == 'S') || (unit == 's'))) {
                 unitMs = 1000;
+                order = 4;
             } else {
                 return false;
             }
-            if (whole > (cast<long>(9000000000000000) / unitMs)) {
+            if (order <= lastOrder) {
                 return false;
             }
-            totalMs = totalMs + (whole * unitMs) + ((fraction * unitMs) / fractionScale);
+            lastOrder = order;
+            if (inTime) {
+                timeComponents = timeComponents + 1;
+            }
+            sawFraction = number.separator;
+            if (!total.addScaled(&number, unitMs, false)) {
+                return false;
+            }
             any = true;
         }
-        if (!any) {
+        # "P" alone and a "T" with no time component are not durations.
+        if (!any || (inTime && (timeComponents == 0))) {
             return false;
         }
-        if (negative) {
-            totalMs = -totalMs;
-        }
-        *output = Duration.fromMs(totalMs);
         return true;
     }
 
