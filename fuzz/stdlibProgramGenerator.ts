@@ -2535,6 +2535,246 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     };
   };
 
+  /** `std/decimal` against exact BigInt arithmetic, including the 64-bit limits. */
+  const decimalBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    type Dec = { units: bigint; scale: number };
+    const MAX = (1n << 63n) - 1n;
+    const MIN = -(1n << 63n);
+    const pow = (e: number) => 10n ** BigInt(e);
+    const fits = (units: bigint) => units >= MIN && units <= MAX;
+    const unitsText = (units: bigint) =>
+      units === MIN ? "-9223372036854775807 - 1" : String(units);
+    const randomUnits = (): bigint => {
+      switch (int(0, 5)) {
+        case 0:
+          return BigInt(int(-9, 9));
+        case 1:
+          return MAX - BigInt(int(0, 3));
+        case 2:
+          return MIN + BigInt(int(0, 3));
+        case 3:
+          return BigInt(pick([-1, 1])) * pow(int(9, 18)) + BigInt(int(-5, 5));
+        default:
+          return BigInt(int(-999999, 999999));
+      }
+    };
+    const randomScale = () => pick([0, 0, 1, 2, 3, int(0, 18), 18]);
+    const show = (value: Dec) => {
+      const negative = value.units < 0n;
+      const digits = (negative ? -value.units : value.units)
+        .toString()
+        .padStart(value.scale + 1, "0");
+      const whole = digits.slice(0, digits.length - value.scale);
+      const fraction = digits.slice(digits.length - value.scale);
+      return `${negative ? "-" : ""}${whole}${value.scale > 0 ? `.${fraction}` : ""}`;
+    };
+    // Rounds numerator / denominator (both exact) with a Decimal mode.
+    const divide = (numerator: bigint, denominator: bigint, mode: number) => {
+      if (denominator < 0n)
+        [numerator, denominator] = [-numerator, -denominator];
+      const quotient = numerator / denominator;
+      const remainder = numerator % denominator;
+      if (remainder === 0n) return quotient;
+      const negative = numerator < 0n;
+      const twice = 2n * (remainder < 0n ? -remainder : remainder);
+      const half = twice > denominator ? 1 : twice === denominator ? 0 : -1;
+      const away = [
+        half > 0 || (half === 0 && quotient % 2n !== 0n),
+        half >= 0,
+        false,
+        true,
+        negative,
+        !negative,
+      ][mode]!;
+      return away ? quotient + (negative ? -1n : 1n) : quotient;
+    };
+    const values: { name: string; value: Dec }[] = [];
+    const addValue = (value: Dec) => {
+      const name = fresh("dec");
+      code.push(
+        `local ${name}: Decimal = Decimal.new(${unitsText(value.units)}, ${value.scale});`,
+      );
+      values.push({ name, value });
+    };
+    for (let index = int(2, 4); index > 0; index--) {
+      addValue({ units: randomUnits(), scale: randomScale() });
+    }
+    // Prints a Decimal result, or "ovf" when the exact result does not fit.
+    const result = (
+      label: string,
+      expr: string,
+      units: bigint,
+      scale: number,
+    ) => {
+      const name = fresh("r");
+      code.push(
+        `try { local ${name}: Decimal = ${expr}; local s${name}: String = ${name}.toString(); printf("${label}=%s\\n", s${name}.cstr()); s${name}.destroy(); } catch (e: string) { printf("${label}=%s\\n", e); }`,
+      );
+      output.push(
+        `${label}=${fits(units) ? show({ units, scale }) : "Decimal overflow"}`,
+      );
+    };
+    for (let index = int(6, 16); index > 0; index--) {
+      const { name: a, value: x } = pick(values);
+      const { name: b, value: y } = pick(values);
+      const top = Math.max(x.scale, y.scale);
+      const aligned = (value: Dec) => value.units * pow(top - value.scale);
+      const mode = int(0, 5);
+      switch (int(0, 9)) {
+        case 0:
+          result("add", `${a}.add(&${b})`, aligned(x) + aligned(y), top);
+          break;
+        case 1:
+          result("sub", `${a}.subtract(&${b})`, aligned(x) - aligned(y), top);
+          break;
+        case 2: {
+          const scale = x.scale + y.scale;
+          const product = x.units * y.units;
+          code.push(
+            `try { local m: Decimal = ${a}.multiply(&${b}); local ms: String = m.toString(); printf("mul=%s\\n", ms.cstr()); ms.destroy(); } catch (e: string) { printf("mul=%s\\n", e); }`,
+          );
+          output.push(
+            `mul=${scale <= 18 && fits(product) ? show({ units: product, scale }) : "Decimal overflow"}`,
+          );
+          break;
+        }
+        case 3: {
+          const scale = randomScale();
+          if (y.units === 0n) {
+            code.push(
+              `try { ${a}.divide(&${b}, ${scale}, ${mode}); } catch (e: string) { printf("div=%s\\n", e); }`,
+            );
+            output.push("div=Decimal division by zero");
+            break;
+          }
+          // x / y * 10^scale = x.units * 10^(scale + y.scale) / (y.units * 10^x.scale)
+          result(
+            "div",
+            `${a}.divide(&${b}, ${scale}, ${mode})`,
+            divide(
+              x.units * pow(scale + y.scale),
+              y.units * pow(x.scale),
+              mode,
+            ),
+            scale,
+          );
+          break;
+        }
+        case 4: {
+          const scale = randomScale();
+          const units =
+            scale >= x.scale
+              ? x.units * pow(scale - x.scale)
+              : divide(x.units, pow(x.scale - scale), mode);
+          result("rescale", `${a}.rescale(${scale}, ${mode})`, units, scale);
+          break;
+        }
+        case 5: {
+          const order = Math.sign(Number(aligned(x) - aligned(y)));
+          code.push(
+            `printf("cmp=%d %d %d\\n", ${a}.compare(&${b}), cast<int>(${a}.equals(&${b})), ${a}.sign());`,
+          );
+          output.push(
+            `cmp=${order} ${Number(order === 0)} ${Math.sign(Number(x.units))}`,
+          );
+          break;
+        }
+        case 6: {
+          let { units, scale } = x;
+          while (scale > 0 && units % 10n === 0n) {
+            units /= 10n;
+            scale--;
+          }
+          result("norm", `${a}.normalize()`, units, scale);
+          result("neg", `${a}.negate()`, -x.units, x.scale);
+          result(
+            "abs",
+            `${a}.abs()`,
+            x.units < 0n ? -x.units : x.units,
+            x.scale,
+          );
+          break;
+        }
+        case 7: {
+          const parts = int(1, 7);
+          const share = x.units / BigInt(parts);
+          const rest = x.units % BigInt(parts);
+          const shares = Array.from({ length: parts }, (_, i) =>
+            show({
+              units:
+                share +
+                (BigInt(i) < (rest < 0n ? -rest : rest)
+                  ? rest < 0n
+                    ? -1n
+                    : 1n
+                  : 0n),
+              scale: x.scale,
+            }),
+          );
+          code.push(
+            `loop (local i: int = 0; i < ${parts}; i = i + 1) { local p: Decimal = ${a}.allocate(${parts}, i); local ps: String = p.toString(); printf("[%s]", ps.cstr()); ps.destroy(); }`,
+            `printf("\\n");`,
+          );
+          output.push(shares.map((part) => `[${part}]`).join(""));
+          break;
+        }
+        case 8: {
+          // A written value parses back to the same units and scale.
+          const written = show(x);
+          const variant = pick([
+            written,
+            written.startsWith("-") ? written : `+${written}`,
+            written.replace(/^(-?)0\./, "$1."),
+          ]);
+          code.push(
+            `match (Decimal.parse("${variant}")) { Option<Decimal>.Some(p) => { local ps: String = p.toString(); printf("parse=%s %d\\n", ps.cstr(), cast<int>(p.equals(&${a}))); ps.destroy(); }, Option<Decimal>.None => printf("parse=none\\n"), }`,
+          );
+          output.push(`parse=${written} 1`);
+          break;
+        }
+        default: {
+          const scale = Math.min(18, x.scale + int(0, 2));
+          const bad = pick([
+            "",
+            "-",
+            ".",
+            "1.2.3",
+            "12a",
+            " 1",
+            "9223372036854775808",
+            "-9223372036854775809",
+            `0.${"1".repeat(19)}`,
+          ]);
+          code.push(
+            `match (Decimal.parse("${bad}")) { Option<Decimal>.Some(_p) => printf("bad=some\\n"), Option<Decimal>.None => printf("bad=none\\n"), }`,
+          );
+          output.push("bad=none");
+          result(
+            "round",
+            `${a}.round(${scale})`,
+            x.units * pow(scale - x.scale),
+            scale,
+          );
+          break;
+        }
+      }
+    }
+    for (const { name, value } of values) {
+      result("value", name, value.units, value.scale);
+    }
+    return {
+      imports: [
+        'import [Decimal] from "std/decimal.bpl";',
+        'import [Option] from "std/option.bpl";',
+        'import [String] from "std/string.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks = [
     stringBlock,
     arrayBlock,
@@ -2564,6 +2804,7 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     ringBlock,
     unionFindBlock,
     trieBlock,
+    decimalBlock,
   ];
   const chosen = Array.from({ length: int(2, 5) }, () => pick(blocks)());
   const lines = [

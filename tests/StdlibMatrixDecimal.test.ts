@@ -100,3 +100,59 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-954: compare, add, subtract, divide and parse threw or rejected
+// values whose results fit, because intermediate values overflowed.
+it("keeps Decimal intermediates from overflowing", () => {
+  expectCorrectnessSuite([
+    {
+      name: "decimal limits",
+      expectedStdout:
+        "cmp 1 -1 1 -1 0\nmin -9223372036854775808 none\nsum 100000000000000000.0 9223372036854775807\ndiv 1.00 -0.333333333333333333 0 -1 -9223372036854775808\nerror Decimal overflow\nerror Decimal overflow\n",
+      source: `import [Decimal], DECIMAL_ROUND_HALF_EVEN, DECIMAL_ROUND_HALF_UP, DECIMAL_ROUND_FLOOR, DECIMAL_ROUND_CEILING from "std/decimal.bpl";
+import [String] from "std/string.bpl";
+import [Option] from "std/option.bpl";
+extern printf(fmt: string, ...);
+
+frame show(value: Decimal) {
+    local text: String = value.toString();
+    printf(" %s", text.cstr());
+    text.destroy();
+}
+
+frame main() ret int {
+    local max: Decimal = Decimal.new(9223372036854775807, 0);
+    local min: Decimal = Decimal.new(-9223372036854775807 - 1, 0);
+    local minusOne: Decimal = Decimal.new(-1, 0);
+    local wide: Decimal = Decimal.new(1000000000000000000, 0);
+    local tiny: Decimal = Decimal.new(1, 18);
+    printf("cmp %d %d %d %d %d\\n", max.compare(&minusOne), min.compare(&max), wide.compare(&tiny), min.sign(), Decimal.zero().sign());
+    printf("min");
+    match (Decimal.parse("-9223372036854775808")) {
+        Option<Decimal>.Some(parsed) => show(parsed),
+        Option<Decimal>.None => printf(" none"),
+    }
+    printf(" %s\\n", Decimal.parse("9223372036854775808").isNone() ? "none" : "some");
+    printf("sum");
+    local cancel: Decimal = Decimal.new(-9000000000000000000, 1);
+    show(wide.add(&cancel));
+    show(minusOne.subtract(&min));
+    printf("\\ndiv");
+    show(wide.divide(&wide, 2, DECIMAL_ROUND_HALF_EVEN));
+    local one: Decimal = Decimal.new(1, 0);
+    local three: Decimal = Decimal.new(-3, 0);
+    show(one.divide(&three, 18, DECIMAL_ROUND_HALF_UP));
+    local small: Decimal = Decimal.new(5, 18);
+    local seven: Decimal = Decimal.new(-7, 0);
+    show(small.divide(&seven, 0, DECIMAL_ROUND_CEILING));
+    show(small.divide(&seven, 0, DECIMAL_ROUND_FLOOR));
+    show(min.divide(&one, 0, DECIMAL_ROUND_HALF_EVEN));
+    printf("\\n");
+    try { min.divide(&minusOne, 0, DECIMAL_ROUND_HALF_EVEN); } catch (m: string) { printf("error %s\\n", m); }
+    try { max.add(&tiny); } catch (m: string) { printf("error %s\\n", m); }
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

@@ -4,6 +4,26 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-954: Decimal threw "Decimal overflow" for results that fit
+
+**Status**: Fixed
+
+`std/decimal.bpl` promises that only a result outside the 64-bit range
+throws, but several operations overflowed in an intermediate value. `compare`
+and `equals` subtracted, so comparing `9223372036854775807` with `-1`, or
+`10^18` with `10^-18` (aligned to scale 18), threw. `add` rescaled both
+operands to the larger scale first, so `10^18 + (-9·10^17 at scale 1)`
+threw although the sum is `10^17`; `subtract` negated its operand, so
+`-1 - MIN` threw. `divide` multiplied the numerator by `10^shift`, so
+`10^18 / 10^18` at scale 2 threw, and negating a negative divisor failed
+on `MIN`. `parse` rejected `-9223372036854775808`, which `toString` prints.
+Sums now combine unsigned magnitudes and signs, division is long division
+on magnitudes (the next digit comes from adding the remainder ten times
+modulo the divisor), comparisons check signs and then compare scaled
+magnitudes, and `parse` accumulates a magnitude up to 2^63. `Decimal.sign`
+is new. Found while adding a `Decimal` block, checked against exact BigInt
+arithmetic, to the standard library fuzzer.
+
 ### BUG-953: SemVer ranges mishandled bare wildcards and parts after a wildcard
 
 **Status**: Fixed

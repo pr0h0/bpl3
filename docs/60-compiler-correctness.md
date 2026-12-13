@@ -474,7 +474,8 @@ Each campaign iteration picks one input lane:
   `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections
   (including the ordered `TreeMap` with floor, ceiling and range queries and
   the `LruCache` eviction order, `RingBuffer` at both ends and when full,
-  `UnionFind` set sizes and `Trie` prefix queries), `BigInt`,
+  `UnionFind` set sizes and `Trie` prefix queries), `BigInt`, `Decimal`
+  (against exact BigInt arithmetic up to the 64-bit limits),
   `Rational`, `Parse`, dates, paths, URLs, UTF-8, regular expressions, JSON
   (including `JSON.stringify<T>`, `JSON.parse<T>` and `TypeInfo` on random
   structs), the codecs, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums

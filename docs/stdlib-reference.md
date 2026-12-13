@@ -1308,6 +1308,7 @@ frame divide(this: *Decimal, other: *Decimal, scale: int, mode: int) ret Decimal
 frame multiplyLong(this: *Decimal, factor: long) ret Decimal
 frame allocate(this: *Decimal, parts: int, index: int) ret Decimal
 frame compare(this: *Decimal, other: *Decimal) ret int
+frame sign(this: *Decimal) ret int
 frame equals(this: *Decimal, other: *Decimal) ret bool
 frame isZero(this: *Decimal) ret bool
 frame isNegative(this: *Decimal) ret bool

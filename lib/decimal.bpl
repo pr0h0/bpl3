@@ -58,40 +58,144 @@ frame _decimalCheckedMul(a: long, b: long) ret long {
     return product;
 }
 
-frame _decimalCheckedAdd(a: long, b: long) ret long {
-    if ((b > cast<long>(0)) && (a > (cast<long>(9223372036854775807) - b))) {
-        throw "Decimal overflow";
+global DECIMAL_MAX_MAGNITUDE: ulong = 18446744073709551615;
+
+# |value| as an unsigned magnitude (2^63 for the minimum long).
+frame _decimalMagnitude(value: long) ret ulong {
+    if (value < cast<long>(0)) {
+        return cast<ulong>(0) - cast<ulong>(value);
     }
-    if ((b < cast<long>(0)) && (a < ((cast<long>(-9223372036854775807) - 1) - b))) {
-        throw "Decimal overflow";
-    }
-    return a + b;
+    return cast<ulong>(value);
 }
 
-# numerator / denominator (denominator > 0) rounded with `mode`.
-frame _decimalDivideRounded(numerator: long, denominator: long, mode: int) ret long {
-    local quotient: long = numerator / denominator;
-    local remainder: long = numerator % denominator;
-    if (remainder == cast<long>(0)) {
-        return quotient;
+# The long with this magnitude and sign; throws when it does not fit.
+frame _decimalSigned(magnitude: ulong, negative: bool) ret long {
+    local limit: ulong = cast<ulong>(9223372036854775807);
+    if (negative) {
+        limit = limit + cast<ulong>(1);
     }
-    local negative: bool = numerator < cast<long>(0);
-    local magnitude: long = remainder;
-    if (magnitude < cast<long>(0)) {
-        magnitude = -magnitude;
+    if (magnitude > limit) {
+        throw "Decimal overflow";
     }
-    # Compare 2 * remainder with the denominator without overflow.
-    local half: int = 0;
-    if (magnitude > (denominator - magnitude)) {
-        half = 1;
-    } else if (magnitude == (denominator - magnitude)) {
-        half = 0;
-    } else {
-        half = -1;
+    if (negative) {
+        return cast<long>(cast<ulong>(0) - magnitude);
+    }
+    return cast<long>(magnitude);
+}
+
+# -1, 0 or 1 as `a` (scale `aScale`) is below, equal to or above `b`
+# (scale `bScale`), comparing unsigned magnitudes without overflow.
+frame _decimalCompareMagnitudes(a: ulong, aScale: int, b: ulong, bScale: int) ret int {
+    if (aScale < bScale) {
+        return -_decimalCompareMagnitudes(b, bScale, a, aScale);
+    }
+    # Compare a with b * 10^(aScale - bScale); a scaled b beyond 64 bits is
+    # larger than any a.
+    local scaled: ulong = b;
+    loop (local i: int = bScale; i < aScale; i = i + 1) {
+        if (scaled > (DECIMAL_MAX_MAGNITUDE / cast<ulong>(10))) {
+            return -1;
+        }
+        scaled = scaled * cast<ulong>(10);
+    }
+    if (a < scaled) {
+        return -1;
+    }
+    if (a > scaled) {
+        return 1;
+    }
+    return 0;
+}
+
+# The units of a + b (or a - b when `subtract`) at the larger scale, from
+# signed magnitudes so that only a sum that does not fit throws. A scaled
+# magnitude beyond 64 bits cannot be cancelled by the other operand, whose
+# magnitude is at most 2^63.
+frame _decimalSum(a: long, aScale: int, b: long, bScale: int, subtract: bool) ret long {
+    local aNegative: bool = a < cast<long>(0);
+    local bNegative: bool = (b < cast<long>(0)) != subtract;
+    local left: ulong = _decimalMagnitude(a);
+    local right: ulong = _decimalMagnitude(b);
+    loop (local i: int = aScale; i < bScale; i = i + 1) {
+        if (left > (DECIMAL_MAX_MAGNITUDE / cast<ulong>(10))) {
+            throw "Decimal overflow";
+        }
+        left = left * cast<ulong>(10);
+    }
+    loop (local i: int = bScale; i < aScale; i = i + 1) {
+        if (right > (DECIMAL_MAX_MAGNITUDE / cast<ulong>(10))) {
+            throw "Decimal overflow";
+        }
+        right = right * cast<ulong>(10);
+    }
+    if (aNegative == bNegative) {
+        if (left > (DECIMAL_MAX_MAGNITUDE - right)) {
+            throw "Decimal overflow";
+        }
+        return _decimalSigned(left + right, aNegative);
+    }
+    if (left >= right) {
+        return _decimalSigned(left - right, aNegative);
+    }
+    return _decimalSigned(right - left, bNegative);
+}
+
+# numerator * 10^up / (denominator * 10^down) rounded with `mode`, computed
+# on unsigned magnitudes by long division so that no intermediate value
+# overflows; throws only when the rounded quotient does not fit in a long.
+# Callers pass `up` or `down`, not both.
+frame _decimalQuotient(numerator: long, denominator: long, up: int, down: int, mode: int) ret long {
+    local negative: bool = (numerator < cast<long>(0)) != (denominator < cast<long>(0));
+    local divisor: ulong = _decimalMagnitude(denominator);
+    # A divisor beyond 64 bits exceeds twice any numerator magnitude.
+    local divisorFits: bool = true;
+    loop (local i: int = 0; i < down; i = i + 1) {
+        if (divisor > (DECIMAL_MAX_MAGNITUDE / cast<ulong>(10))) {
+            divisorFits = false;
+            break;
+        }
+        divisor = divisor * cast<ulong>(10);
+    }
+    local quotient: ulong = 0;
+    local remainder: ulong = _decimalMagnitude(numerator);
+    if (divisorFits) {
+        quotient = remainder / divisor;
+        remainder = remainder % divisor;
+        loop (local i: int = 0; i < up; i = i + 1) {
+            # The next digit is (10 * remainder) / divisor; add the
+            # remainder ten times modulo the divisor so nothing overflows.
+            local digit: ulong = 0;
+            local next: ulong = 0;
+            loop (local j: int = 0; j < 10; j = j + 1) {
+                if (next >= (divisor - remainder)) {
+                    next = next - (divisor - remainder);
+                    digit = digit + cast<ulong>(1);
+                } else {
+                    next = next + remainder;
+                }
+            }
+            if (quotient > ((DECIMAL_MAX_MAGNITUDE - digit) / cast<ulong>(10))) {
+                throw "Decimal overflow";
+            }
+            quotient = (quotient * cast<ulong>(10)) + digit;
+            remainder = next;
+        }
+    }
+    if (remainder == cast<ulong>(0)) {
+        return _decimalSigned(quotient, negative);
+    }
+    # Compare 2 * remainder with the divisor without overflow.
+    local half: int = -1;
+    if (divisorFits) {
+        if (remainder > (divisor - remainder)) {
+            half = 1;
+        } else if (remainder == (divisor - remainder)) {
+            half = 0;
+        }
     }
     local awayFromZero: bool = false;
     if (mode == DECIMAL_ROUND_HALF_EVEN) {
-        awayFromZero = (half > 0) || ((half == 0) && ((quotient % 2) != cast<long>(0)));
+        awayFromZero = (half > 0) || ((half == 0) && ((quotient % cast<ulong>(2)) != cast<ulong>(0)));
     } else if (mode == DECIMAL_ROUND_HALF_UP) {
         awayFromZero = half >= 0;
     } else if (mode == DECIMAL_ROUND_DOWN) {
@@ -106,12 +210,12 @@ frame _decimalDivideRounded(numerator: long, denominator: long, mode: int) ret l
         throw "Decimal: unknown rounding mode";
     }
     if (awayFromZero) {
-        if (negative) {
-            return quotient - 1;
+        if (quotient == DECIMAL_MAX_MAGNITUDE) {
+            throw "Decimal overflow";
         }
-        return quotient + 1;
+        quotient = quotient + cast<ulong>(1);
     }
-    return quotient;
+    return _decimalSigned(quotient, negative);
 }
 
 struct Decimal {
@@ -144,7 +248,12 @@ struct Decimal {
             negative = text[0] == '-';
             i = 1;
         }
-        local units: long = 0;
+        # The magnitude may reach 2^63 when the value is negative.
+        local limit: ulong = cast<ulong>(9223372036854775807);
+        if (negative) {
+            limit = limit + cast<ulong>(1);
+        }
+        local magnitude: ulong = 0;
         local scale: int = 0;
         local digits: int = 0;
         local seenPoint: bool = false;
@@ -164,21 +273,18 @@ struct Decimal {
                 }
                 scale = scale + 1;
             }
-            local digit: long = cast<long>(cast<int>(c) - 48);
-            if (units > ((cast<long>(9223372036854775807) - digit) / 10)) {
+            local digit: ulong = cast<ulong>(cast<int>(c) - 48);
+            if (magnitude > ((limit - digit) / cast<ulong>(10))) {
                 return Option<Decimal>.None;
             }
-            units = (units * 10) + digit;
+            magnitude = (magnitude * cast<ulong>(10)) + digit;
             digits = digits + 1;
             i = i + 1;
         }
         if (digits == 0) {
             return Option<Decimal>.None;
         }
-        if (negative) {
-            units = -units;
-        }
-        return Option<Decimal>.Some(Decimal { units: units, scale: scale });
+        return Option<Decimal>.Some(Decimal { units: _decimalSigned(magnitude, negative), scale: scale });
     }
 
     # Rounds `value * 10^scale` (computed in double precision) half-even,
@@ -213,7 +319,7 @@ struct Decimal {
         if (scale >= this.scale) {
             return Decimal { units: _decimalCheckedMul(this.units, _decimalPow10(scale - this.scale)), scale: scale };
         }
-        return Decimal { units: _decimalDivideRounded(this.units, _decimalPow10(this.scale - scale), mode), scale: scale };
+        return Decimal { units: _decimalQuotient(this.units, 1, 0, this.scale - scale, mode), scale: scale };
     }
 
     # Rounds to `scale` digits with banker's rounding.
@@ -226,14 +332,15 @@ struct Decimal {
         if (other.scale > scale) {
             scale = other.scale;
         }
-        local a: Decimal = this.rescale(scale, DECIMAL_ROUND_DOWN);
-        local b: Decimal = other.rescale(scale, DECIMAL_ROUND_DOWN);
-        return Decimal { units: _decimalCheckedAdd(a.units, b.units), scale: scale };
+        return Decimal { units: _decimalSum(this.units, this.scale, other.units, other.scale, false), scale: scale };
     }
 
     frame subtract(this: *Decimal, other: *Decimal) ret Decimal {
-        local negated: Decimal = other.negate();
-        return this.add(&negated);
+        local scale: int = this.scale;
+        if (other.scale > scale) {
+            scale = other.scale;
+        }
+        return Decimal { units: _decimalSum(this.units, this.scale, other.units, other.scale, true), scale: scale };
     }
 
     frame negate(this: *Decimal) ret Decimal {
@@ -267,18 +374,10 @@ struct Decimal {
         }
         # units = this.units * 10^(scale + other.scale - this.scale) / other.units
         local shift: int = (scale + other.scale) - this.scale;
-        local numerator: long = this.units;
-        local denominator: long = other.units;
         if (shift >= 0) {
-            numerator = _decimalCheckedMul(numerator, _decimalPow10(shift));
-        } else {
-            denominator = _decimalCheckedMul(denominator, _decimalPow10(-shift));
+            return Decimal { units: _decimalQuotient(this.units, other.units, shift, 0, mode), scale: scale };
         }
-        if (denominator < cast<long>(0)) {
-            numerator = _decimalCheckedMul(numerator, -1);
-            denominator = _decimalCheckedMul(denominator, -1);
-        }
-        return Decimal { units: _decimalDivideRounded(numerator, denominator, mode), scale: scale };
+        return Decimal { units: _decimalQuotient(this.units, other.units, 0, -shift, mode), scale: scale };
     }
 
     # Multiplies by a whole number.
@@ -309,11 +408,27 @@ struct Decimal {
 
     # Numeric comparison regardless of scale: negative, zero or positive.
     frame compare(this: *Decimal, other: *Decimal) ret int {
-        local difference: Decimal = this.subtract(other);
-        if (difference.units < cast<long>(0)) {
+        local left: int = this.sign();
+        local right: int = other.sign();
+        if (left != right) {
+            if (left < right) {
+                return -1;
+            }
+            return 1;
+        }
+        if (left == 0) {
+            return 0;
+        }
+        local order: int = _decimalCompareMagnitudes(_decimalMagnitude(this.units), this.scale, _decimalMagnitude(other.units), other.scale);
+        return order * left;
+    }
+
+    # -1, 0 or 1 by the sign of the value.
+    frame sign(this: *Decimal) ret int {
+        if (this.units < cast<long>(0)) {
             return -1;
         }
-        if (difference.units > cast<long>(0)) {
+        if (this.units > cast<long>(0)) {
             return 1;
         }
         return 0;
