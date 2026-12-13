@@ -613,6 +613,7 @@ describe("generated standard library programs", () => {
     );
     expect(sources).toContain('import [Graph], [GraphEdge] from "std/');
     expect(sources).toContain('import [ByteReader], [ByteWriter] from "std/');
+    expect(sources).toContain("import [ArgParser], [Command], [Flag]");
     const csvOnly = generateStdlibProgram(createSeededRandom(1), ["csvBlock"]);
     expect(csvOnly.source).toContain('import [Csv] from "std/csv.bpl";');
     expect(csvOnly.source).not.toContain("import [Decimal]");

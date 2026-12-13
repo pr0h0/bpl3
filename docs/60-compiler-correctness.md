@@ -488,7 +488,8 @@ Each campaign iteration picks one input lane:
   ANSI-coloured cells, `Graph` traversals, shortest paths, Bellman-Ford,
   topological order, components, strongly connected components, spanning
   forests and bipartiteness on graphs with loops and parallel edges, `Bits`
-  (and the integer intrinsics behind it) and `ByteReader`/`ByteWriter` cursors, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
+  (and the integer intrinsics behind it), `ByteReader`/`ByteWriter` cursors,
+  `ArgParser` on random command lines with subcommands, defaults and errors, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
   Node models; its optional second argument names the blocks to use (such as
   `["csvBlock"]`) for a targeted run. A third comes from

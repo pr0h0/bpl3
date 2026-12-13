@@ -197,13 +197,13 @@ export function generateInterpolationProgram(
     }
   };
 
-  const declare = (kind: Kind) => {
+  const declareVariable = (kind: Kind) => {
     const value = makeValue(kind);
     const name = `v${counter++}`;
     statements.push(`local ${name}: ${TYPES[kind]} = ${value.text};`);
     variables.push({ name, kind, shown: value.shown, value: value.value });
   };
-  for (const kind of KINDS) if (chance(0.7)) declare(kind);
+  for (const kind of KINDS) if (chance(0.7)) declareVariable(kind);
 
   /** One interpolation hole. */
   const hole = (depth: number): Hole => {

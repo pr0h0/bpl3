@@ -4,6 +4,22 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-959: The interpolation fuzz generator never declared its variables
+
+**Status**: Fixed (worked around a Bun transpiler bug)
+
+Bun's TypeScript transpiler treats a statement beginning with `declare(` as
+an ambient declaration and removes it, even when `declare` is an ordinary
+local function. `fuzz/interpolationProgramGenerator.ts` declared its local
+variables through such a helper (`if (chance(0.7)) declare(kind);`), so the
+call never ran: every interpolation program since the generator was written
+interpolated only literals and expressions, never variables, and `tsc`
+reported nothing. The helper is now `declareVariable`, and 75 interpolation
+programs (plain, multi-module and WebAssembly) pass with variables.
+`tests/BunDeclareCalls.test.ts` rejects `declare(` call statements in the
+repository's TypeScript and records that Bun still drops them. The same
+pitfall emptied a new standard-library block before it was committed.
+
 ### BUG-958: Graph.bfs misordered vertices reached by parallel edges
 
 **Status**: Fixed

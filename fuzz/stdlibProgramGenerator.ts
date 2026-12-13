@@ -4435,6 +4435,279 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/arg_parser` on random command lines against a parsing model. */
+  const argParserBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    type FlagSpec = {
+      name: string;
+      alias?: string;
+      value: boolean;
+      fallback?: string;
+    };
+    type CommandSpec = {
+      name: string;
+      flags: FlagSpec[];
+      args: { name: string; required: boolean }[];
+      subs: CommandSpec[];
+      action: number;
+    };
+    const build: CommandSpec = {
+      name: "build",
+      flags: [
+        { name: "--jobs", alias: "-j", value: true, fallback: "1" },
+        { name: "--force", value: false },
+      ],
+      args: [
+        { name: "target", required: true },
+        { name: "extra", required: false },
+      ],
+      subs: [],
+      action: int(2, 9),
+    };
+    const run: CommandSpec = {
+      name: "run",
+      flags: [{ name: "--out", alias: "-o", value: true }],
+      args: [{ name: "name", required: true }],
+      subs: [],
+      action: int(10, 20),
+    };
+    const root: CommandSpec = {
+      name: "app",
+      flags: [
+        { name: "--verbose", alias: "-v", value: false },
+        { name: "--out", alias: "-o", value: true },
+        { name: "--level", value: true, fallback: "3" },
+        { name: "--dry", value: false },
+      ],
+      args: [{ name: "file", required: false }],
+      subs: [build, run],
+      action: 0,
+    };
+    const actions = [build, run].map((command) => ({
+      command,
+      frame: fresh("argAction"),
+    }));
+    const declarations = actions.map(
+      ({ command, frame }) =>
+        `frame ${frame}(parsed: *ParsedArgs) ret int { return ${command.action} + parsed.positional.len(); }`,
+    );
+    const words = [
+      "--verbose",
+      "-v",
+      "--out",
+      "-o",
+      "x.txt",
+      "--out=a=b",
+      "-o=",
+      "--level",
+      "7",
+      "--level=9",
+      "--dry",
+      "--dry=1",
+      "-",
+      "--",
+      "build",
+      "run",
+      "--jobs",
+      "-j",
+      "4",
+      "-5",
+      "-1.5",
+      "-1.2.3",
+      "--force",
+      "pos",
+      "--unknown",
+      "-x",
+      "--outline",
+      "t1",
+      "t2",
+    ];
+    const argv = [
+      "app",
+      ...Array.from({ length: int(0, 8) }, () => pick(words)),
+    ];
+
+    // The model.
+    const flags = new Map<string, string>();
+    const positional: string[] = [];
+    const path = ["app"];
+    let errors = 0;
+    let command = root;
+    let start = 0;
+    let ended = false;
+    const set = (flag: FlagSpec, value: string) => {
+      flags.set(flag.name, value);
+      if (flag.alias) flags.set(flag.alias, value);
+    };
+    const defaults = (spec: CommandSpec) => {
+      for (const flag of spec.flags) {
+        if (flag.fallback !== undefined && !flags.has(flag.name))
+          set(flag, flag.fallback);
+      }
+    };
+    const validate = (spec: CommandSpec) => {
+      spec.args.forEach((arg, i) => {
+        if (arg.required && positional.length - start <= i) errors++;
+      });
+    };
+    // A leading minus on a decimal operand (digits and at most one point)
+    // is not an option prefix.
+    const negative = (text: string) => {
+      if (text[0] !== "-") return false;
+      let digits = 0;
+      let dot = false;
+      for (const c of text.slice(1)) {
+        if (c >= "0" && c <= "9") digits++;
+        else if (c === "." && !dot) dot = true;
+        else return false;
+      }
+      return digits > 0;
+    };
+    const names = (text: string, name: string) =>
+      text.startsWith(name) &&
+      (text.length === name.length || text[name.length] === "=");
+    const optionLike = (text: string) =>
+      text.startsWith("-") && text !== "-" && !negative(text);
+    defaults(root);
+    for (let i = 1; i < argv.length; i++) {
+      const arg = argv[i]!;
+      if (!ended && arg === "--") {
+        ended = true;
+        continue;
+      }
+      const sub = ended ? undefined : command.subs.find((s) => s.name === arg);
+      if (sub) {
+        validate(command);
+        start = positional.length;
+        command = sub;
+        defaults(command);
+        path.push(sub.name);
+        continue;
+      }
+      if (!ended && optionLike(arg)) {
+        const flag = command.flags.find(
+          (f) =>
+            names(arg, f.name) ||
+            (f.alias !== undefined && names(arg, f.alias)),
+        );
+        if (!flag) {
+          errors++;
+          continue;
+        }
+        const eq = arg.indexOf("=");
+        if (eq >= 0) {
+          if (flag.value) set(flag, arg.slice(eq + 1));
+          else errors++;
+        } else if (flag.value) {
+          const next = argv[i + 1];
+          if (next === undefined || optionLike(next)) errors++;
+          else {
+            set(flag, next);
+            i++;
+          }
+        } else set(flag, "true");
+        continue;
+      }
+      positional.push(arg);
+    }
+    validate(command);
+    const exit =
+      errors > 0
+        ? 1
+        : command.action === 0
+          ? 0
+          : command.action + positional.length;
+
+    const name = fresh("cli");
+    const emitCommand = (spec: CommandSpec, variable: string) => {
+      code.push(
+        `local ${variable}: *Command = Command.new("${spec.name}", "about ${spec.name}");`,
+      );
+      for (const flag of spec.flags) {
+        const alias = flag.alias === undefined ? "nullptr" : `"${flag.alias}"`;
+        const made = `Flag.new("${flag.name}", ${alias}, "a flag", ${flag.value})`;
+        code.push(
+          `${variable}.addFlag(${flag.fallback === undefined ? made : `${made}.withDefault("${flag.fallback}")`});`,
+        );
+      }
+      for (const arg of spec.args) {
+        code.push(
+          `${variable}.addArgument(Argument.new("${arg.name}", "an argument", ${arg.required}));`,
+        );
+      }
+      const action = actions.find((a) => a.command === spec);
+      if (action) code.push(`${variable}.setAction(${action.frame});`);
+    };
+    emitCommand(root, name);
+    for (const sub of root.subs) {
+      const variable = fresh("sub");
+      emitCommand(sub, variable);
+      code.push(`${name}.addSubcommand(${variable});`);
+    }
+    const argvName = fresh("argv");
+    code.push(
+      `local ${argvName}: string[${argv.length}] = [${argv.map((a) => `"${a}"`).join(", ")}];`,
+      `local args${argvName}: Args = Args.new(${argv.length}, &${argvName}[0]);`,
+      `local parser${argvName}: ArgParser = ArgParser.new(${name});`,
+      `local p${argvName}: *ParsedArgs = parser${argvName}.parse(&args${argvName});`,
+      `printf("cli=%d %d path=", p${argvName}.errorCount, p${argvName}.exitCode);`,
+      `loop (local i: int = 0; i < p${argvName}.commandPath.len(); i = i + 1) { printf("/%s", p${argvName}.commandPath.get(i).data); }`,
+      `printf(" pos=");`,
+      `loop (local i: int = 0; i < p${argvName}.positional.len(); i = i + 1) { printf("[%s]", p${argvName}.positional.get(i).data); }`,
+      `printf("\\n");`,
+    );
+    output.push(
+      `cli=${errors} ${exit} path=${path.map((p) => `/${p}`).join("")} pos=${positional.map((p) => `[${p}]`).join("")}`,
+    );
+    const probes = [
+      "--verbose",
+      "-v",
+      "--out",
+      "-o",
+      "--level",
+      "--dry",
+      "--jobs",
+      "-j",
+      "--force",
+    ];
+    code.push(
+      `printf("flags=");`,
+      ...probes.map(
+        (probe) =>
+          `match (p${argvName}.getFlag("${probe}")) { Option<*String>.Some(v) => printf("[%s]", v.data), Option<*String>.None => printf("-"), }`,
+      ),
+      `printf("\\n");`,
+      `local jobs${argvName}: int = -1;`,
+      `printf("jobs=%d %d %d\\n", cast<int>(p${argvName}.flagInt("--jobs", &jobs${argvName})), jobs${argvName}, cast<int>(p${argvName}.hasFlag("--level")));`,
+      `p${argvName}.destroy();`,
+      `free(cast<*void>(p${argvName}));`,
+      `${name}.destroy();`,
+      `free(cast<*void>(${name}));`,
+    );
+    output.push(
+      `flags=${probes.map((probe) => (flags.has(probe) ? `[${flags.get(probe)}]` : "-")).join("")}`,
+    );
+    const jobs = flags.get("--jobs");
+    const jobsValue =
+      jobs !== undefined && /^[+-]?\d+$/.test(jobs) ? Number(jobs) : undefined;
+    output.push(
+      `jobs=${Number(jobsValue !== undefined)} ${jobsValue ?? -1} ${Number(flags.has("--level"))}`,
+    );
+    return {
+      imports: [
+        'import [ArgParser], [Command], [Flag], [Argument], [ParsedArgs] from "std/arg_parser.bpl";',
+        'import [Args] from "std/args.bpl";',
+        'import [String] from "std/string.bpl";',
+        'import [Option] from "std/option.bpl";',
+        'import [free] from "std/c.bpl";',
+      ],
+      declarations,
+      code,
+      output,
+    };
+  };
+
   // Keyed by name so that `only` can select blocks.
   const blocks: Record<string, () => Block> = {
     stringBlock,
@@ -4475,6 +4748,7 @@ export function generateStdlibProgram(
     graphBlock,
     bitOpsBlock,
     binaryBlock,
+    argParserBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
