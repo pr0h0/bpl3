@@ -6905,6 +6905,211 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/ansi` sequences, strip and visibleWidth against byte models. */
+  const ansiBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const declarations = [
+      "frame ansiShow(label: string, text: String) {",
+      '    printf("%s=%d:", label, text.length);',
+      "    loop (local i: int = 0; i < text.length; i = i + 1) {",
+      "        local b: int = cast<int>(cast<u8>(text.data[i]));",
+      "        if ((b >= 32) && (b < 127) && (b != 60)) {",
+      '            printf("%c", b);',
+      "        } else {",
+      '            printf("<%02x>", b);',
+      "        }",
+      "    }",
+      '    printf("\\n");',
+      "}",
+    ];
+    const ESC = "\x1b";
+    const bytesOf = (value: string) => [...Buffer.from(value, "utf8")];
+    const showBytes = (label: string, bytes: number[]) =>
+      `${label}=${bytes.length}:${bytes
+        .map((b) =>
+          b >= 32 && b < 127 && b !== 60
+            ? String.fromCharCode(b)
+            : `<${b.toString(16).padStart(2, "0")}>`,
+        )
+        .join("")}`;
+    const show = (label: string, value: string) =>
+      showBytes(label, bytesOf(value));
+    // BPL literal for arbitrary text: escapes for control bytes, quotes and
+    // backslashes; other characters (including UTF-8) are written directly.
+    const bplText = (value: string) =>
+      `"${[...value]
+        .map((c) => {
+          const n = c.codePointAt(0)!;
+          if (c === "\\") return "\\\\";
+          if (c === '"') return '\\"';
+          if (n < 32 || n === 127)
+            return `\\x${n.toString(16).padStart(2, "0")}`;
+          return c;
+        })
+        .join("")}"`;
+    const piece = (last: boolean): string =>
+      pick([
+        () => pick(["hi", "Hello", " ", "a b", "x=1;", "[1]", "~", "@"]),
+        () => pick(["é", "漢字", "😀", "ñ"]),
+        () =>
+          `${ESC}[${pick(["", "0", "1", "31", "38;5;208", "1;4", "2", "10;20", "?25"])}${pick(["", "", " ", "!"]).trim()}${pick(["m", "H", "J", "K", "A", "~", "@", "h", "l"])}`,
+        () =>
+          `${ESC}]${pick(["0;title", "8;;http://x", "", "2;漢"])}${pick(["\x07", `${ESC}\\`])}`,
+        () => `${ESC}${pick(["c", "7", "8", "(", "M", "=", ">"])}`,
+        () =>
+          last ? pick([ESC, `${ESC}[`, `${ESC}[12;`, `${ESC}]0;open`]) : "z",
+      ])();
+    const strip = (value: string): number[] => {
+      const bytes = bytesOf(value);
+      const out: number[] = [];
+      let i = 0;
+      while (i < bytes.length) {
+        if (bytes[i] !== 27 || i + 1 >= bytes.length) {
+          out.push(bytes[i]!);
+          i++;
+          continue;
+        }
+        const kind = bytes[i + 1]!;
+        i += 2;
+        if (kind === 0x5b) {
+          // Parameter and intermediate bytes, then one final byte.
+          while (i < bytes.length && (bytes[i]! < 0x40 || bytes[i]! > 0x7e))
+            i++;
+          i++;
+        } else if (kind === 0x5d) {
+          while (i < bytes.length) {
+            if (bytes[i] === 7) {
+              i++;
+              break;
+            }
+            if (
+              bytes[i] === 27 &&
+              i + 1 < bytes.length &&
+              bytes[i + 1] === 0x5c
+            ) {
+              i += 2;
+              break;
+            }
+            i++;
+          }
+        }
+      }
+      return out;
+    };
+    for (let index = int(4, 12); index > 0; index--) {
+      switch (int(0, 5)) {
+        case 0:
+        case 1: {
+          const count = int(1, 6);
+          const value = Array.from({ length: count }, (_, i) =>
+            piece(i === count - 1),
+          ).join("");
+          const name = fresh("plain");
+          code.push(
+            `local ${name}: String = Ansi.strip(${bplText(value)});`,
+            `ansiShow("strip", ${name});`,
+            `printf("width=%d\\n", Ansi.visibleWidth(${bplText(value)}));`,
+            `${name}.destroy();`,
+          );
+          const plain = strip(value);
+          output.push(
+            showBytes("strip", plain),
+            `width=${plain.filter((b) => (b & 0xc0) !== 0x80).length}`,
+          );
+          break;
+        }
+        case 2: {
+          const name = fresh("seq");
+          const kind = pick(["color256", "background256"] as const);
+          const value = pick([
+            int(0, 255),
+            int(-300, 600),
+            -2147483648,
+            2147483647,
+          ]);
+          code.push(
+            `local ${name}: String = Ansi.${kind}(${value});`,
+            `ansiShow("${kind}", ${name});`,
+            `${name}.destroy();`,
+          );
+          output.push(
+            show(
+              kind,
+              `${ESC}[${kind === "color256" ? 38 : 48};5;${value & 255}m`,
+            ),
+          );
+          break;
+        }
+        case 3: {
+          const name = fresh("seq");
+          const kind = pick(["rgb", "backgroundRgb"] as const);
+          const [r, g, b] = [0, 0, 0].map(() =>
+            pick([int(0, 255), int(-300, 600), -1]),
+          ) as [number, number, number];
+          code.push(
+            `local ${name}: String = Ansi.${kind}(${r}, ${g}, ${b});`,
+            `ansiShow("${kind}", ${name});`,
+            `${name}.destroy();`,
+          );
+          output.push(
+            show(
+              kind,
+              `${ESC}[${kind === "rgb" ? 38 : 48};2;${r & 255};${g & 255};${b & 255}m`,
+            ),
+          );
+          break;
+        }
+        case 4: {
+          const name = fresh("seq");
+          const [row, column] = [
+            int(-5, 300),
+            pick([int(1, 80), -2147483648, 2147483647]),
+          ];
+          code.push(
+            `local ${name}: String = Ansi.moveTo(${row}, ${column});`,
+            `ansiShow("move", ${name});`,
+            `${name}.destroy();`,
+          );
+          output.push(show("move", `${ESC}[${row};${column}H`));
+          break;
+        }
+        default: {
+          const name = fresh("painted");
+          const text = pick(["hi", "", "漢字", "a\tb", "50%"]);
+          const style = pick([
+            ["Ansi.bold()", `${ESC}[1m`],
+            ["Ansi.red()", `${ESC}[31m`],
+            ["Ansi.bgBlue()", `${ESC}[44m`],
+            ["Ansi.underline()", `${ESC}[4m`],
+            ['""', ""],
+          ] as const);
+          const enabled = int(0, 2);
+          code.push(
+            enabled === 2
+              ? `local ${name}: String = Ansi.paint(${bplText(text)}, ${style[0]});`
+              : `local ${name}: String = Ansi.paintIf(${bplText(text)}, ${style[0]}, ${enabled === 1});`,
+            `ansiShow("paint", ${name});`,
+            `${name}.destroy();`,
+          );
+          output.push(
+            show("paint", enabled === 0 ? text : `${style[1]}${text}${ESC}[0m`),
+          );
+          break;
+        }
+      }
+    }
+    return {
+      declarations,
+      imports: [
+        'import [String] from "std/string.bpl";',
+        'import [Ansi] from "std/ansi.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -6952,6 +7157,7 @@ export function generateStdlibProgram(
     mathBlock,
     resultBlock,
     scopeStackBlock,
+    ansiBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
@@ -6963,7 +7169,8 @@ export function generateStdlibProgram(
   const lines = [
     "extern printf(fmt: string, ...);",
     ...new Set(chosen.flatMap((block) => block.imports)),
-    ...chosen.flatMap((block) => block.declarations ?? []),
+    // A block chosen twice contributes its declarations once.
+    ...new Set(chosen.map((block) => (block.declarations ?? []).join("\n"))),
     "frame main() ret int {",
     ...chosen.flatMap((block) => [
       "    {",
