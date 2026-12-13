@@ -239,3 +239,32 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-956: a negative column wrote before the alignment array.
+it("table alignment rejects a negative column", () => {
+  expectCorrectnessSuite([
+    {
+      name: "table-negative-column",
+      expectedStdout:
+        "Table: column must not be negative\n+---+\n| a |\n+---+\n",
+      source: `extern printf(fmt: string, ...);
+import [Table] from "std/table.bpl";
+import [Array] from "std/array.bpl";
+import [String] from "std/string.bpl";
+frame main() ret int {
+    local table: Table = Table.new();
+    try { table.setAlignment(-3, 1); } catch (e: string) { printf("%s\\n", e); }
+    local cells: Array<string> = Array<string>.new(1);
+    cells.push("a");
+    table.addRow(&cells);
+    local text: String = table.renderAscii();
+    printf("%s", text.cstr());
+    text.destroy();
+    cells.destroy();
+    table.destroy();
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

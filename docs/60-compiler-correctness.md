@@ -484,7 +484,8 @@ Each campaign iteration picks one input lane:
   streams from Node's zlib at random levels, window sizes and strategies, damaged
   zlib streams rejected exactly when Node rejects them, and its own compression
   round-tripped), `Ini` lookups and the text `toText` writes, which must parse
-  back to the same entries, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
+  back to the same entries, `Table` rendering in all three styles with UTF-8 and
+  ANSI-coloured cells, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
   Node models; its optional second argument names the blocks to use (such as
   `["csvBlock"]`) for a targeted run. A third comes from

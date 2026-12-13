@@ -572,7 +572,7 @@ describe("generated ownership programs", () => {
 describe("generated standard library programs", () => {
   test("exercise each library and match their oracle", () => {
     const sources = Array.from(
-      { length: 100 },
+      { length: 150 },
       (_, seed) => generateStdlibProgram(createSeededRandom(seed)).source,
     ).join("\n");
     for (const library of [
@@ -602,6 +602,7 @@ describe("generated standard library programs", () => {
       "UUID",
       "Deflate",
       "Ini",
+      "Table",
     ]) {
       expect(sources).toContain(`import [${library}] from "std/`);
     }

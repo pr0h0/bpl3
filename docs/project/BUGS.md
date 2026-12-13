@@ -4,6 +4,17 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-956: Table.setAlignment wrote out of bounds for a negative column
+
+**Status**: Fixed
+
+`Table.setAlignment` grew its alignment array until the column fit and then
+stored into `alignments.data[column]`. For a negative column the loop did not
+run and the store wrote before the array, corrupting the heap. It now throws
+`"Table: column must not be negative"`. Found by reading the module while
+adding a `Table` block to the standard library fuzzer, which checks all three
+render styles against a layout model with UTF-8 and ANSI-coloured cells.
+
 ### BUG-955: Ini.getInt wrapped on overflow and Ini.toText did not read back
 
 **Status**: Fixed

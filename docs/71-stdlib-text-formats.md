@@ -91,7 +91,7 @@ and OSC sequences and `Ansi.visibleWidth` counts printed codepoints.
 `Table` renders aligned columns for command-line output. Set a header with
 `setHeader(&cells)`, add rows with `addRow(&cells)` or `addStringRow`, choose
 `setAlignment(column, TABLE_ALIGN_LEFT | TABLE_ALIGN_RIGHT |
-TABLE_ALIGN_CENTER)` and `setPadding`, then call `render()` (box drawing),
+TABLE_ALIGN_CENTER)` (a negative column throws) and `setPadding`, then call `render()` (box drawing),
 `renderAscii()` or `renderPlain()` (two-space gaps and a dashed header rule).
 Widths count codepoints and ignore ANSI codes, so coloured cells line up. Rows
 may have fewer cells than the widest row.

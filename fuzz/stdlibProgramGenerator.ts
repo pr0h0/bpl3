@@ -3700,6 +3700,171 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/table` rendering in all three styles against a layout model. */
+  const tableBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    // Cells with UTF-8 and ANSI colours, whose escapes take no width.
+    const cell = () =>
+      pick([
+        () => text("ab1 ", 6),
+        () => pick(["", "x", "id", "total", "  pad", "end  "]),
+        () => `é${text("ab", 2)}日本`,
+        () => `\x1b[31m${text("ab", 3)}\x1b[0m`,
+        () => `\x1b[1;32mok\x1b[0m${text("z", 2)}`,
+      ])();
+    const escape = (value: string) =>
+      value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\x1b/g, "\\x1b")
+        .replace(
+          /[^\x00-\x7f]/g,
+          (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+        );
+    const width = (value: string) =>
+      [...value.replace(/\x1b\[[\x20-\x3f]*[\x40-\x7e]/g, "")].length;
+    const header =
+      int(0, 2) === 0 ? [] : Array.from({ length: int(1, 4) }, cell);
+    const rows = Array.from({ length: int(0, 4) }, () =>
+      Array.from({ length: int(0, 4) }, cell),
+    );
+    const alignments: number[] = [];
+    const name = fresh("tab");
+    const array = (cells: readonly string[]) => {
+      const list = fresh("cells");
+      code.push(`local ${list}: Array<string> = Array<string>.new(4);`);
+      for (const c of cells) code.push(`${list}.push("${escape(c)}");`);
+      return list;
+    };
+    code.push(`local ${name}: Table = Table.new();`);
+    if (header.length > 0) code.push(`${name}.setHeader(&${array(header)});`);
+    for (const row of rows) {
+      if (int(0, 1) === 0) {
+        code.push(`${name}.addRow(&${array(row)});`);
+      } else {
+        const list = fresh("strs");
+        code.push(`local ${list}: Array<String> = Array<String>.new(4);`);
+        for (const c of row)
+          code.push(`${list}.push(String.new("${escape(c)}"));`);
+        code.push(
+          `${name}.addStringRow(&${list});`,
+          `loop (local i: int = 0; i < ${list}.len(); i = i + 1) { ${list}.getRef(i).destroy(); }`,
+          `${list}.destroy();`,
+        );
+      }
+    }
+    for (let index = int(0, 3); index > 0; index--) {
+      const column = int(0, 4);
+      const alignment = int(0, 3);
+      while (alignments.length <= column) alignments.push(0);
+      alignments[column] = alignment;
+      code.push(`${name}.setAlignment(${column}, ${alignment});`);
+    }
+    let padding = 1;
+    if (int(0, 2) === 0) {
+      const requested = int(-1, 3);
+      padding = Math.max(0, requested);
+      code.push(`${name}.setPadding(${requested});`);
+    }
+    code.push(
+      `printf("rows=%d\\n", ${name}.rowCount());`,
+      `try { ${name}.setAlignment(-1, 1); } catch (e: string) { printf("%s\\n", e); }`,
+    );
+    output.push(`rows=${rows.length}`, "Table: column must not be negative");
+
+    const columns = Math.max(header.length, ...rows.map((r) => r.length));
+    const widths = Array.from({ length: columns }, (_, c) =>
+      Math.max(
+        c < header.length ? width(header[c]!) : 0,
+        ...rows.map((r) => (c < r.length ? width(r[c]!) : 0)),
+      ),
+    );
+    type Style = { fills: string[][]; vertical: string } | null;
+    const render = (style: Style) => {
+      const lines: string[] = [];
+      const rule = ([fill, left, join, right]: string[]) =>
+        left! +
+        widths.map((w) => fill!.repeat(w + 2 * padding)).join(join!) +
+        right!;
+      const row = (cells: readonly string[]) => {
+        let line = style ? style.vertical : "";
+        widths.forEach((w, c) => {
+          if (c > 0) line += style ? style.vertical : "  ";
+          const value = c < cells.length ? cells[c]! : "";
+          const alignment = c < alignments.length ? alignments[c]! : 0;
+          const gap = w - width(value);
+          const before =
+            alignment === 1 ? gap : alignment === 2 ? Math.floor(gap / 2) : 0;
+          const pad = style ? padding : 0;
+          line += " ".repeat(pad + before) + value;
+          if (style || c < widths.length - 1)
+            line += " ".repeat(gap - before + pad);
+        });
+        return style ? line + style.vertical : line.replace(/ +$/, "");
+      };
+      if (style) lines.push(rule(style.fills[0]!));
+      if (header.length > 0) {
+        lines.push(row(header));
+        lines.push(
+          style
+            ? rule(style.fills[1]!)
+            : widths.map((w) => "-".repeat(w)).join("  "),
+        );
+      }
+      for (const r of rows) lines.push(row(r));
+      if (style) lines.push(rule(style.fills[2]!));
+      return lines;
+    };
+    const visible = (line: string) =>
+      line.replace(/\x1b/g, "~").replace(/ /g, ".");
+    const styles: [string, Style][] = [
+      [
+        "render",
+        {
+          fills: [
+            ["─", "┌", "┬", "┐"],
+            ["─", "├", "┼", "┤"],
+            ["─", "└", "┴", "┘"],
+          ],
+          vertical: "│",
+        },
+      ],
+      [
+        "renderAscii",
+        {
+          fills: [
+            ["-", "+", "+", "+"],
+            ["-", "+", "+", "+"],
+            ["-", "+", "+", "+"],
+          ],
+          vertical: "|",
+        },
+      ],
+      ["renderPlain", null],
+    ];
+    for (const [method, style] of styles) {
+      const out = fresh("txt");
+      code.push(
+        `local ${out}: String = ${name}.${method}();`,
+        `printf("${method}:\\n");`,
+        `loop (local i: int = 0; i < ${out}.length; i = i + 1) { local c: char = ${out}.data[i]; if (c == cast<char>(27)) { printf("~"); } else if (c == ' ') { printf("."); } else { printf("%c", c); } }`,
+        `${out}.destroy();`,
+      );
+      output.push(`${method}:`, ...render(style).map(visible));
+    }
+    code.push(`${name}.destroy();`);
+    return {
+      imports: [
+        'import [Table] from "std/table.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [String] from "std/string.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   // Keyed by name so that `only` can select blocks.
   const blocks: Record<string, () => Block> = {
     stringBlock,
@@ -3736,6 +3901,7 @@ export function generateStdlibProgram(
     uuidBlock,
     compressBlock,
     iniBlock,
+    tableBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
