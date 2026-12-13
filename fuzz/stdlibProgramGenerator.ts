@@ -6219,6 +6219,459 @@ export function generateStdlibProgram(
     };
   };
 
+  /** The integer half of `std/math` against exact BigInt models. */
+  const mathBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const INT_MIN = -(2n ** 31n);
+    const INT_MAX = 2n ** 31n - 1n;
+    const LONG_MIN = -(2n ** 63n);
+    const LONG_MAX = 2n ** 63n - 1n;
+    const ULONG_MAX = 2n ** 64n - 1n;
+    const big = (bits: number) => {
+      let value = 0n;
+      for (let i = 0; i < bits; i += 16) {
+        value = (value << 16n) | BigInt(int(0, 65535));
+      }
+      return value & ((1n << BigInt(bits)) - 1n);
+    };
+    const intArg = (): bigint =>
+      pick([
+        () => BigInt(int(-30, 30)),
+        () => INT_MIN + BigInt(int(0, 2)),
+        () => INT_MAX - BigInt(int(0, 2)),
+        () => BigInt(int(-2147483648, 2147483647)),
+        () => BigInt(pick([1073741824, 1073741825, 1073741823, 65536, 46341])),
+      ])();
+    const anyLong = (): bigint =>
+      pick([
+        () => BigInt(int(-30, 30)),
+        () => LONG_MIN + BigInt(int(0, 2)),
+        () => LONG_MAX - BigInt(int(0, 2)),
+        () => big(63) - (int(0, 1) === 0 ? 0n : 2n ** 62n),
+        () => big(32),
+        () => -big(40),
+        () => BigInt(pick([-1, 1, 2, 3, 1 << 30])) * 2n ** BigInt(int(0, 62)),
+      ])();
+    const longArg = (): bigint => {
+      const value = anyLong();
+      return value >= LONG_MIN && value <= LONG_MAX ? value : value % 2n ** 62n;
+    };
+    const ulongArg = (): bigint =>
+      pick([
+        () => BigInt(int(0, 30)),
+        () => ULONG_MAX - BigInt(int(0, 2)),
+        () => big(64),
+        () => big(33),
+        () => 2n ** BigInt(int(0, 63)),
+      ])();
+    const intLit = (v: bigint) => `${v}`;
+    const longLit = (v: bigint) =>
+      v === LONG_MIN
+        ? "(cast<long>(-9223372036854775807) - 1)"
+        : `cast<long>(${v})`;
+    const ulongLit = (v: bigint) => `cast<ulong>(${v})`;
+    const check = (
+      label: string,
+      format: string,
+      expr: string,
+      value: bigint | boolean | string | null,
+    ) => {
+      code.push(
+        `try { printf("${label}=${format}\\n", ${typeof value === "boolean" ? `cast<int>(${expr})` : expr}); } catch { printf("${label}=throw\\n"); }`,
+      );
+      output.push(
+        `${label}=${value === null ? "throw" : typeof value === "boolean" ? Number(value) : value}`,
+      );
+    };
+    const abs = (v: bigint) => (v < 0n ? -v : v);
+    const gcd = (a: bigint, b: bigint): bigint => {
+      let [x, y] = [abs(a), abs(b)];
+      while (y !== 0n) [x, y] = [y, x % y];
+      return x;
+    };
+    const fitsLong = (v: bigint) => v >= LONG_MIN && v <= LONG_MAX;
+    const powMod = (base: bigint, e: bigint, m: bigint) => {
+      let result = 1n % m;
+      let b = base % m;
+      while (e > 0n) {
+        if (e & 1n) result = (result * b) % m;
+        b = (b * b) % m;
+        e >>= 1n;
+      }
+      return result;
+    };
+    const isPrime = (n: bigint): boolean => {
+      if (n < 2n) return false;
+      for (const p of [
+        2n,
+        3n,
+        5n,
+        7n,
+        11n,
+        13n,
+        17n,
+        19n,
+        23n,
+        29n,
+        31n,
+        37n,
+      ]) {
+        if (n === p) return true;
+        if (n % p === 0n) return false;
+      }
+      let d = n - 1n;
+      let r = 0;
+      while ((d & 1n) === 0n) {
+        d >>= 1n;
+        r++;
+      }
+      // A different deterministic base set than the library's.
+      for (const a of [
+        2n,
+        325n,
+        9375n,
+        28178n,
+        450775n,
+        9780504n,
+        1795265022n,
+      ]) {
+        let x = powMod(a % n, d, n);
+        if (x === 0n || x === 1n || x === n - 1n) continue;
+        let composite = true;
+        for (let j = 1; j < r; j++) {
+          x = (x * x) % n;
+          if (x === n - 1n) {
+            composite = false;
+            break;
+          }
+        }
+        if (composite) return false;
+      }
+      return true;
+    };
+    const isqrt = (n: bigint) => {
+      if (n < 2n) return n;
+      let x = BigInt(Math.floor(Math.sqrt(Number(n))));
+      while (x * x > n) x--;
+      while ((x + 1n) * (x + 1n) <= n) x++;
+      return x;
+    };
+    const binomial = (n: bigint, k: bigint) => {
+      if (k < 0n || n < 0n || k > n) return 0n;
+      if (k > n - k) k = n - k;
+      let result = 1n;
+      // C(n - k + i, i) grows with i, so stop once it passes the long range.
+      for (let i = 1n; i <= k && result <= LONG_MAX; i++) {
+        result = (result * (n - k + i)) / i;
+      }
+      return result;
+    };
+    const floorDiv = (a: bigint, b: bigint) => {
+      const q = a / b;
+      return a % b !== 0n && a < 0n !== b < 0n ? q - 1n : q;
+    };
+    const primeCandidate = (): bigint =>
+      pick([
+        () => BigInt(int(-5, 200)),
+        () => longArg(),
+        () =>
+          BigInt(
+            pick([
+              561, 1105, 1729, 2047, 3215031751, 25326001, 4759123141,
+              1122004669633, 2152302898747, 3474749660383, 341550071728321,
+              3825123056546413051,
+            ]),
+          ),
+        () =>
+          BigInt(
+            pick([2147483647, 4294967291, 4294967311, 1000000007, 998244353]),
+          ) * BigInt(pick([1, 1, 3, 1000000007, 2147483647])),
+        () => 9223372036854775783n - BigInt(int(0, 1)) * 2n,
+        () => LONG_MAX,
+      ])();
+    for (let index = int(8, 24); index > 0; index--) {
+      switch (int(0, 19)) {
+        case 0: {
+          const x = intArg();
+          check(
+            "abs",
+            "%d",
+            `Math.abs(${intLit(x)})`,
+            x === INT_MIN ? null : abs(x),
+          );
+          break;
+        }
+        case 1: {
+          const [a, b, c] = [intArg(), intArg(), intArg()];
+          const lo = a < b ? a : b;
+          const hi = a < b ? b : a;
+          check(
+            "minmax",
+            "%d %d %d %d",
+            `Math.min(${intLit(a)}, ${intLit(b)}), Math.max(${intLit(a)}, ${intLit(b)}), Math.clamp(${intLit(c)}, ${intLit(lo)}, ${intLit(hi)}), Math.sign(${intLit(c)})`,
+            `${lo} ${hi} ${c < lo ? lo : c > hi ? hi : c} ${c > 0n ? 1 : c < 0n ? -1 : 0}`,
+          );
+          break;
+        }
+        case 2: {
+          const x = intArg();
+          code.push(
+            `printf("parity=%d %d %d\\n", cast<int>(Math.isEven(${intLit(x)})), cast<int>(Math.isOdd(${intLit(x)})), cast<int>(Math.isPowerOfTwo(${intLit(x)})));`,
+          );
+          output.push(
+            `parity=${Number(x % 2n === 0n)} ${Number(x % 2n !== 0n)} ${Number(x > 0n && (x & (x - 1n)) === 0n)}`,
+          );
+          break;
+        }
+        case 3: {
+          const x = intArg();
+          let p = 1n;
+          while (p < x) p *= 2n;
+          check(
+            "nextpow",
+            "%d",
+            `Math.nextPowerOfTwo(${intLit(x)})`,
+            p > INT_MAX ? null : p,
+          );
+          break;
+        }
+        case 4: {
+          const [a, b] = [intArg(), intArg()];
+          const g = gcd(a, b);
+          check(
+            "gcd",
+            "%ld %ld",
+            `Math.gcd(${intLit(a)}, ${intLit(b)}), Math.lcm(${intLit(a)}, ${intLit(b)})`,
+            `${g} ${a === 0n || b === 0n ? 0n : (abs(a) / g) * abs(b)}`,
+          );
+          break;
+        }
+        case 5: {
+          const n = BigInt(int(-3, 24));
+          let f = 1n;
+          for (let i = 2n; i <= n; i++) f *= i;
+          check("fact", "%ld", `Math.factorial(${n})`, n > 20n ? null : f);
+          break;
+        }
+        case 6: {
+          const n = BigInt(pick([int(-3, 10), int(85, 95), 2147483647]));
+          let [a, b] = [0n, 1n];
+          for (let i = 0n; i < n && i <= 92n; i++) [a, b] = [b, a + b];
+          check(
+            "fib",
+            "%ld",
+            `Math.fibonacci(${n})`,
+            n > 92n ? null : n <= 0n ? 0n : a,
+          );
+          break;
+        }
+        case 7: {
+          const [a, b] = [longArg(), longArg()];
+          const g = gcd(a, b);
+          check(
+            "gcdl",
+            "%ld",
+            `Math.gcdLong(${longLit(a)}, ${longLit(b)})`,
+            fitsLong(g) ? g : null,
+          );
+          const l = a === 0n || b === 0n ? 0n : (abs(a) / g) * abs(b);
+          check(
+            "lcml",
+            "%ld",
+            `Math.lcmLong(${longLit(a)}, ${longLit(b)})`,
+            fitsLong(g) && l <= LONG_MAX ? l : null,
+          );
+          break;
+        }
+        case 8: {
+          const [a, b, m] = [
+            ulongArg(),
+            ulongArg(),
+            int(0, 9) === 0 ? 0n : ulongArg(),
+          ];
+          check(
+            "mulmod",
+            "%lu",
+            `Math.mulMod(${ulongLit(a)}, ${ulongLit(b)}, ${ulongLit(m)})`,
+            m === 0n ? null : (a * b) % m,
+          );
+          break;
+        }
+        case 9: {
+          const [b, e, m] = [
+            ulongArg(),
+            ulongArg(),
+            int(0, 9) === 0 ? 0n : ulongArg(),
+          ];
+          check(
+            "powmod",
+            "%lu",
+            `Math.powMod(${ulongLit(b)}, ${ulongLit(e)}, ${ulongLit(m)})`,
+            m === 0n ? null : powMod(b, e, m),
+          );
+          break;
+        }
+        case 10: {
+          const a = longArg();
+          const m = pick([longArg(), BigInt(int(-2, 40)), 1000000007n]);
+          let value = -1n;
+          if (m > 1n && gcd(a, m) === 1n) {
+            for (const candidate of [((a % m) + m) % m]) {
+              // Extended Euclid on BigInt.
+              let [r0, r1, s0, s1] = [candidate, m, 1n, 0n];
+              while (r1 !== 0n) {
+                const q = r0 / r1;
+                [r0, r1] = [r1, r0 - q * r1];
+                [s0, s1] = [s1, s0 - q * s1];
+              }
+              value = ((s0 % m) + m) % m;
+            }
+          }
+          check(
+            "modinv",
+            "%ld",
+            `Math.modInverse(${longLit(a)}, ${longLit(m)})`,
+            value,
+          );
+          break;
+        }
+        case 11: {
+          const n = pick([
+            longArg(),
+            BigInt(int(-2, 100)) ** 2n + BigInt(int(-1, 1)),
+          ]);
+          check(
+            "isqrt",
+            "%ld",
+            `Math.isqrt(${longLit(n)})`,
+            n < 0n ? null : isqrt(n),
+          );
+          break;
+        }
+        case 12: {
+          const n = primeCandidate();
+          if (!fitsLong(n)) break;
+          check("prime", "%d", `Math.isPrime(${longLit(n)})`, isPrime(n));
+          break;
+        }
+        case 13: {
+          const limit = int(-2, 300);
+          const primes: number[] = [];
+          for (let i = 2; i <= limit; i++)
+            if (isPrime(BigInt(i))) primes.push(i);
+          const name = fresh("primes");
+          code.push(
+            `local ${name}: Array<int> = Math.primesUpTo(${limit});`,
+            `local ${name}Sum: long = 0;`,
+            `loop (local i: int = 0; i < ${name}.length; i = i + 1) { ${name}Sum = ${name}Sum * cast<long>(31) + cast<long>(${name}.get(i)); }`,
+            `printf("primes=%d %ld\\n", ${name}.length, ${name}Sum);`,
+            `${name}.destroy();`,
+          );
+          output.push(
+            `primes=${primes.length} ${primes.reduce((h, p) => BigInt.asIntN(64, h * 31n + BigInt(p)), 0n)}`,
+          );
+          break;
+        }
+        case 14: {
+          const n = BigInt(
+            pick([int(-2, 70), int(60, 70), 2147483647, int(0, 1000)]),
+          );
+          const k = pick([
+            BigInt(int(-2, 40)),
+            n / 2n,
+            n - BigInt(int(0, 3)),
+            n + 1n,
+          ]);
+          const kk = k > INT_MAX ? INT_MAX : k;
+          const exact = binomial(n, kk);
+          check(
+            "binom",
+            "%ld",
+            `Math.binomial(${intLit(n)}, ${intLit(kk)})`,
+            exact > LONG_MAX ? null : exact,
+          );
+          break;
+        }
+        case 15: {
+          const a = longArg();
+          const b = pick([longArg(), BigInt(int(-5, 5)), -1n]);
+          check(
+            "fdiv",
+            "%ld",
+            `Math.floorDiv(${longLit(a)}, ${longLit(b)})`,
+            b === 0n ? null : fitsLong(floorDiv(a, b)) ? floorDiv(a, b) : null,
+          );
+          check(
+            "fmod",
+            "%ld",
+            `Math.floorMod(${longLit(a)}, ${longLit(b)})`,
+            b === 0n ? null : a - b * floorDiv(a, b),
+          );
+          break;
+        }
+        case 16: {
+          const [x, a, b] = [longArg(), longArg(), longArg()];
+          const lo = a < b ? a : b;
+          const hi = a < b ? b : a;
+          check(
+            "clampl",
+            "%ld",
+            `Math.clampLong(${longLit(x)}, ${longLit(lo)}, ${longLit(hi)})`,
+            x < lo ? lo : x > hi ? hi : x,
+          );
+          break;
+        }
+        case 17: {
+          const [a, b] = [longArg(), longArg()];
+          const sum = a + b;
+          check(
+            "cadd",
+            "%ld",
+            `Math.checkedAdd(${longLit(a)}, ${longLit(b)})`,
+            fitsLong(sum) ? sum : null,
+          );
+          check(
+            "sadd",
+            "%ld",
+            `Math.saturatingAdd(${longLit(a)}, ${longLit(b)})`,
+            sum > LONG_MAX ? LONG_MAX : sum < LONG_MIN ? LONG_MIN : sum,
+          );
+          break;
+        }
+        case 18: {
+          const a = longArg();
+          const b = pick([longArg(), BigInt(int(-3, 3)), -1n]);
+          check(
+            "cmul",
+            "%ld",
+            `Math.checkedMul(${longLit(a)}, ${longLit(b)})`,
+            fitsLong(a * b) ? a * b : null,
+          );
+          break;
+        }
+        default: {
+          const n = longArg();
+          check(
+            "digits",
+            "%d",
+            `Math.digitCount(${longLit(n)})`,
+            BigInt(abs(n).toString().length),
+          );
+          break;
+        }
+      }
+    }
+    return {
+      imports: [
+        'import [Array] from "std/array.bpl";',
+        'import [Math] from "std/math.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -6263,6 +6716,7 @@ export function generateStdlibProgram(
     rangeBlock,
     iterBlock,
     semverBlock,
+    mathBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))

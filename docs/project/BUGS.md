@@ -4,6 +4,29 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-961: Math.floorMod and floorDiv trapped on the minimum long by -1
+
+**Status**: Fixed
+
+`Math.floorMod(a, b)` took the remainder `a % b` directly, and
+`Math.floorDiv(a, b)` the quotient `a / b`. For the minimum long divided by
+-1, both operations overflow; the generated checks abort the program with
+"Integer division overflow" rather than wrap. So `floorMod`, whose answer is
+0 for every divisor of -1, killed the program. `floorDiv`, whose answer 2^63
+does not fit a long, aborted instead of throwing an error that a caller can
+catch. `floorMod` now returns 0 for a divisor of -1, and `floorDiv` throws
+"Math.floorDiv result exceeds long".
+
+Found while writing the `std/math` block of the standard library fuzzer. The
+block checks the integer functions against exact BigInt models: abs, min/max,
+clamp, sign, parity, powers of two, gcd/lcm in int and long, factorial,
+fibonacci, mulMod, powMod, modInverse, isqrt, primesUpTo, binomial,
+floorDiv/floorMod, the checked and saturating operations and digitCount.
+isPrime is checked against Miller-Rabin with a different deterministic base
+set, on Carmichael numbers, strong pseudoprimes and products of large primes.
+The docs table entry for `digitCount` also lost its `|n|`, which Markdown
+read as column separators; it now reads "the magnitude of `n`".
+
 ### BUG-960: SemVer limits and malformed ranges were inconsistent
 
 **Status**: Fixed

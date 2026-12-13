@@ -41,3 +41,25 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-961: floorMod(minimum long, -1) aborted with a division-overflow trap
+// instead of returning 0, and floorDiv aborted instead of throwing.
+it("floor division handles the minimum long by -1", () => {
+  expectCorrectnessSuite([
+    {
+      name: "math-floor-minimum",
+      expectedStdout:
+        "mod 0 0 0\nMath.floorDiv result exceeds long\ndiv 9223372036854775807 -9223372036854775808\n",
+      source: `import [Math] from "std/math.bpl";
+extern printf(fmt: string, ...);
+frame main() ret int {
+    local minimum: long = cast<long>(-9223372036854775807) - 1;
+    printf("mod %ld %ld %ld\\n", Math.floorMod(minimum, cast<long>(-1)), Math.floorMod(cast<long>(5), cast<long>(-1)), Math.floorMod(cast<long>(-5), cast<long>(-1)));
+    try { Math.floorDiv(minimum, cast<long>(-1)); } catch (m: string) { printf("%s\\n", m); }
+    printf("div %ld %ld\\n", Math.floorDiv(minimum + 1, cast<long>(-1)), Math.floorDiv(minimum, cast<long>(1)));
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

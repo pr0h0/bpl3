@@ -892,10 +892,16 @@ struct Math {
         return result;
     }
 
-    # Integer division rounding toward negative infinity.
+    # Integer division rounding toward negative infinity; throws for a zero
+    # divisor and when the quotient does not fit (the minimum long by -1).
     frame floorDiv(a: long, b: long) ret long {
         if (b == cast<long>(0)) {
             throw "Math.floorDiv by zero";
+        }
+        # The quotient 2^63 does not fit, and dividing traps rather than
+        # wrapping.
+        if ((b == cast<long>(-1)) && (a == (cast<long>(-9223372036854775807) - 1))) {
+            throw "Math.floorDiv result exceeds long";
         }
         local quotient: long = a / b;
         if (((a % b) != cast<long>(0)) && ((a < cast<long>(0)) != (b < cast<long>(0)))) {
@@ -908,6 +914,10 @@ struct Math {
     frame floorMod(a: long, b: long) ret long {
         if (b == cast<long>(0)) {
             throw "Math.floorMod by zero";
+        }
+        # Every remainder by -1 is zero; taking it for the minimum long traps.
+        if (b == cast<long>(-1)) {
+            return 0;
         }
         local remainder: long = a % b;
         if ((remainder != cast<long>(0)) && ((remainder < cast<long>(0)) != (b < cast<long>(0)))) {

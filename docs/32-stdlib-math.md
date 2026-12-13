@@ -128,18 +128,18 @@ available on every target `Math` supports.
 
 ## 64-bit integer functions
 
-| Function                                                 | Notes                                                     |
-| -------------------------------------------------------- | --------------------------------------------------------- |
-| `gcdLong`, `lcmLong`                                     | Throw when the result does not fit a `long`               |
-| `mulMod(a, b, m)`, `powMod(base, e, m)`                  | Unsigned modular arithmetic without overflow              |
-| `modInverse(a, m)`                                       | Inverse modulo `m`, or -1 when none exists                |
-| `isqrt(n)`                                               | Exact `floor(sqrt(n))` for every non-negative `long`      |
-| `isPrime(n)`                                             | Deterministic Miller-Rabin for every non-negative `long`  |
-| `primesUpTo(limit)`                                      | Sieve of Eratosthenes; returns an `Array<int>` to destroy |
-| `binomial(n, k)`                                         | `C(n, k)`, 0 outside `0 <= k <= n`; throws on overflow    |
-| `floorDiv`, `floorMod`                                   | Division rounding toward negative infinity                |
-| `clampLong`, `checkedAdd`, `checkedMul`, `saturatingAdd` | Overflow-aware arithmetic                                 |
-| `digitCount(n)`                                          | Decimal digits of `                                       | n   | `   |
+| Function                                                 | Notes                                                                                                                  |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `gcdLong`, `lcmLong`                                     | Throw when the result does not fit a `long`                                                                            |
+| `mulMod(a, b, m)`, `powMod(base, e, m)`                  | Unsigned modular arithmetic without overflow                                                                           |
+| `modInverse(a, m)`                                       | Inverse modulo `m`, or -1 when none exists                                                                             |
+| `isqrt(n)`                                               | Exact `floor(sqrt(n))` for every non-negative `long`                                                                   |
+| `isPrime(n)`                                             | Deterministic Miller-Rabin for every non-negative `long`                                                               |
+| `primesUpTo(limit)`                                      | Sieve of Eratosthenes; returns an `Array<int>` to destroy                                                              |
+| `binomial(n, k)`                                         | `C(n, k)`, 0 outside `0 <= k <= n`; throws on overflow                                                                 |
+| `floorDiv`, `floorMod`                                   | Division rounding toward negative infinity; `floorDiv` throws for the minimum `long` by -1, where `floorMod` returns 0 |
+| `clampLong`, `checkedAdd`, `checkedMul`, `saturatingAdd` | Overflow-aware arithmetic                                                                                              |
+| `digitCount(n)`                                          | Decimal digits of the magnitude of `n` (1 for 0)                                                                       |
 
 ```bpl
 import [Math] from "std/math.bpl";
