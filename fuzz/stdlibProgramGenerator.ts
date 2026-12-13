@@ -4708,6 +4708,378 @@ export function generateStdlibProgram(
     };
   };
 
+  /** `std/string_utils` searching, splitting, case and escaping helpers. */
+  const stringUtilsBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const escapeLiteral = (value: string) =>
+      value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n")
+        .replace(/\r/g, "\\r")
+        .replace(/\t/g, "\\t")
+        .replace(/\v/g, "\\x0b")
+        .replace(/\f/g, "\\x0c");
+    const lit = (value: string) => `"${escapeLiteral(value)}"`;
+    const visible = (value: string) =>
+      value.replace(/[\x00-\x1f]/g, (c) => `<${c.charCodeAt(0)}>`);
+    const printVisible = (expr: string) =>
+      `loop (local i: int = 0; i < ${expr}.length; i = i + 1) { local c: int = cast<int>(${expr}.data[i]); if (c < 32) { printf("<%d>", c); } else { printf("%c", c); } }`;
+    // Prints a String result, then destroys it.
+    const text = (label: string, expr: string, expected: string) => {
+      const name = fresh("su");
+      code.push(
+        `local ${name}: String = ${expr};`,
+        `printf("${label}=[");`,
+        printVisible(name),
+        `printf("]\\n");`,
+        `${name}.destroy();`,
+      );
+      output.push(`${label}=[${visible(expected)}]`);
+    };
+    const list = (label: string, expr: string, expected: readonly string[]) => {
+      const name = fresh("sl");
+      code.push(
+        `local ${name}: Array<String> = ${expr};`,
+        `printf("${label}=%d", ${name}.len());`,
+        `loop (local k: int = 0; k < ${name}.len(); k = k + 1) { local part: String = ${name}.get(k); printf("["); ${printVisible("part")} printf("]"); }`,
+        `printf("\\n");`,
+        `StringUtils.destroyAll(&${name});`,
+      );
+      output.push(
+        `${label}=${expected.length}${expected.map((p) => `[${visible(p)}]`).join("")}`,
+      );
+    };
+    const number = (
+      label: string,
+      expr: string,
+      expected: number | boolean,
+    ) => {
+      code.push(`printf("${label}=%d\\n", cast<int>(${expr}));`);
+      output.push(`${label}=${Number(expected)}`);
+    };
+    const word = (alphabet: string, max: number) =>
+      Array.from(
+        { length: int(0, max) },
+        () => alphabet[int(0, alphabet.length - 1)],
+      ).join("");
+    const isSpace = (c: string) => " \t\n\r\v\f".includes(c);
+    const value = word("abAB1 _-\t\n.", 12);
+    const needle = pick(["", "a", "ab", "b ", "AB", value.slice(0, 2), "zz"]);
+
+    // Searching.
+    const count = (h: string, n: string) => {
+      if (n === "") return 0;
+      let total = 0;
+      for (let i = 0; i + n.length <= h.length;) {
+        if (h.startsWith(n, i)) {
+          total++;
+          i += n.length;
+        } else i++;
+      }
+      return total;
+    };
+    number(
+      "contains",
+      `StringUtils.contains(${lit(value)}, ${lit(needle)})`,
+      value.includes(needle),
+    );
+    number(
+      "index",
+      `StringUtils.indexOf(${lit(value)}, ${lit(needle)})`,
+      value.indexOf(needle),
+    );
+    number(
+      "last",
+      `StringUtils.lastIndexOf(${lit(value)}, ${lit(needle)})`,
+      value.lastIndexOf(needle),
+    );
+    number(
+      "count",
+      `StringUtils.countOccurrences(${lit(value)}, ${lit(needle)})`,
+      count(value, needle),
+    );
+    const other = pick([
+      value.toUpperCase(),
+      value.toLowerCase(),
+      word("abAB", 6),
+      value + "a",
+    ]);
+    const lowerA = value.toLowerCase();
+    const lowerB = other.toLowerCase();
+    code.push(
+      `printf("cmp=%d %d\\n", StringUtils.compareIgnoreCase(${lit(value)}, ${lit(other)}) < 0 ? -1 : (StringUtils.compareIgnoreCase(${lit(value)}, ${lit(other)}) > 0 ? 1 : 0), cast<int>(StringUtils.equalsIgnoreCase(${lit(value)}, ${lit(other)})));`,
+    );
+    output.push(
+      `cmp=${lowerA < lowerB ? -1 : lowerA > lowerB ? 1 : 0} ${Number(lowerA === lowerB)}`,
+    );
+    const pattern = word("ab*", 6);
+    const wildcard = new RegExp(
+      `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`,
+    );
+    const subject = word("ab", 6);
+    number(
+      "wild",
+      `StringUtils.matchesWildcard(${lit(pattern)}, ${lit(subject)})`,
+      wildcard.test(subject),
+    );
+    number(
+      "prefix",
+      `StringUtils.commonPrefixLength(${lit(value)}, ${lit(other)})`,
+      (() => {
+        let i = 0;
+        while (i < value.length && i < other.length && value[i] === other[i])
+          i++;
+        return i;
+      })(),
+    );
+    const edit = (a: string, b: string) => {
+      const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+      for (let i = 1; i <= a.length; i++) {
+        let diagonal = row[0]!;
+        row[0] = i;
+        for (let j = 1; j <= b.length; j++) {
+          const above = row[j]!;
+          row[j] = Math.min(
+            diagonal + (a[i - 1] === b[j - 1] ? 0 : 1),
+            above + 1,
+            row[j - 1]! + 1,
+          );
+          diagonal = above;
+        }
+      }
+      return row[b.length]!;
+    };
+    number(
+      "edit",
+      `StringUtils.editDistance(${lit(value)}, ${lit(other)})`,
+      edit(value, other),
+    );
+
+    // Trimming and splitting.
+    const trimStart = (s: string) => s.replace(/^[ \t\n\r\v\f]+/, "");
+    const trimEnd = (s: string) => s.replace(/[ \t\n\r\v\f]+$/, "");
+    number(
+      "blank",
+      `StringUtils.isBlank(${lit(value)})`,
+      [...value].every(isSpace),
+    );
+    text(
+      "trim",
+      `StringUtils.trimWhitespace(${lit(value)})`,
+      trimEnd(trimStart(value)),
+    );
+    text("ltrim", `StringUtils.trimStart(${lit(value)})`, trimStart(value));
+    text("rtrim", `StringUtils.trimEnd(${lit(value)})`, trimEnd(value));
+    const chars = word("a_.-", 3);
+    let from = 0;
+    let to = value.length;
+    while (from < to && chars.includes(value[from]!)) from++;
+    while (to > from && chars.includes(value[to - 1]!)) to--;
+    text(
+      "chars",
+      `StringUtils.trimChars(${lit(value)}, ${lit(chars)})`,
+      value.slice(from, to),
+    );
+    text(
+      "nopre",
+      `StringUtils.removePrefix(${lit(value)}, ${lit(needle)})`,
+      value.startsWith(needle) ? value.slice(needle.length) : value,
+    );
+    text(
+      "nosuf",
+      `StringUtils.removeSuffix(${lit(value)}, ${lit(needle)})`,
+      value.endsWith(needle)
+        ? value.slice(0, value.length - needle.length)
+        : value,
+    );
+    list(
+      "split",
+      `StringUtils.splitBy(${lit(value)}, ${lit(needle)})`,
+      needle === "" ? [value] : value.split(needle),
+    );
+    list(
+      "words",
+      `StringUtils.splitWhitespace(${lit(value)})`,
+      value.split(/[ \t\n\r\v\f]+/).filter((p) => p !== ""),
+    );
+    const lines = value.split(/\r\n|\n|\r/);
+    if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    list("lines", `StringUtils.splitLines(${lit(value)})`, lines);
+    const parts = Array.from({ length: int(0, 3) }, () => word("ab", 3));
+    const joined = fresh("join");
+    code.push(`local ${joined}: Array<String> = Array<String>.new(4);`);
+    for (const part of parts)
+      code.push(`${joined}.push(String.new(${lit(part)}));`);
+    text(
+      "join",
+      `StringUtils.joinStrings(&${joined}, ${lit(needle)})`,
+      parts.join(needle),
+    );
+    code.push(`StringUtils.destroyAll(&${joined});`);
+
+    // Case conversion.
+    const identifier = word("abAB1_- ", 12);
+    const lower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+    const upper = (s: string) => s.replace(/[a-z]/g, (c) => c.toUpperCase());
+    text(
+      "lower",
+      `StringUtils.toLowerAscii(${lit(identifier)})`,
+      lower(identifier),
+    );
+    text(
+      "upper",
+      `StringUtils.toUpperAscii(${lit(identifier)})`,
+      upper(identifier),
+    );
+    text(
+      "cap",
+      `StringUtils.capitalize(${lit(identifier)})`,
+      upper(identifier.slice(0, 1)) + identifier.slice(1),
+    );
+    let start = true;
+    let title = "";
+    for (const c of identifier) {
+      if (isSpace(c)) {
+        start = true;
+        title += c;
+      } else {
+        title += start ? upper(c) : lower(c);
+        start = false;
+      }
+    }
+    text("title", `StringUtils.toTitleCase(${lit(identifier)})`, title);
+    // Words split at non-alphanumeric bytes, before a capital that follows a
+    // lower-case letter or digit, and before the last capital of a run.
+    const words: string[] = [];
+    let current = "";
+    for (let i = 0; i < identifier.length; i++) {
+      const c = identifier[i]!;
+      if (!/[A-Za-z0-9]/.test(c)) {
+        if (current) words.push(current);
+        current = "";
+        continue;
+      }
+      if (current && /[A-Z]/.test(c)) {
+        const previous = identifier[i - 1]!;
+        const next = identifier[i + 1] ?? "";
+        if (
+          /[a-z0-9]/.test(previous) ||
+          (/[A-Z]/.test(previous) && /[a-z]/.test(next))
+        ) {
+          words.push(current);
+          current = "";
+        }
+      }
+      current += c;
+    }
+    if (current) words.push(current);
+    const lowered = words.map(lower);
+    const capital = (w: string) => upper(w.slice(0, 1)) + w.slice(1);
+    text(
+      "snake",
+      `StringUtils.toSnakeCase(${lit(identifier)})`,
+      lowered.join("_"),
+    );
+    text(
+      "kebab",
+      `StringUtils.toKebabCase(${lit(identifier)})`,
+      lowered.join("-"),
+    );
+    text(
+      "camel",
+      `StringUtils.toCamelCase(${lit(identifier)})`,
+      lowered.map((w, i) => (i === 0 ? w : capital(w))).join(""),
+    );
+    text(
+      "pascal",
+      `StringUtils.toPascalCase(${lit(identifier)})`,
+      lowered.map(capital).join(""),
+    );
+
+    // Layout.
+    const width = int(-1, 16);
+    const fill = pick(["*", ".", " "]);
+    const total = width - value.length;
+    const left = total > 0 ? Math.floor(total / 2) : 0;
+    text(
+      "pad",
+      `StringUtils.padCenter(${lit(value)}, ${width}, '${fill}')`,
+      fill.repeat(left) +
+        value +
+        fill.repeat(Math.max(0, width - left - value.length)),
+    );
+    const times = int(-1, 3);
+    text(
+      "repeat",
+      `StringUtils.repeat(${lit(needle)}, ${times})`,
+      needle.repeat(Math.max(0, times)),
+    );
+    const ellipsis = pick(["", ".", "..."]);
+    text(
+      "cut",
+      `StringUtils.truncate(${lit(value)}, ${width}, "${ellipsis}")`,
+      value.length <= width
+        ? value
+        : ellipsis.length >= width
+          ? ellipsis.slice(0, Math.max(0, width))
+          : value.slice(0, width - ellipsis.length) + ellipsis,
+    );
+    const wrapWidth = int(1, 8);
+    let wrapped = "";
+    let lineLength = 0;
+    for (const w of value.split(/[ \t\n\r\v\f]+/).filter((p) => p !== "")) {
+      if (lineLength > 0 && lineLength + 1 + w.length > wrapWidth) {
+        wrapped += "\n";
+        lineLength = 0;
+      } else if (lineLength > 0) {
+        wrapped += " ";
+        lineLength++;
+      }
+      wrapped += w;
+      lineLength += w.length;
+    }
+    text("wrap", `StringUtils.wordWrap(${lit(value)}, ${wrapWidth})`, wrapped);
+
+    // Escaping round trip, and malformed escapes.
+    const raw = word('ab"\\\n\t\r\x01\x7f', 8);
+    const escaped = [...raw]
+      .map((c) => {
+        const code = c.charCodeAt(0);
+        if (c === "\n") return "\\n";
+        if (c === "\t") return "\\t";
+        if (c === "\r") return "\\r";
+        if (c === '"') return '\\"';
+        if (c === "\\") return "\\\\";
+        if (code < 32 || code === 127)
+          return `\\x${code.toString(16).padStart(2, "0")}`;
+        return c;
+      })
+      .join("");
+    text("esc", `StringUtils.escape(${lit(raw)})`, escaped);
+    text("unesc", `StringUtils.unescape(${lit(escaped)})`, raw);
+    const bad = pick(["\\", "ab\\", "\\x4", "\\xg1", "\\q"]);
+    const badMessage = bad.endsWith("\\")
+      ? "StringUtils.unescape: trailing backslash"
+      : bad.startsWith("\\x")
+        ? "StringUtils.unescape: bad \\x escape"
+        : "StringUtils.unescape: unknown escape";
+    code.push(
+      `try { local u: String = StringUtils.unescape(${lit(bad)}); u.destroy(); printf("bad=ok\\n"); } catch (e: string) { printf("bad=%s\\n", e); }`,
+    );
+    output.push(`bad=${badMessage}`);
+    return {
+      imports: [
+        'import [StringUtils] from "std/string_utils.bpl";',
+        'import [String] from "std/string.bpl";',
+        'import [Array] from "std/array.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   // Keyed by name so that `only` can select blocks.
   const blocks: Record<string, () => Block> = {
     stringBlock,
@@ -4749,6 +5121,7 @@ export function generateStdlibProgram(
     bitOpsBlock,
     binaryBlock,
     argParserBlock,
+    stringUtilsBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
