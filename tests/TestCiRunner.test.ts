@@ -13,6 +13,7 @@ import * as ts from "typescript";
 import {
   CI_SAFE_EXCLUDED_TEST_FILES,
   CI_SAFE_FIXED_TEST_FILES,
+  CI_SAFE_UNIT_BATCH_SIZE,
   createTestCiPlan,
   discoverCiSafeUnitTestFiles,
   formatTestCiFailureSummary,
@@ -195,7 +196,7 @@ describe("CI-safe test runner", () => {
   test("batches large unit suites without omitting or duplicating test files", () => {
     withTempTests(
       Array.from(
-        { length: 201 },
+        { length: 2 * CI_SAFE_UNIT_BATCH_SIZE + 1 },
         (_, i) => `Unit${String(i).padStart(3, "0")}.test.ts`,
       ),
       (testsDir) => {
@@ -210,7 +211,9 @@ describe("CI-safe test runner", () => {
         for (const step of steps) {
           expect(step.command).toBe("bun");
           expect(step.args[0]).toBe("test");
-          expect(step.args.length).toBeLessThanOrEqual(101);
+          expect(step.args.length).toBeLessThanOrEqual(
+            CI_SAFE_UNIT_BATCH_SIZE + 1,
+          );
         }
         expect(steps.flatMap((step) => step.args.slice(1))).toEqual(
           discoverCiSafeUnitTestFiles(testsDir),

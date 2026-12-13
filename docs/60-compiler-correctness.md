@@ -42,9 +42,11 @@ runs `tests/PlaygroundExampleContracts.test.ts`,
 `tests/Integration.test.ts`, and `tests/PlaygroundExamples.test.ts`, runs the
 VS Code extension suite, checks the generated `bpl-v3/cli` registry shim with
 `bun run release:cli-registry`, then runs discovered top-level CI-safe unit
-tests in sequential batches of at most 100 files. Each batch gets its own step
+tests in sequential batches of at most 50 files. Each batch gets its own step
 budget, so adding tests does not force the entire unit suite into one 20-minute
-process. Batch discovery preserves sorted coverage without duplicates or skips.
+process; the slowest batch of 100 had reached 19 minutes on CI. The
+correctness jobs allow 120 minutes, because the CI-safe suite alone takes
+about 75 minutes on the Ubuntu runner. Batch discovery preserves sorted coverage without duplicates or skips.
 The suite intentionally excludes the full correctness corpora, long fuzz
 runners, sanitizer runtime suite, golden LLVM shape suite, and full release
 smoke suite because those have dedicated scripts and CI jobs. Each delegated
