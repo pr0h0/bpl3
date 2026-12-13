@@ -4,6 +4,38 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-960: SemVer limits and malformed ranges were inconsistent
+
+**Status**: Fixed
+
+`SemVer.parse` stopped accepting digits one step too early, so a component
+from 9223372036854775800 to the largest long (9223372036854775807) made a
+valid version unparseable. `bumpMajor`, `bumpMinor` and `bumpPatch` added one
+without a check and wrapped the largest long to a negative component. Range
+numbers were accumulated without any check, so `>=99999999999999999999`
+wrapped silently instead of being rejected. Ranges were also parsed lazily:
+`satisfies` returned at the first matching `||` set and skipped the rest of
+a set after a failed comparator. A malformed comparator therefore threw for
+some versions and not for others, while `"1.0.0 || abc"` returned true for
+1.0.0.
+
+Components now accept every long, and a range number that does not fit is
+rejected with "SemVer range: number too large". A bump past the largest long
+throws "SemVer: version component overflow". `satisfies` evaluates every set
+and comparator, so a malformed range always throws.
+
+Found by the new `std/semver` block of the standard library fuzzer. It checks
+these against its own model:
+
+- parsing, against the SemVer 2.0.0 grammar
+- precedence and bumps
+- npm ranges, against bounds desugared the way node-semver desugars them
+
+The range model was cross-checked against node-semver 7.8.6 on about 70,000
+range checks. They differ only where npm collapses a range containing a
+match-everything set (such as `X || 1.2.3-beta`) to `*`, which drops
+prerelease matches; BPL keeps the plain OR.
+
 ### BUG-959: The interpolation fuzz generator never declared its variables
 
 **Status**: Fixed (worked around a Bun transpiler bug)

@@ -5755,6 +5755,470 @@ export function generateStdlibProgram(
     };
   };
 
+  /**
+   * `std/semver` against the Semantic Versioning 2.0.0 grammar and
+   * precedence, and npm's range rules (each comparator desugared to plain
+   * `>=`, `>`, `<`, `<=`, `=` bounds, as node-semver does).
+   */
+  const semverBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const LONG_MAX = 9223372036854775807n;
+    interface Version {
+      major: bigint;
+      minor: bigint;
+      patch: bigint;
+      pre: string[];
+    }
+    const numericId = /^[0-9]+$/;
+    const compareIds = (a: string, b: string): number => {
+      const an = numericId.test(a);
+      const bn = numericId.test(b);
+      if (an && bn) {
+        const x = BigInt(a);
+        const y = BigInt(b);
+        return x < y ? -1 : x > y ? 1 : 0;
+      }
+      if (an) return -1;
+      if (bn) return 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    };
+    const compareVersions = (a: Version, b: Version): number => {
+      for (const key of ["major", "minor", "patch"] as const) {
+        if (a[key] !== b[key]) return a[key] < b[key] ? -1 : 1;
+      }
+      if (a.pre.length === 0 || b.pre.length === 0) {
+        return a.pre.length === b.pre.length ? 0 : a.pre.length === 0 ? 1 : -1;
+      }
+      for (let i = 0; i < Math.min(a.pre.length, b.pre.length); i++) {
+        const order = compareIds(a.pre[i]!, b.pre[i]!);
+        if (order !== 0) return order;
+      }
+      return Math.sign(a.pre.length - b.pre.length);
+    };
+    const preId = /(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)/.source;
+    const versionPattern = new RegExp(
+      `^[vV]?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)` +
+        `(?:-(${preId}(?:\\.${preId})*))?` +
+        `(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?$`,
+    );
+    const parseVersion = (
+      textValue: string,
+    ): (Version & { build: string }) | null => {
+      const match = versionPattern.exec(textValue);
+      if (!match) return null;
+      const [major, minor, patch] = [match[1]!, match[2]!, match[3]!].map(
+        BigInt,
+      ) as [bigint, bigint, bigint];
+      if (major > LONG_MAX || minor > LONG_MAX || patch > LONG_MAX) {
+        return null;
+      }
+      return {
+        major,
+        minor,
+        patch,
+        pre: match[4] === undefined ? [] : match[4].split("."),
+        build: match[5] ?? "",
+      };
+    };
+    const show = (v: Version & { build?: string }) =>
+      `${v.major}.${v.minor}.${v.patch}${v.pre.length > 0 ? `-${v.pre.join(".")}` : ""}${v.build ? `+${v.build}` : ""}`;
+    const smallNumber = () =>
+      BigInt(pick([0, 0, 1, 1, 2, 3, 9, 10, 11, int(0, 30)]));
+    const identifier = () =>
+      pick([
+        "alpha",
+        "beta",
+        "rc",
+        "0",
+        "1",
+        "2",
+        "10",
+        "9",
+        "x-y",
+        "A",
+        "a1",
+        "1a",
+        "-",
+        "--a",
+        "beta2",
+      ]);
+    const prerelease = () => Array.from({ length: int(1, 3) }, identifier);
+    const version = (): Version => ({
+      major: smallNumber(),
+      minor: smallNumber(),
+      patch: smallNumber(),
+      pre: int(0, 2) === 0 ? prerelease() : [],
+    });
+    const versionText = (v: Version) => {
+      const build =
+        int(0, 4) === 0
+          ? `+${pick(["build", "001", "a.b", "x-1.2", "sha.5114f85"])}`
+          : "";
+      return `${pick(["", "", "", "v"])}${show(v)}${build}`;
+    };
+    const mutate = (textValue: string): string =>
+      pick([
+        () => `0${textValue.replace(/^v/, "")}`,
+        () => textValue.replace(/\.(\d)/, ".0$1"),
+        () => `${textValue}-`,
+        () => `${textValue}+`,
+        () => `${textValue}.4`,
+        () => textValue.replace(/\.\d+(?=[-+]|$)/, ""),
+        () => `${textValue}-a..b`,
+        () => `${textValue}-01`,
+        () => `${textValue}+01`,
+        () => `${textValue}-0a`,
+        () => ` ${textValue}`,
+        () => `${textValue} `,
+        () => `${textValue}-a_b`,
+        () => `V${textValue.replace(/^v/, "")}`,
+        () => `vv${textValue}`,
+        () => textValue.replace(/^v?\d+/, "9223372036854775807"),
+        () => textValue.replace(/^v?\d+/, "9223372036854775808"),
+        () =>
+          textValue.replace(
+            /^v?\d+/,
+            `92233720368547758${int(0, 9)}${int(0, 9)}`,
+          ),
+        () => textValue.replace(/\.\d+/, ".18446744073709551616"),
+        () => "",
+        () => "1.2.3-",
+        () => "1.2.3-+b",
+        () => "1.2.3+b+c",
+        () => "1.2.3-a+b-c.d",
+      ])();
+    const printParse = (textValue: string) => {
+      code.push(
+        `match (SemVer.parse("${textValue}")) { Option<SemVer>.Some(p) => { local ps: String = p.toString(); printf("parse=%s %d %d\\n", ps.cstr(), cast<int>(p.isPrerelease()), cast<int>(SemVer.isValid("${textValue}"))); ps.destroy(); p.destroy(); }, Option<SemVer>.None => printf("parse=none %d\\n", cast<int>(SemVer.isValid("${textValue}"))), }`,
+      );
+      const parsed = parseVersion(textValue);
+      output.push(
+        parsed === null
+          ? "parse=none 0"
+          : `parse=${show(parsed)} ${Number(parsed.pre.length > 0)} 1`,
+      );
+    };
+
+    // npm range desugaring.
+    type Op = ">=" | ">" | "<" | "<=" | "=";
+    type Bound = [Op, Version];
+    interface Partial {
+      given: 0 | 1 | 2 | 3;
+      major: bigint;
+      minor: bigint;
+      patch: bigint;
+      pre: string[];
+    }
+    const at = (
+      major: bigint,
+      minor: bigint,
+      patch: bigint,
+      pre: string[] = [],
+    ): Version => ({ major, minor, patch, pre });
+    const nothing: Bound[] = [["<", at(0n, 0n, 0n, ["0"])]];
+    const comparatorBounds = (op: string, p: Partial): Bound[] => {
+      const { given, major: M, minor: m, patch: q, pre } = p;
+      const exact = at(M, m, q, pre);
+      const majorRange: Bound[] = [
+        [">=", at(M, 0n, 0n)],
+        ["<", at(M + 1n, 0n, 0n, ["0"])],
+      ];
+      const minorRange: Bound[] = [
+        [">=", at(M, m, 0n)],
+        ["<", at(M, m + 1n, 0n, ["0"])],
+      ];
+      if (op === "" || op === "=") {
+        return given === 0
+          ? []
+          : given === 1
+            ? majorRange
+            : given === 2
+              ? minorRange
+              : [["=", exact]];
+      }
+      if (op === "~") {
+        return given === 0
+          ? []
+          : given === 1
+            ? majorRange
+            : given === 2
+              ? minorRange
+              : [
+                  [">=", exact],
+                  ["<", at(M, m + 1n, 0n, ["0"])],
+                ];
+      }
+      if (op === "^") {
+        if (given === 0) return [];
+        if (given === 1) return majorRange;
+        if (given === 2) {
+          return M > 0n
+            ? [
+                [">=", at(M, m, 0n)],
+                ["<", at(M + 1n, 0n, 0n, ["0"])],
+              ]
+            : minorRange;
+        }
+        if (M > 0n) {
+          return [
+            [">=", exact],
+            ["<", at(M + 1n, 0n, 0n, ["0"])],
+          ];
+        }
+        if (m > 0n) {
+          return [
+            [">=", exact],
+            ["<", at(0n, m + 1n, 0n, ["0"])],
+          ];
+        }
+        return [
+          [">=", exact],
+          ["<", at(0n, 0n, q + 1n, ["0"])],
+        ];
+      }
+      if (given === 0) return op === "<" || op === ">" ? nothing : [];
+      if (given === 3) return [[op as Op, exact]];
+      const one = given === 1;
+      switch (op) {
+        case ">":
+          return [[">=", one ? at(M + 1n, 0n, 0n) : at(M, m + 1n, 0n)]];
+        case ">=":
+          return [[">=", one ? at(M, 0n, 0n) : at(M, m, 0n)]];
+        case "<":
+          return [["<", one ? at(M, 0n, 0n, ["0"]) : at(M, m, 0n, ["0"])]];
+        default:
+          return [
+            ["<", one ? at(M + 1n, 0n, 0n, ["0"]) : at(M, m + 1n, 0n, ["0"])],
+          ];
+      }
+    };
+    const hyphenBounds = (low: Partial, high: Partial): Bound[] => {
+      const bounds: Bound[] = [];
+      if (low.given > 0) {
+        bounds.push([
+          ">=",
+          at(
+            low.major,
+            low.given > 1 ? low.minor : 0n,
+            low.given > 2 ? low.patch : 0n,
+            low.given > 2 ? low.pre : [],
+          ),
+        ]);
+      }
+      if (high.given === 1) {
+        bounds.push(["<", at(high.major + 1n, 0n, 0n, ["0"])]);
+      } else if (high.given === 2) {
+        bounds.push(["<", at(high.major, high.minor + 1n, 0n, ["0"])]);
+      } else if (high.given === 3) {
+        bounds.push(["<=", at(high.major, high.minor, high.patch, high.pre)]);
+      }
+      return bounds;
+    };
+    const holds = (v: Version, [op, bound]: Bound) => {
+      const order = compareVersions(v, bound);
+      return op === ">="
+        ? order >= 0
+        : op === ">"
+          ? order > 0
+          : op === "<"
+            ? order < 0
+            : op === "<="
+              ? order <= 0
+              : order === 0;
+    };
+    const setHolds = (v: Version, bounds: Bound[]) => {
+      if (!bounds.every((bound) => holds(v, bound))) return false;
+      if (v.pre.length === 0) return true;
+      return bounds.some(
+        ([, b]) =>
+          b.pre.length > 0 &&
+          b.major === v.major &&
+          b.minor === v.minor &&
+          b.patch === v.patch,
+      );
+    };
+    const partial = (): { value: Partial; text: string } => {
+      const given = pick([0, 1, 2, 3, 3, 3] as const);
+      const major = int(0, 11) === 0 ? LONG_MAX : smallNumber();
+      const minor = smallNumber();
+      const patch = smallNumber();
+      // A leading "-" in a range's prerelease confuses node-semver's
+      // hyphen-range pattern, so ranges use the plainer identifiers.
+      const pre =
+        given === 3 && int(0, 2) === 0
+          ? prerelease().filter((id) => !id.startsWith("-"))
+          : [];
+      const wild = () => pick(["x", "X", "*"]);
+      let textValue: string;
+      if (given === 0) {
+        textValue = pick([wild(), `${wild()}.${wild()}`]);
+      } else if (given === 1) {
+        textValue = pick([
+          `${major}`,
+          `${major}.${wild()}`,
+          `${major}.${wild()}.${wild()}`,
+        ]);
+      } else if (given === 2) {
+        textValue = pick([`${major}.${minor}`, `${major}.${minor}.${wild()}`]);
+      } else {
+        textValue = `${major}.${minor}.${patch}${pre.length > 0 ? `-${pre.join(".")}` : ""}${int(0, 5) === 0 ? "+build.1" : ""}`;
+      }
+      if (given > 0 && int(0, 5) === 0) textValue = `v${textValue}`;
+      return { value: { given, major, minor, patch, pre }, text: textValue };
+    };
+    const rangeValues: Version[] = [];
+    const comparator = (): { bounds: Bound[]; text: string } => {
+      if (int(0, 5) === 0) {
+        const low = partial();
+        const high = partial();
+        rangeValues.push(low.value, high.value);
+        return {
+          bounds: hyphenBounds(low.value, high.value),
+          text: `${low.text} - ${high.text}`,
+        };
+      }
+      const op = pick(["", "=", ">", ">=", "<", "<=", "^", "~"]);
+      const p = partial();
+      rangeValues.push(p.value);
+      const gap = op !== "" && int(0, 4) === 0 ? " " : "";
+      return {
+        bounds: comparatorBounds(op, p.value),
+        text: `${op}${gap}${p.text}`,
+      };
+    };
+    const range = (): {
+      sets: Bound[][];
+      text: string;
+      malformed: boolean;
+    } => {
+      const sets = Array.from({ length: int(1, 3) }, () =>
+        Array.from({ length: int(1, 3) }, comparator),
+      );
+      const texts = sets.map((set) => set.map((c) => c.text));
+      // A malformed comparator anywhere makes the whole range throw, even
+      // when an earlier set already matched.
+      const malformed = int(0, 7) === 0;
+      if (malformed) {
+        const target = pick(texts);
+        target.splice(
+          int(0, target.length),
+          0,
+          pick([
+            "1.2.99999999999999999999",
+            "99999999999999999999",
+            "abc",
+            "1.2.3.4",
+            "=>1.0.0",
+            "1..2",
+          ]),
+        );
+      }
+      return {
+        sets: sets.map((set) => set.flatMap((c) => c.bounds)),
+        text: texts
+          .map((set) => set.join(" "))
+          .join(pick([" || ", "||", "  ||  "])),
+        malformed,
+      };
+    };
+    const nearVersion = (): Version => {
+      if (rangeValues.length === 0 || int(0, 3) === 0) return version();
+      const base = pick(rangeValues);
+      const shift = () => BigInt(pick([0, 0, 0, 1, -1]));
+      const clamp = (value: bigint) =>
+        value < 0n ? 0n : value > LONG_MAX ? LONG_MAX : value;
+      return {
+        major: clamp(base.major + shift()),
+        minor: clamp(base.minor + shift()),
+        patch: clamp(base.patch + shift()),
+        pre: pick([[], [], base.pre, prerelease(), ["0"]]),
+      };
+    };
+
+    for (let index = int(6, 18); index > 0; index--) {
+      switch (int(0, 4)) {
+        case 0: {
+          const textValue = versionText(version());
+          printParse(int(0, 1) === 0 ? textValue : mutate(textValue));
+          break;
+        }
+        case 1: {
+          const a =
+            int(0, 3) === 0
+              ? mutate(versionText(version()))
+              : versionText(version());
+          const b = versionText(int(0, 1) === 0 ? version() : nearVersion());
+          code.push(
+            `try { printf("cmp=%d\\n", SemVer.compareStrings("${a}", "${b}")); } catch { printf("cmp=throw\\n"); }`,
+          );
+          const left = parseVersion(a);
+          const right = parseVersion(b);
+          output.push(
+            left === null || right === null
+              ? "cmp=throw"
+              : `cmp=${compareVersions(left, right)}`,
+          );
+          break;
+        }
+        case 2: {
+          const base = version();
+          const kind = pick(["Major", "Minor", "Patch"] as const);
+          if (int(0, 4) === 0) {
+            const key =
+              kind === "Major" ? "major" : kind === "Minor" ? "minor" : "patch";
+            base[key] = LONG_MAX - BigInt(int(0, 1));
+          }
+          const shown = show(base);
+          code.push(
+            `match (SemVer.parse("${shown}")) { Option<SemVer>.Some(p) => { try { local b: SemVer = p.bump${kind}(); local bs: String = b.toString(); printf("bump=%s\\n", bs.cstr()); bs.destroy(); b.destroy(); } catch { printf("bump=throw\\n"); } p.destroy(); }, Option<SemVer>.None => printf("bump=none\\n"), }`,
+          );
+          const next =
+            kind === "Major"
+              ? at(base.major + 1n, 0n, 0n)
+              : kind === "Minor"
+                ? at(base.major, base.minor + 1n, 0n)
+                : base.pre.length > 0
+                  ? at(base.major, base.minor, base.patch)
+                  : at(base.major, base.minor, base.patch + 1n);
+          output.push(
+            next.major > LONG_MAX ||
+              next.minor > LONG_MAX ||
+              next.patch > LONG_MAX
+              ? "bump=throw"
+              : `bump=${show(next)}`,
+          );
+          break;
+        }
+        default: {
+          const r = range();
+          for (let probes = int(1, 4); probes > 0; probes--) {
+            const v = nearVersion();
+            const shown = versionText(v);
+            code.push(
+              `try { printf("sat=%d\\n", cast<int>(SemVer.satisfiesString("${shown}", "${r.text}"))); } catch { printf("sat=throw\\n"); }`,
+            );
+            output.push(
+              r.malformed
+                ? "sat=throw"
+                : `sat=${Number(r.sets.some((set) => setHolds(v, set)))}`,
+            );
+          }
+          break;
+        }
+      }
+    }
+    return {
+      imports: [
+        'import [Option] from "std/option.bpl";',
+        'import [String] from "std/string.bpl";',
+        'import [SemVer] from "std/semver.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -5798,6 +6262,7 @@ export function generateStdlibProgram(
     stringUtilsBlock,
     rangeBlock,
     iterBlock,
+    semverBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))

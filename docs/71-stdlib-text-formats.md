@@ -54,14 +54,20 @@ break; or a section name with edge whitespace or a line break.
 value. A `SemVer` has `major`, `minor`, `patch`, and owned `prerelease` and
 `build` Strings released by `destroy`. `compare` and `SemVer.compareStrings`
 apply SemVer precedence: build metadata is ignored, a prerelease sorts before
-its release, and numeric identifiers compare numerically. `toString`,
-`bumpMajor`, `bumpMinor` and `bumpPatch` produce new values.
+its release, and numeric identifiers compare numerically. Each of MAJOR,
+MINOR and PATCH may be any non-negative `long`. `toString`, `bumpMajor`,
+`bumpMinor` and `bumpPatch` produce new values; a bump past the largest
+`long` throws.
 
 `satisfies(range)` and `SemVer.satisfiesString(version, range)` accept npm
 ranges: comparators (`>=1.2.0 <2`), caret (`^1.2.3`, `^0.2.3`), tilde
 (`~1.2.3`), wildcards (`1.x`, `1.2.*`, `*`), hyphen ranges (`1.0.0 - 2.0.0`)
 and `||`. As in npm, a prerelease only matches when a comparator names a
-prerelease of the same version.
+prerelease of the same version. A malformed range, including a number that
+does not fit a `long`, throws whichever version is tested, because every set
+is evaluated. Unlike npm, a hyphen range may be combined with other
+comparators in one set, and a set that matches every version does not hide
+the prereleases another set allows (npm reduces `* || 1.2.3-beta` to `*`).
 
 ```bpl
 import [SemVer] from "std/semver.bpl";

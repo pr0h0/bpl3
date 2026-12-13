@@ -185,6 +185,59 @@ frame main() ret int {
   ]);
 }, 120000);
 
+// BUG-960: parse rejected the largest longs, bumps wrapped, range numbers
+// overflowed silently, and a malformed range threw only for some versions.
+it("semver accepts every long and rejects malformed ranges eagerly", () => {
+  expectCorrectnessSuite([
+    {
+      name: "semver-limits",
+      expectedStdout:
+        "parse 9223372036854775807.9223372036854775800.0 F\nbump throw throw throw 9223372036854775807.0.0\nrange throw F T\nlazy throw throw throw\n",
+      source: `extern printf(fmt: string, ...);
+import [Option] from "std/option.bpl";
+import [String] from "std/string.bpl";
+import [SemVer] from "std/semver.bpl";
+frame b(v: bool) ret string { if (v) { return "T"; } return "F"; }
+frame sat(version: string, range: string) ret string {
+    try { return b(SemVer.satisfiesString(version, range)); } catch { return "throw"; }
+    return "?";
+}
+frame bump(text: string, kind: int) ret string {
+    local v: SemVer = SemVer.parse(text).unwrap();
+    try {
+        local next: SemVer = v.bumpMajor();
+        if (kind == 1) { next.destroy(); next = v.bumpMinor(); }
+        if (kind == 2) { next.destroy(); next = v.bumpPatch(); }
+        next.destroy();
+    } catch {
+        v.destroy();
+        return "throw";
+    }
+    v.destroy();
+    return "ok";
+}
+frame main() ret int {
+    local v: SemVer = SemVer.parse("9223372036854775807.9223372036854775800.0").unwrap();
+    local vs: String = v.toString();
+    printf("parse %s %s\\n", vs.cstr(), b(SemVer.isValid("9223372036854775808.0.0")));
+    vs.destroy();
+    v.destroy();
+    local release: SemVer = SemVer.parse("9223372036854775806.1.1-rc").unwrap();
+    local next: SemVer = release.bumpMajor();
+    local ns: String = next.toString();
+    printf("bump %s %s %s %s\\n", bump("9223372036854775807.0.0", 0), bump("1.9223372036854775807.0", 1), bump("1.2.9223372036854775807", 2), ns.cstr());
+    ns.destroy();
+    next.destroy();
+    release.destroy();
+    printf("range %s %s %s\\n", sat("1.0.0", ">=99999999999999999999"), sat("1.0.0", "9223372036854775807"), sat("9223372036854775807.0.0", "^9223372036854775807"));
+    printf("lazy %s %s %s\\n", sat("1.0.0", "1.0.0 || abc"), sat("1.0.0", "<1 1.2.3.4"), sat("2.0.0", "^1 =>1.0.0 || *"));
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);
+
 // BUG-955: getInt wrapped on overflow, and toText wrote values that parse
 // back differently and keys that do not parse back at all.
 it("ini text reads back to the same entries", () => {

@@ -495,7 +495,8 @@ Each campaign iteration picks one input lane:
   extremes, `std/iter` pipelines (ranges, arrays, counters, repeats and
   successors through map, filter, take, skip, the while adapters, stepBy,
   chain, scan, dedupBy, fuse, filterMap, flatMap, enumerate, zip and chunks
-  into every consumer and `Peekable`), the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
+  into every consumer and `Peekable`), `SemVer` parsing, precedence, bumps
+  and npm ranges (against a node-semver style desugaring), the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
   Node models; its optional second argument names the blocks to use (such as
   `["csvBlock"]`) for a targeted run. A third comes from
