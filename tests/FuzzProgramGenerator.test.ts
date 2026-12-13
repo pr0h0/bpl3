@@ -604,6 +604,7 @@ describe("generated standard library programs", () => {
       "Ini",
       "Table",
       "Bits",
+      "Range",
     ]) {
       expect(sources).toContain(`import [${library}] from "std/`);
     }

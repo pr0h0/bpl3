@@ -5081,6 +5081,205 @@ export function generateStdlibProgram(
   };
 
   // Keyed by name so that `only` can select blocks.
+  /** `std/range` against a BigInt model of start, end and step. */
+  const rangeBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const INT_MIN = -2147483648n;
+    const INT_MAX = 2147483647n;
+    const fits = (value: bigint) => value >= INT_MIN && value <= INT_MAX;
+    const intValue = (): bigint =>
+      pick([
+        () => BigInt(int(-20, 20)),
+        () => INT_MIN + BigInt(int(0, 3)),
+        () => INT_MAX - BigInt(int(0, 3)),
+        () => BigInt(int(-2147483648, 2147483647)),
+        () => BigInt(int(-100000, 100000)),
+      ])();
+    const stepValue = (): bigint =>
+      pick([
+        () => BigInt(pick([1, -1, 2, -2, 3, -3, 7, -7])),
+        () => 0n,
+        () => INT_MIN,
+        () => INT_MAX,
+        () => BigInt(int(-2147483648, 2147483647)),
+        () => BigInt(int(-50000, 50000)),
+        () => BigInt(int(-20, 20)),
+      ])();
+    interface Model {
+      start: bigint;
+      end: bigint;
+      step: bigint;
+    }
+    const count = (r: Model): bigint => {
+      if (r.step > 0n) {
+        return r.start >= r.end ? 0n : (r.end - r.start + r.step - 1n) / r.step;
+      }
+      if (r.step < 0n) {
+        return r.start <= r.end
+          ? 0n
+          : (r.start - r.end - r.step - 1n) / -r.step;
+      }
+      return 0n;
+    };
+    const contains = (r: Model, value: bigint): boolean => {
+      if (r.step > 0n) {
+        return (
+          value >= r.start && value < r.end && (value - r.start) % r.step === 0n
+        );
+      }
+      if (r.step < 0n) {
+        return (
+          value <= r.start &&
+          value > r.end &&
+          (r.start - value) % -r.step === 0n
+        );
+      }
+      return false;
+    };
+    const ranges: { name: string; model: Model; used?: boolean }[] = [];
+    const lengthOf = (name: string, r: Model) => {
+      const n = count(r);
+      code.push(
+        `try { printf("len=%d\\n", ${name}.len()); } catch { printf("len=throw\\n"); }`,
+      );
+      output.push(n > INT_MAX ? "len=throw" : `len=${n}`);
+    };
+    const create = () => {
+      const name = fresh("range");
+      let model: Model;
+      let expr: string;
+      switch (int(0, 4)) {
+        case 0: {
+          const end = intValue();
+          model = { start: 0n, end, step: 1n };
+          expr = `Range.until(${end})`;
+          break;
+        }
+        case 1: {
+          const start = intValue();
+          const end = intValue();
+          model = { start, end, step: 1n };
+          expr = `Range.between(${start}, ${end})`;
+          break;
+        }
+        case 2: {
+          const start = intValue();
+          const end = intValue();
+          model = { start, end: end + 1n, step: 1n };
+          expr = `Range.betweenInclusive(${start}, ${end})`;
+          break;
+        }
+        default: {
+          const start = intValue();
+          const end = intValue();
+          const step = stepValue();
+          model = { start, end, step };
+          expr = `Range.new(${start}, ${end}, ${step})`;
+          break;
+        }
+      }
+      code.push(`local ${name}: Range = ${expr};`);
+      ranges.push({ name, model });
+    };
+    create();
+    for (let index = int(8, 24); index > 0; index--) {
+      const target = pick(ranges);
+      const r = target.model;
+      const n = count(r);
+      const operation = int(0, 6);
+      if (operation === 0) {
+        create();
+        continue;
+      }
+      target.used = true;
+      switch (operation) {
+        case 1:
+          lengthOf(target.name, r);
+          break;
+        case 2: {
+          const k = BigInt(int(0, 3));
+          const candidates = [
+            r.start + k * r.step,
+            r.start + k * r.step + 1n,
+            r.start + (n - 1n) * r.step,
+            r.end,
+            r.end - 1n,
+            r.start - 1n,
+            INT_MIN,
+            INT_MAX,
+            intValue(),
+          ].filter(fits);
+          const value = pick(candidates.length > 0 ? candidates : [0n]);
+          code.push(
+            `printf("contains=%d\\n", cast<int>(${target.name}.contains(${value})));`,
+          );
+          output.push(`contains=${Number(contains(r, value))}`);
+          break;
+        }
+        case 3: {
+          const candidates = [0n, 1n, n - 1n, n, n + 1n, -1n, INT_MAX, INT_MIN];
+          if (n > 0n) {
+            candidates.push(
+              BigInt(int(0, Number(n > 1000000n ? 1000000n : n - 1n))),
+            );
+          }
+          const position = pick(candidates.filter(fits));
+          const value = r.start + position * r.step;
+          const valid = position >= 0n && position < n && fits(value);
+          const indexed = int(0, 1) === 0;
+          code.push(
+            `try { printf("get=%d\\n", ${indexed ? `${target.name}[${position}]` : `${target.name}.get(${position})`}); } catch { printf("get=throw\\n"); }`,
+          );
+          output.push(valid ? `get=${value}` : "get=throw");
+          break;
+        }
+        case 4: {
+          const name = fresh("range");
+          code.push(
+            `local ${name}: Range = ${target.name};`,
+            `try { ${name} = ${target.name}.reverse(); printf("rev=ok\\n"); } catch { printf("rev=throw\\n"); }`,
+          );
+          let model = { ...r };
+          if (n > INT_MAX) {
+            output.push("rev=throw");
+          } else {
+            output.push("rev=ok");
+            if (n > 0n) {
+              model = {
+                start: r.start + (n - 1n) * r.step,
+                end: r.start - r.step,
+                step: -r.step,
+              };
+            }
+          }
+          ranges.push({ name, model });
+          break;
+        }
+        default: {
+          const other = pick(ranges);
+          other.used = true;
+          const o = other.model;
+          const equal =
+            r.start === o.start && r.end === o.end && r.step === o.step;
+          code.push(
+            `printf("eq=%d %d\\n", cast<int>(${target.name} == ${other.name}), cast<int>(${target.name} != ${other.name}));`,
+          );
+          output.push(`eq=${Number(equal)} ${Number(!equal)}`);
+          break;
+        }
+      }
+    }
+    for (const range of ranges) {
+      if (!range.used) lengthOf(range.name, range.model);
+    }
+    return {
+      imports: ['import [Range] from "std/range.bpl";'],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -5122,6 +5321,7 @@ export function generateStdlibProgram(
     binaryBlock,
     argParserBlock,
     stringUtilsBlock,
+    rangeBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))
