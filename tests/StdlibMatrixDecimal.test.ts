@@ -156,3 +156,46 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-965: norm used a 200-step Newton iteration from the sum itself, which
+// returned 6.2e139 for an entry of 1e100, NaN once the squares overflowed and
+// 0 once they underflowed. toString truncated cells to 63 characters and
+// printed format text for negative decimals.
+it("keeps Matrix norm and toString exact at extreme magnitudes", () => {
+  const big = 2n ** 1000n;
+  expectCorrectnessSuite([
+    {
+      name: "matrix-extremes",
+      expectedStdout: `norm 13 ${(2 ** 1000 * Math.SQRT2).toPrecision(17)} 1\n[${2n ** 300n}.00, -2.50]\nMatrix decimals must not be negative\n`,
+      source: `import [Matrix] from "std/matrix.bpl";
+import [String] from "std/string.bpl";
+extern printf(fmt: string, ...);
+frame main() ret int {
+    local m: Matrix = Matrix.new(2, 2);
+    m.set(0, 0, 3.0);
+    m.set(0, 1, 4.0);
+    m.set(1, 0, 12.0);
+    local small: float = m.norm();
+    m.set(1, 0, 0.0);
+    m.set(0, 0, ${big}.0);
+    m.set(0, 1, ${big}.0);
+    local large: float = m.norm();
+    local tiny: Matrix = Matrix.new(1, 1);
+    tiny.set(0, 0, 1.0 / ${big}.0);
+    printf("norm %.17g %.17g %d\\n", small, large, cast<int>(tiny.norm() == 1.0 / ${big}.0));
+    local row: Matrix = Matrix.new(1, 2);
+    row.set(0, 0, ${2n ** 300n}.0);
+    row.set(0, 1, -2.5);
+    local text: String = row.toString(2);
+    printf("%s", text.cstr());
+    text.destroy();
+    try { local bad: String = row.toString(-1); bad.destroy(); } catch (e: string) { printf("%s\\n", e); }
+    row.destroy();
+    tiny.destroy();
+    m.destroy();
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

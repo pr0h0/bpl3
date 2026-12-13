@@ -10,12 +10,18 @@ export MATRIX_EPSILON;
 
 import [String] from "std/string.bpl";
 import [StringBuilder] from "std/string_builder.bpl";
+import sqrt from "std/intrinsics.bpl";
 
 extern malloc(size: long) ret *void;
 extern free(ptr: *void) ret void;
 extern snprintf(buffer: string, size: long, format: string, ...) ret int;
 
 global MATRIX_EPSILON: float = 0.000000000001;
+# Below 1e-140 or above 1e140 the norm scales entries before squaring them.
+global MATRIX_NORM_SMALL: float = 0.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001;
+global MATRIX_NORM_LARGE: float = 100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0;
+# The largest finite double.
+global MATRIX_FLOAT_MAX: float = 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0;
 
 frame _matrixAbs(x: float) ret float {
     if (x < 0.0) {
@@ -181,28 +187,38 @@ struct Matrix {
         return sum;
     }
 
-    # Frobenius norm (square root of the sum of squared entries).
+    # Frobenius norm (square root of the sum of squared entries). Entries
+    # are scaled by the largest magnitude when squaring them could overflow
+    # or underflow, so the result is accurate across the whole double range;
+    # otherwise the squares are summed directly.
     frame norm(this: *Matrix) ret float {
+        local count: int = this.rows * this.cols;
+        local largest: float = 0.0;
+        loop (local i: int = 0; i < count; i = i + 1) {
+            local value: float = this.data[i];
+            if (value != value) {
+                return value;
+            }
+            if (_matrixAbs(value) > largest) {
+                largest = _matrixAbs(value);
+            }
+        }
+        if ((largest == 0.0) || (largest > MATRIX_FLOAT_MAX)) {
+            # Zero, or an infinite entry.
+            return largest;
+        }
         local sum: float = 0.0;
-        loop (local i: int = 0; i < (this.rows * this.cols); i = i + 1) {
+        if ((largest < MATRIX_NORM_SMALL) || (largest > MATRIX_NORM_LARGE)) {
+            loop (local i: int = 0; i < count; i = i + 1) {
+                local scaled: float = this.data[i] / largest;
+                sum = sum + (scaled * scaled);
+            }
+            return largest * sqrt(sum);
+        }
+        loop (local i: int = 0; i < count; i = i + 1) {
             sum = sum + (this.data[i] * this.data[i]);
         }
-        # Newton iteration avoids a math dependency here.
-        if (sum == 0.0) {
-            return 0.0;
-        }
-        local root: float = sum;
-        if (root < 1.0) {
-            root = 1.0;
-        }
-        loop (local k: int = 0; k < 200; k = k + 1) {
-            local next: float = 0.5 * (root + (sum / root));
-            if (next == root) {
-                break;
-            }
-            root = next;
-        }
-        return root;
+        return sqrt(sum);
     }
 
     frame _largest(this: *Matrix) ret float {
@@ -376,12 +392,17 @@ struct Matrix {
         return true;
     }
 
-    # Rows on separate lines, entries formatted with `%.<decimals>f`.
+    # Rows on separate lines, entries formatted with `%.<decimals>f`; throws
+    # when `decimals` is negative.
     frame toString(this: *Matrix, decimals: int) ret String {
+        if (decimals < 0) {
+            throw "Matrix decimals must not be negative";
+        }
         local out: StringBuilder = StringBuilder.new(64);
         local format: string = cast<string>(malloc(16));
         snprintf(format, 16, "%%.%df", decimals);
-        local cell: string = cast<string>(malloc(64));
+        local capacity: int = 64;
+        local cell: string = cast<string>(malloc(cast<long>(capacity)));
         loop (local i: int = 0; i < this.rows; i = i + 1) {
             out.appendChar('[');
             loop (local j: int = 0; j < this.cols; j = j + 1) {
@@ -392,7 +413,15 @@ struct Matrix {
                 if ((value == 0.0) || (_matrixAbs(value) < 0.0000000000005)) {
                     value = 0.0;
                 }
-                snprintf(cell, 64, format, value);
+                # A large value or many decimals needs more than the buffer;
+                # snprintf reports the full length, so grow and format again.
+                local length: int = snprintf(cell, cast<long>(capacity), format, value);
+                if (length >= capacity) {
+                    free(cast<*void>(cell));
+                    capacity = length + 1;
+                    cell = cast<string>(malloc(cast<long>(capacity)));
+                    snprintf(cell, cast<long>(capacity), format, value);
+                }
                 out.append(cell);
             }
             out.append("]\n");

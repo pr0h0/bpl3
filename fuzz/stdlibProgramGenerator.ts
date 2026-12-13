@@ -7395,6 +7395,340 @@ export function generateStdlibProgram(
     };
   };
 
+  /**
+   * `std/matrix` on small integer matrices against exact BigInt models:
+   * arithmetic, trace, norm, determinant, rank, inverse (as the adjugate,
+   * det * inverse) and toString, including values far beyond 64 bits.
+   */
+  const matrixBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    type Grid = bigint[][];
+    interface Value {
+      name: string;
+      grid: Grid;
+      rows: number;
+      cols: number;
+      /** Entries too large for exact double arithmetic. */
+      huge?: boolean;
+    }
+    const values: Value[] = [];
+    const floatLiteral = (v: bigint) => `${v}.0`;
+    const make = (
+      rows: number,
+      cols: number,
+      f: (i: number, j: number) => bigint,
+    ): Grid =>
+      Array.from({ length: rows }, (_, i) =>
+        Array.from({ length: cols }, (_, j) => f(i, j)),
+      );
+    const add = (expr: string, grid: Grid, rows: number, cols: number) => {
+      const name = fresh("mat");
+      code.push(`local ${name}: Matrix = ${expr};`);
+      values.push({ name, grid, rows, cols });
+      return values[values.length - 1]!;
+    };
+    const create = () => {
+      const rows = int(0, 4);
+      const cols = pick([rows, int(0, 4)]);
+      const grid = make(rows, cols, () =>
+        BigInt(pick([0, int(-9, 9), int(-3, 3)])),
+      );
+      const value = add(`Matrix.new(${rows}, ${cols})`, grid, rows, cols);
+      grid.forEach((row, i) =>
+        row.forEach((v, j) => {
+          if (v !== 0n)
+            code.push(`${value.name}.set(${i}, ${j}, ${floatLiteral(v)});`);
+        }),
+      );
+    };
+    const showGrid = (grid: Grid, decimals: number) =>
+      grid.map(
+        (row) =>
+          `[${row.map((v) => `${v}${decimals > 0 ? `.${"0".repeat(decimals)}` : ""}`).join(", ")}]`,
+      );
+    const printGrid = (value: Value, decimals: number) => {
+      const s = fresh("text");
+      code.push(
+        `local ${s}: String = ${value.name}.toString(${decimals});`,
+        `printf("%s", ${s}.cstr());`,
+        `${s}.destroy();`,
+      );
+      output.push(...showGrid(value.grid, decimals));
+    };
+    const det = (grid: Grid): bigint => {
+      const n = grid.length;
+      if (n === 0) return 1n;
+      // Bareiss fraction-free elimination.
+      const m = grid.map((row) => [...row]);
+      let sign = 1n;
+      let previous = 1n;
+      for (let k = 0; k < n - 1; k++) {
+        if (m[k]![k] === 0n) {
+          const swap = m.findIndex((row, i) => i > k && row[k] !== 0n);
+          if (swap < 0) return 0n;
+          [m[k], m[swap]] = [m[swap]!, m[k]!];
+          sign = -sign;
+        }
+        for (let i = k + 1; i < n; i++) {
+          for (let j = k + 1; j < n; j++) {
+            m[i]![j] =
+              (m[i]![j]! * m[k]![k]! - m[i]![k]! * m[k]![j]!) / previous;
+          }
+        }
+        previous = m[k]![k]!;
+      }
+      return sign * m[n - 1]![n - 1]!;
+    };
+    const rank = (grid: Grid, cols: number): number => {
+      const m = grid.map((row) => [...row]);
+      let r = 0;
+      for (let c = 0; c < cols && r < m.length; c++) {
+        const p = m.findIndex((row, i) => i >= r && row[c] !== 0n);
+        if (p < 0) continue;
+        [m[r], m[p]] = [m[p]!, m[r]!];
+        for (let i = r + 1; i < m.length; i++) {
+          const factor = m[i]![c]!;
+          const pivot = m[r]![c]!;
+          for (let j = 0; j < cols; j++)
+            m[i]![j] = m[i]![j]! * pivot - factor * m[r]![j]!;
+        }
+        r++;
+      }
+      return r;
+    };
+    const minor = (grid: Grid, skipRow: number, skipCol: number): Grid =>
+      grid
+        .filter((_, i) => i !== skipRow)
+        .map((row) => row.filter((_, j) => j !== skipCol));
+    // Exact integer entries square exactly in doubles up to 1e140; beyond
+    // that the library scales by the largest entry, in row-major order.
+    const norm = (grid: Grid): number => {
+      const entries = grid.flat().map(Number);
+      const largest = Math.max(0, ...entries.map(Math.abs));
+      if (largest === 0) return 0;
+      if (largest > 1e140) {
+        let sum = 0;
+        for (const x of entries) sum += (x / largest) * (x / largest);
+        return largest * Math.sqrt(sum);
+      }
+      let sum = 0;
+      for (const x of entries) sum += x * x;
+      return Math.sqrt(sum);
+    };
+    // %.17g as C prints it.
+    const g17 = (x: number): string => {
+      if (x === 0) return "0";
+      const exponent = Math.floor(Math.log10(Math.abs(x)));
+      if (exponent < -4 || exponent >= 17) {
+        const [mantissa, e] = x.toExponential(16).split("e");
+        const digits = mantissa!.replace(/\.?0+$/, "");
+        const ex = Number(e);
+        return `${digits}e${ex < 0 ? "-" : "+"}${String(Math.abs(ex)).padStart(2, "0")}`;
+      }
+      return x
+        .toPrecision(17)
+        .replace(/(\.\d*?)0+$/, "$1")
+        .replace(/\.$/, "");
+    };
+    create();
+    for (let index = int(6, 16); index > 0; index--) {
+      const operation = int(0, 13);
+      if (operation === 0) {
+        create();
+        continue;
+      }
+      // Arithmetic on the huge entries rounds, so they are only printed,
+      // indexed, traced and normed.
+      const exact = values.filter((value) => !value.huge);
+      const viewOnly = operation === 7 || operation === 11;
+      const a = pick(viewOnly || exact.length === 0 ? values : exact);
+      const b = pick(exact.length === 0 ? values : exact);
+      if (!viewOnly && a.huge) continue;
+      switch (operation) {
+        case 1:
+        case 2: {
+          const subtract = operation === 2;
+          const same = a.rows === b.rows && a.cols === b.cols;
+          if (!same) {
+            code.push(
+              `try { local bad: Matrix = ${a.name}.${subtract ? "subtract" : "add"}(&${b.name}); bad.destroy(); printf("shape=ok\\n"); } catch { printf("shape=throw\\n"); }`,
+            );
+            output.push("shape=throw");
+            break;
+          }
+          const value = add(
+            `${a.name}.${subtract ? "subtract" : "add"}(&${b.name})`,
+            make(a.rows, a.cols, (i, j) =>
+              subtract
+                ? a.grid[i]![j]! - b.grid[i]![j]!
+                : a.grid[i]![j]! + b.grid[i]![j]!,
+            ),
+            a.rows,
+            a.cols,
+          );
+          printGrid(value, 0);
+          break;
+        }
+        case 3: {
+          const k = BigInt(int(-4, 4));
+          printGrid(
+            add(
+              `${a.name}.scale(${floatLiteral(k)})`,
+              make(a.rows, a.cols, (i, j) => a.grid[i]![j]! * k),
+              a.rows,
+              a.cols,
+            ),
+            int(0, 2),
+          );
+          break;
+        }
+        case 4: {
+          if (a.cols !== b.rows) {
+            code.push(
+              `try { local bad: Matrix = ${a.name}.multiply(&${b.name}); bad.destroy(); printf("mul=ok\\n"); } catch { printf("mul=throw\\n"); }`,
+            );
+            output.push("mul=throw");
+            break;
+          }
+          printGrid(
+            add(
+              `${a.name}.multiply(&${b.name})`,
+              make(a.rows, b.cols, (i, j) => {
+                let sum = 0n;
+                for (let k = 0; k < a.cols; k++)
+                  sum += a.grid[i]![k]! * b.grid[k]![j]!;
+                return sum;
+              }),
+              a.rows,
+              b.cols,
+            ),
+            0,
+          );
+          break;
+        }
+        case 5:
+          if (a.rows === b.rows && a.cols === b.cols) {
+            printGrid(
+              add(
+                `${a.name}.hadamard(&${b.name})`,
+                make(a.rows, a.cols, (i, j) => a.grid[i]![j]! * b.grid[i]![j]!),
+                a.rows,
+                a.cols,
+              ),
+              1,
+            );
+          }
+          break;
+        case 6:
+          printGrid(
+            add(
+              `${a.name}.transpose()`,
+              make(a.cols, a.rows, (i, j) => a.grid[j]![i]!),
+              a.cols,
+              a.rows,
+            ),
+            0,
+          );
+          break;
+        case 7: {
+          let trace = 0n;
+          for (let i = 0; i < Math.min(a.rows, a.cols); i++)
+            trace += a.grid[i]![i]!;
+          code.push(
+            `printf("trace=%.1f norm=%.17g\\n", ${a.name}.trace(), ${a.name}.norm());`,
+          );
+          output.push(`trace=${trace}.0 norm=${g17(norm(a.grid))}`);
+          break;
+        }
+        case 8: {
+          if (a.rows !== a.cols) {
+            code.push(
+              `try { printf("det=%f\\n", ${a.name}.determinant()); } catch { printf("det=throw\\n"); }`,
+            );
+            output.push("det=throw");
+            break;
+          }
+          code.push(
+            `printf("det=%ld\\n", cast<long>(Math.round(${a.name}.determinant())));`,
+          );
+          output.push(`det=${det(a.grid)}`);
+          break;
+        }
+        case 9:
+          code.push(`printf("rank=%d\\n", ${a.name}.rank());`);
+          output.push(`rank=${rank(a.grid, a.cols)}`);
+          break;
+        case 10: {
+          if (a.rows !== a.cols || det(a.grid) === 0n) {
+            code.push(
+              `try { local bad: Matrix = ${a.name}.inverse(); bad.destroy(); printf("inverse=ok\\n"); } catch { printf("inverse=throw\\n"); }`,
+            );
+            output.push("inverse=throw");
+            break;
+          }
+          const d = det(a.grid);
+          const inverse = fresh("inverse");
+          const n = a.rows;
+          code.push(
+            `local ${inverse}: Matrix = ${a.name}.inverse();`,
+            `printf("adj=");`,
+            `loop (local i: int = 0; i < ${n}; i = i + 1) { loop (local j: int = 0; j < ${n}; j = j + 1) { printf(" %ld", cast<long>(Math.round(${inverse}.get(i, j) * ${floatLiteral(d)}))); } }`,
+            `printf("\\n");`,
+            `${inverse}.destroy();`,
+          );
+          const adjugate: bigint[] = [];
+          for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+              const cofactor = det(minor(a.grid, j, i));
+              adjugate.push((i + j) % 2 === 0 ? cofactor : -cofactor);
+            }
+          }
+          output.push(`adj=${adjugate.map((v) => ` ${v}`).join("")}`);
+          break;
+        }
+        case 11: {
+          const row = int(-1, a.rows);
+          const col = int(-1, a.cols);
+          const inside = row >= 0 && row < a.rows && col >= 0 && col < a.cols;
+          code.push(
+            `try { printf("get=%.1f\\n", ${a.name}.get(${row}, ${col})); } catch { printf("get=throw\\n"); }`,
+          );
+          output.push(inside ? `get=${a.grid[row]![col]}.0` : "get=throw");
+          break;
+        }
+        case 12: {
+          // Exact integers far beyond 64 bits print in full.
+          const big = BigInt(pick([1, -1, 3, 5])) * 2n ** BigInt(int(60, 1000));
+          const value = add(`Matrix.new(1, 2)`, [[big, 7n]], 1, 2);
+          value.huge = true;
+          code.push(
+            `${value.name}.set(0, 0, ${floatLiteral(big)});`,
+            `${value.name}.set(0, 1, 7.0);`,
+          );
+          printGrid(value, int(0, 3));
+          break;
+        }
+        default:
+          code.push(
+            `try { local bad: String = ${a.name}.toString(-1); bad.destroy(); printf("decimals=ok\\n"); } catch { printf("decimals=throw\\n"); }`,
+          );
+          output.push("decimals=throw");
+          break;
+      }
+    }
+    for (const value of values) code.push(`${value.name}.destroy();`);
+    return {
+      imports: [
+        'import [String] from "std/string.bpl";',
+        'import [Math] from "std/math.bpl";',
+        'import [Matrix] from "std/matrix.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
@@ -7444,6 +7778,7 @@ export function generateStdlibProgram(
     scopeStackBlock,
     ansiBlock,
     durationBlock,
+    matrixBlock,
   };
   const allowed = Object.entries(blocks)
     .filter(([name]) => only === undefined || only.includes(name))

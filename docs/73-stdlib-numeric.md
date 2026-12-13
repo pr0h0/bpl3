@@ -10,7 +10,10 @@
 `clone`, `solve(&rhs)` (any number of right-hand columns), and `inverse`.
 `determinant`, `trace`, `rank`, `norm` (Frobenius) and
 `approxEquals(&other, tolerance)` return scalars, and `toString(decimals)` a
-String.
+String. `norm` scales the entries by the largest one when squaring could
+overflow or underflow, so it stays accurate across the whole double range.
+`toString` prints every digit of `%.<decimals>f` however long the entry, and
+throws for negative `decimals`.
 
 `determinant`, `solve` and `inverse` use LU decomposition with partial
 pivoting. A pivot below `MATRIX_EPSILON` (1e-12) times the largest entry

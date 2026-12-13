@@ -4,6 +4,33 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-965: Matrix.norm was wrong for large and small entries; toString truncated
+
+**Status**: Fixed
+
+`Matrix.norm` summed the squared entries and took the square root with at
+most 200 Newton steps started from the sum itself. Each step roughly halves
+a large estimate, so 200 steps could not reach the root of a sum above about
+1e60: an entry of 1e100 gave 6.2e139. Once the squares overflowed (an entry
+of 1e160) the result was NaN, and once they underflowed (1e-200) it was 0.
+`norm` now uses the square root intrinsic and, when the largest entry is
+outside 1e-140 to 1e140, scales the entries by it before squaring. It
+returns the entry itself for a NaN, and infinity for an infinite entry.
+
+`Matrix.toString(decimals)` formatted each entry into a 64-byte buffer, so
+an entry whose `%.<decimals>f` text was longer, such as 2^300 or any value
+with many decimals, lost its tail silently. A negative `decimals` produced a
+malformed format (`%.0-1f`), and printf printed that format literally. The
+buffer now grows to the reported length, and negative `decimals` throws
+"Matrix decimals must not be negative".
+
+Found while writing the `std/matrix` block of the standard library fuzzer.
+It checks add, subtract, scale, multiply, hadamard, transpose, trace, norm,
+get, toString, and shape errors on small integer matrices against exact
+BigInt models. It also checks the determinant and rank, and the inverse as
+the adjugate (determinant times inverse, rounded) against a fraction-free
+elimination model, and prints entries up to 2^1000.
+
 ### BUG-964: Duration.parse could not read back large formatted durations
 
 **Status**: Fixed
