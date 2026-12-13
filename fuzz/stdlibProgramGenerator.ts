@@ -919,6 +919,8 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     const edge = () =>
       pick([0, 1, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 250]);
     const algorithms = [
+      ["md5", "Md5", 16],
+      ["sha1", "Sha1", 20],
       ["sha256", "Sha256", 32],
       ["sha384", "Sha384", 48],
       ["sha512", "Sha512", 64],
@@ -976,6 +978,8 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     output.push(hmac("sha1"));
     return {
       imports: [
+        'import [Md5] from "std/md5.bpl";',
+        'import [Sha1] from "std/sha1.bpl";',
         'import [Sha256] from "std/sha256.bpl";',
         'import [Sha384] from "std/sha384.bpl";',
         'import [Sha512] from "std/sha512.bpl";',
@@ -2279,6 +2283,258 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     };
   };
 
+  /** `std/ring_buffer` against a bounded JavaScript array. */
+  const ringBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const name = fresh("rb");
+    const capacity = int(1, 6);
+    code.push(
+      `local ${name}: RingBuffer<int> = RingBuffer<int>.new(${capacity});`,
+    );
+    const model: number[] = [];
+    const option = (label: string, expr: string, value: number | undefined) => {
+      code.push(`printf("${label}=%d\\n", ${optionValue(expr)});`);
+      output.push(`${label}=${value ?? NONE}`);
+    };
+    for (let index = int(20, 60); index > 0; index--) {
+      const value = int(-99, 99);
+      switch (int(0, 9)) {
+        case 0:
+        case 1: {
+          const room = model.length < capacity;
+          if (room) model.push(value);
+          code.push(`printf("push=%d\\n", cast<int>(${name}.push(${value})));`);
+          output.push(`push=${Number(room)}`);
+          break;
+        }
+        case 2: {
+          const room = model.length < capacity;
+          if (room) model.unshift(value);
+          code.push(
+            `printf("front+=%d\\n", cast<int>(${name}.pushFront(${value})));`,
+          );
+          output.push(`front+=${Number(room)}`);
+          break;
+        }
+        case 3: {
+          const dropped = model.length < capacity ? undefined : model.shift();
+          model.push(value);
+          option("over", `${name}.pushOverwrite(${value})`, dropped);
+          break;
+        }
+        case 4:
+          option("pop", `${name}.pop()`, model.shift());
+          break;
+        case 5:
+          option("popb", `${name}.popBack()`, model.pop());
+          break;
+        case 6:
+          option("front", `${name}.front()`, model[0]);
+          option("back", `${name}.back()`, model[model.length - 1]);
+          break;
+        case 7:
+          if (model.length > 0) {
+            const slot = int(0, model.length - 1);
+            model[slot] = value;
+            code.push(
+              `${name}.set(${slot}, ${value});`,
+              `printf("at=%d\\n", ${name}.get(${slot}));`,
+            );
+            output.push(`at=${value}`);
+          } else {
+            code.push(
+              `try { ${name}.get(0); printf("get=ok\\n"); } catch { printf("get=throw\\n"); }`,
+            );
+            output.push("get=throw");
+          }
+          break;
+        case 8:
+          if (int(0, 5) === 0) {
+            model.length = 0;
+            code.push(`${name}.clear();`);
+          }
+          code.push(
+            `printf("len=%d %d %d\\n", ${name}.len(), cast<int>(${name}.isEmpty()), cast<int>(${name}.isFull()));`,
+          );
+          output.push(
+            `len=${model.length} ${Number(model.length === 0)} ${Number(model.length === capacity)}`,
+          );
+          break;
+        default: {
+          const sum = fresh("s");
+          const iterator = fresh("it");
+          code.push(
+            `local ${sum}: int = 0;`,
+            `local ${iterator}: RingBufferIterator<int> = ${name}.iterator();`,
+            `loop { local n: int = ${optionValue(`${iterator}.next()`)}; if (n == ${NONE}) { break; } ${sum} = (${sum} * 3 + n) % 1000003; }`,
+            `printf("iter=%d\\n", ${sum});`,
+          );
+          output.push(
+            `iter=${model.reduce((s, v) => (s * 3 + v) % 1000003, 0)}`,
+          );
+          break;
+        }
+      }
+    }
+    reportKeys(code, output, "ring", `${name}.toArray()`, model);
+    code.push(`${name}.destroy();`);
+    return {
+      imports: [
+        'import [RingBuffer], [RingBufferIterator] from "std/ring_buffer.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [Option] from "std/option.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/union_find` against explicit sets. */
+  const unionFindBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const name = fresh("uf");
+    const count = int(1, 16);
+    code.push(`local ${name}: UnionFind = UnionFind.new(${count});`);
+    const label = Array.from({ length: count }, (_, i) => i);
+    const size = (x: number) => label.filter((l) => l === label[x]).length;
+    for (let index = int(10, 40); index > 0; index--) {
+      const a = int(0, count - 1);
+      const b = int(0, count - 1);
+      switch (int(0, 3)) {
+        case 0:
+        case 1: {
+          const joined = label[a] !== label[b];
+          if (joined) {
+            const from = label[b]!;
+            for (let i = 0; i < count; i++) {
+              if (label[i] === from) label[i] = label[a]!;
+            }
+          }
+          code.push(
+            `printf("union=%d\\n", cast<int>(${name}.union(${a}, ${b})));`,
+          );
+          output.push(`union=${Number(joined)}`);
+          break;
+        }
+        case 2:
+          code.push(
+            `printf("conn=%d\\n", cast<int>(${name}.connected(${a}, ${b})));`,
+          );
+          output.push(`conn=${Number(label[a] === label[b])}`);
+          break;
+        default:
+          code.push(
+            `printf("size=%d %d %d\\n", ${name}.setSize(${a}), ${name}.setCount(), ${name}.len());`,
+          );
+          output.push(`size=${size(a)} ${new Set(label).size} ${count}`);
+          break;
+      }
+    }
+    code.push(
+      `try { ${name}.find(${count}); printf("find=ok\\n"); } catch { printf("find=throw\\n"); }`,
+      `${name}.destroy();`,
+    );
+    output.push("find=throw");
+    return {
+      imports: ['import [UnionFind] from "std/union_find.bpl";'],
+      code,
+      output,
+    };
+  };
+
+  /** `std/trie` against a JavaScript map of keys. */
+  const trieBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const name = fresh("tr");
+    code.push(`local ${name}: Trie<int> = Trie<int>.new();`);
+    const model = new Map<string, number>();
+    const word = () => text("abc", 4);
+    const keys = (prefix: string) =>
+      [...model.keys()].filter((k) => k.startsWith(prefix)).sort(compareBytes);
+    for (let index = int(15, 50); index > 0; index--) {
+      const key = word();
+      switch (int(0, 7)) {
+        case 0:
+        case 1: {
+          const value = int(-99, 99);
+          const isNew = !model.has(key);
+          model.set(key, value);
+          code.push(
+            `printf("ins=%d\\n", cast<int>(${name}.insert("${key}", ${value})));`,
+          );
+          output.push(`ins=${Number(isNew)}`);
+          break;
+        }
+        case 2:
+          code.push(
+            `printf("get=%d\\n", ${optionValue(`${name}.get("${key}")`)});`,
+          );
+          output.push(`get=${model.get(key) ?? NONE}`);
+          break;
+        case 3:
+          code.push(`printf("rm=%d\\n", cast<int>(${name}.remove("${key}")));`);
+          output.push(`rm=${Number(model.delete(key))}`);
+          break;
+        case 4:
+          code.push(
+            `printf("pre=%d %d %d\\n", cast<int>(${name}.has("${key}")), cast<int>(${name}.hasPrefix("${key}")), ${name}.countPrefix("${key}"));`,
+          );
+          output.push(
+            `pre=${Number(model.has(key))} ${Number(keys(key).length > 0)} ${keys(key).length}`,
+          );
+          break;
+        case 5: {
+          const probe = text("abc", 7);
+          let best = -1;
+          for (let i = 0; i <= probe.length; i++) {
+            if (model.has(probe.slice(0, i))) best = i;
+          }
+          code.push(
+            `printf("longest=%d\\n", ${name}.longestPrefixOf("${probe}"));`,
+          );
+          output.push(`longest=${best}`);
+          break;
+        }
+        case 6: {
+          const list = fresh("ks");
+          code.push(
+            `local ${list}: Array<String> = ${name}.keysWithPrefix("${key}");`,
+            `printf("keys=");`,
+            `loop (local i: int = 0; i < ${list}.len(); i = i + 1) { printf("[%s]", ${list}.getRef(i).cstr()); ${list}.getRef(i).destroy(); }`,
+            `printf("\\n");`,
+            `${list}.destroy();`,
+          );
+          output.push(
+            `keys=${keys(key)
+              .map((k) => `[${k}]`)
+              .join("")}`,
+          );
+          break;
+        }
+        default:
+          code.push(
+            `printf("len=%d %d\\n", ${name}.len(), cast<int>(${name}.isEmpty()));`,
+          );
+          output.push(`len=${model.size} ${Number(model.size === 0)}`);
+          break;
+      }
+    }
+    code.push(`${name}.destroy();`);
+    return {
+      imports: [
+        'import [Trie] from "std/trie.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [String] from "std/string.bpl";',
+        'import [Option] from "std/option.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
   const blocks = [
     stringBlock,
     arrayBlock,
@@ -2305,6 +2561,9 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     reflectionBlock,
     treeMapBlock,
     lruBlock,
+    ringBlock,
+    unionFindBlock,
+    trieBlock,
   ];
   const chosen = Array.from({ length: int(2, 5) }, () => pick(blocks)());
   const lines = [

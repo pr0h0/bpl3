@@ -473,10 +473,11 @@ Each campaign iteration picks one input lane:
   so a saved failure stays one replayable file. Another sixth comes from
   `fuzz/stdlibProgramGenerator.ts`, which checks strings, collections
   (including the ordered `TreeMap` with floor, ceiling and range queries and
-  the `LruCache` eviction order), `BigInt`,
+  the `LruCache` eviction order, `RingBuffer` at both ends and when full,
+  `UnionFind` set sizes and `Trie` prefix queries), `BigInt`,
   `Rational`, `Parse`, dates, paths, URLs, UTF-8, regular expressions, JSON
   (including `JSON.stringify<T>`, `JSON.parse<T>` and `TypeInfo` on random
-  structs), the codecs, the SHA-2 and HMAC hashes, the `std/hash` checksums
+  structs), the codecs, the MD5, SHA-1, SHA-2 and HMAC hashes, the `std/hash` checksums
   (FNV-1a, CRC-32, Adler-32) and `std/otp` codes against exact JavaScript and
   Node models. A third comes from `fuzz/specProgramGenerator.ts`: random
   hierarchies of generic specs and structs whose declarations reuse a few type
