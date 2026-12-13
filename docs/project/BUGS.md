@@ -4,6 +4,20 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-957: Renaming a parameter missed an `@[noalias]` declaration
+
+**Status**: Fixed
+
+The language server located a parameter's declared name by taking the first
+identifier token in the parameter's source span. For an attributed parameter
+such as `@[noalias] p: *int` that token is `noalias`, which does not match
+`p`, so rename found no declaration range: renaming `p` from a use rewrote
+every use and left the declaration, breaking the program ("Undefined symbol
+'renamed'", "Unused variable 'p'"). `ASTRenameHandler.getNodeRange` now
+skips each `@[ ... ]` attribute group before looking for the name. Found by
+the endless campaign's language-server round (seed 48176292), on a program
+from the numeric generator's new `@[noalias]` helpers.
+
 ### BUG-956: Table.setAlignment wrote out of bounds for a negative column
 
 **Status**: Fixed

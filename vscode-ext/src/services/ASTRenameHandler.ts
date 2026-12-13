@@ -2225,9 +2225,28 @@ export class ASTRenameHandler {
           : tokens.findIndex((token) => token.type === keyword);
       if (keyword !== undefined && anchor < 0) return null;
       // Comments, attributes and declaration modifiers are not name tokens.
-      const nameToken = tokens
-        .slice(anchor + 1)
-        .find((candidate) => candidate.type === TokenType.Identifier);
+      // An attribute list such as `@[noalias]` before a parameter holds
+      // identifiers of its own, so skip each `@[ ... ]` group.
+      let nameToken: (typeof tokens)[number] | undefined;
+      for (let at = anchor + 1; at < tokens.length; at++) {
+        const candidate = tokens[at]!;
+        if (
+          candidate.lexeme === "@" &&
+          tokens[at + 1]?.type === TokenType.LeftBracket
+        ) {
+          let depth = 0;
+          for (at++; at < tokens.length; at++) {
+            if (tokens[at]!.type === TokenType.LeftBracket) depth++;
+            if (tokens[at]!.type === TokenType.RightBracket && --depth === 0)
+              break;
+          }
+          continue;
+        }
+        if (candidate.type === TokenType.Identifier) {
+          nameToken = candidate;
+          break;
+        }
+      }
       if (!nameToken || nameToken.lexeme !== name) return null;
       const line = location.startLine + nameToken.line - 2;
       const character =
