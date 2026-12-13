@@ -2272,7 +2272,11 @@ function runBplCommand(
     stdout: String(result.stdout ?? ""),
     stderr:
       String(result.stderr ?? "") +
-      (timedOut ? `\ntimed out after ${COMMAND_TIMEOUT_MS} ms` : ""),
+      (timedOut
+        ? `\ntimed out after ${COMMAND_TIMEOUT_MS} ms`
+        : result.signal
+          ? `\nkilled by ${result.signal}`
+          : ""),
     exitCode: result.status ?? -1,
   };
 }

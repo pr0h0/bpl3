@@ -37,9 +37,15 @@ to section `""`; lookups ignore ASCII case, and a repeated key keeps its last
 value. Malformed lines throw `"INI line N: ..."` (the message is allocated).
 
 Lookups: `get` (an `Option<string>` borrowed from the Ini), `getOr`, `has`,
-`getInt` and `getBool` (`true/yes/on/1`, `false/no/off/0`) with fallbacks.
-Changes: `set` and `remove`. `sections()` and `keys(section)` list names in
-first-seen order, `toText()` serializes, and `destroy` releases everything.
+`getInt` (the fallback also for a number outside the `long` range) and
+`getBool` (`true/yes/on/1`, `false/no/off/0`) with fallbacks. Changes: `set`
+and `remove`. `sections()` and `keys(section)` list names in first-seen order,
+and `destroy` releases everything. `toText()` writes text that `parse` reads
+back to the same entries: a value that parsing would trim or unquote is
+written in double quotes. It throws `"INI: ... cannot be written"` for what
+INI text cannot hold: a key that is empty, has edge whitespace, contains `=`,
+`:` or a line break, or starts with `[`, `;` or `#`; a value with a line
+break; or a section name with edge whitespace or a line break.
 
 ## Semantic versions (`std/semver.bpl`)
 

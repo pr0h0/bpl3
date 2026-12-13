@@ -184,3 +184,58 @@ frame main() ret int {
     },
   ]);
 }, 120000);
+
+// BUG-955: getInt wrapped on overflow, and toText wrote values that parse
+// back differently and keys that do not parse back at all.
+it("ini text reads back to the same entries", () => {
+  expectCorrectnessSuite([
+    {
+      name: "ini-round-trip",
+      expectedStdout:
+        'int -1 -9223372036854775808 -1\n[s]|quoted = ""x""|padded = "  a "|single = "\'y\'"|\nback ["x"] [  a ] [\'y\']\nINI: key cannot be written\nINI: value cannot be written\nINI: section name cannot be written\n',
+      source: `extern printf(fmt: string, ...);
+import [Ini] from "std/ini.bpl";
+import [String] from "std/string.bpl";
+frame show(text: string) {
+    loop (local i: int = 0; text[i] != cast<char>(0); i = i + 1) {
+        if (text[i] == '\\n') { printf("|"); } else { printf("%c", text[i]); }
+    }
+    printf("\\n");
+}
+frame tryText(ini: *Ini) {
+    try { local t: String = ini.toText(); t.destroy(); printf("written\\n"); } catch (e: string) { printf("%s\\n", e); }
+}
+frame main() ret int {
+    local numbers: Ini = Ini.new();
+    numbers.set("", "big", "99999999999999999999");
+    numbers.set("", "min", "-9223372036854775808");
+    numbers.set("", "over", "9223372036854775808");
+    printf("int %ld %ld %ld\\n", numbers.getInt("", "big", -1), numbers.getInt("", "min", -1), numbers.getInt("", "over", -1));
+    numbers.destroy();
+    local ini: Ini = Ini.new();
+    ini.set("s", "quoted", "\\"x\\"");
+    ini.set("s", "padded", "  a ");
+    ini.set("s", "single", "'y'");
+    local text: String = ini.toText();
+    show(text.cstr());
+    local back: Ini = Ini.parse(text.cstr());
+    printf("back [%s] [%s] [%s]\\n", back.getOr("s", "quoted", "?"), back.getOr("s", "padded", "?"), back.getOr("s", "single", "?"));
+    text.destroy();
+    back.destroy();
+    ini.set("s", "k=v", "1");
+    tryText(&ini);
+    ini.destroy();
+    local broken: Ini = Ini.new();
+    broken.set("", "k", "a\\nb");
+    tryText(&broken);
+    broken.destroy();
+    local spaced: Ini = Ini.new();
+    spaced.set("side ", "k", "1");
+    tryText(&spaced);
+    spaced.destroy();
+    return 0;
+}
+`,
+    },
+  ]);
+}, 120000);

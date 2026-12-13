@@ -4,6 +4,24 @@ This file tracks bugs and edge cases found during comprehensive testing.
 
 ## Laravel-style application development
 
+### BUG-955: Ini.getInt wrapped on overflow and Ini.toText did not read back
+
+**Status**: Fixed
+
+`Ini.getInt` promises its fallback for a value that is not an integer, but it
+accumulated digits without an overflow check, so `99999999999999999999` came
+back as `7766279631452241919`. `Ini.toText` wrote every value verbatim, so a
+value with edge whitespace (`"  a "`) or wrapped in matching quotes (`"x"`)
+parsed back trimmed or unquoted. It also wrote keys and values that could not
+parse back at all: a key containing `=` became a different key, and a line
+break in a value split the entry. `getInt` now accumulates an unsigned
+magnitude up to 2^63 and returns the fallback beyond the `long` range.
+`toText` writes values that parsing would change in double quotes (only one
+pair is removed on reading), and throws `"INI: key|value|section name cannot
+be written"` for names and values INI text cannot hold. Found by reading the
+module while adding an `Ini` block, with an exact model of lookups,
+serialization and the round trip, to the standard library fuzzer.
+
 ### BUG-954: Decimal threw "Decimal overflow" for results that fit
 
 **Status**: Fixed

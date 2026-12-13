@@ -7,7 +7,14 @@
  */
 import { createHash, createHmac } from "crypto";
 import { posix } from "path";
-import { crc32 } from "zlib";
+import {
+  constants as zlibConstants,
+  crc32,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+  inflateSync,
+} from "zlib";
 
 import { EXPECT_MARKER, type GeneratedProgram } from "./programGenerator";
 
@@ -33,7 +40,14 @@ function gcd(a: bigint, b: bigint): bigint {
   return x;
 }
 
-export function generateStdlibProgram(rng: () => number): GeneratedProgram {
+/**
+ * A random program built from library blocks. `only` restricts the blocks to
+ * those whose names (such as "csvBlock") it lists, for targeted runs.
+ */
+export function generateStdlibProgram(
+  rng: () => number,
+  only?: readonly string[],
+): GeneratedProgram {
   const int = (min: number, max: number) =>
     min + Math.floor(rng() * (max - min + 1));
   const pick = <T>(items: readonly T[]): T => items[int(0, items.length - 1)]!;
@@ -2775,7 +2789,919 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     };
   };
 
-  const blocks = [
+  /** `std/csv` formatting and parsing against an RFC 4180 model. */
+  const csvBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const delimiter = pick([",", ";", "\t", "|"]);
+    const charLiteral = delimiter === "\t" ? "'\\t'" : `'${delimiter}'`;
+    const escape = (value: string) =>
+      value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n")
+        .replace(/\r/g, "\\r")
+        .replace(/\t/g, "\\t");
+    // How the output shows control characters, so each record stays on a line.
+    const visible = (value: string) =>
+      value
+        .replace(/\r/g, "<CR>")
+        .replace(/\n/g, "<LF>")
+        .replace(/\t/g, "<TAB>");
+    const printVisible = (expr: string) =>
+      `loop (local i: int = 0; ${expr}[i] != cast<char>(0); i = i + 1) { local c: char = ${expr}[i]; if (c == '\\r') { printf("<CR>"); } else if (c == '\\n') { printf("<LF>"); } else if (c == '\\t') { printf("<TAB>"); } else { printf("%c", c); } }`;
+    const needsQuoting = (field: string) =>
+      field.startsWith(" ") ||
+      field.endsWith(" ") ||
+      /["\r\n]/.test(field) ||
+      field.includes(delimiter);
+    const formatField = (field: string) =>
+      needsQuoting(field) ? `"${field.replace(/"/g, '""')}"` : field;
+    // The documented parser: quoted fields may hold anything, a quote inside
+    // an unquoted field is literal, records end at LF, CRLF or CR, and a
+    // trailing line break adds no row.
+    const parse = (input: string): string[][] | string => {
+      const rows: string[][] = [];
+      let row: string[] = [];
+      let field = "";
+      let content = false;
+      let i = 0;
+      while (i < input.length) {
+        const c = input[i]!;
+        if (c === '"' && field.length === 0) {
+          i++;
+          let closed = false;
+          while (i < input.length) {
+            if (input[i] === '"') {
+              if (input[i + 1] === '"') {
+                field += '"';
+                i += 2;
+                continue;
+              }
+              closed = true;
+              i++;
+              break;
+            }
+            field += input[i];
+            i++;
+          }
+          if (!closed) return "CSV: unterminated quoted field";
+          if (
+            i < input.length &&
+            ![delimiter, "\n", "\r"].includes(input[i]!)
+          ) {
+            return "CSV: unexpected text after a quoted field";
+          }
+          content = true;
+          continue;
+        }
+        if (c === delimiter) {
+          row.push(field);
+          field = "";
+          content = true;
+          i++;
+          continue;
+        }
+        if (c === "\n" || c === "\r") {
+          row.push(field);
+          rows.push(row);
+          row = [];
+          field = "";
+          content = false;
+          i += c === "\r" && input[i + 1] === "\n" ? 2 : 1;
+          continue;
+        }
+        field += c;
+        content = true;
+        i++;
+      }
+      if (content) {
+        row.push(field);
+        rows.push(row);
+      }
+      return rows;
+    };
+    const reportParse = (label: string, input: string) => {
+      const table = fresh("csv");
+      const expected = parse(input);
+      code.push(
+        `try {`,
+        `    local ${table}: Array<Array<String>> = Csv.parseWith("${escape(input)}", ${charLiteral});`,
+        `    printf("${label}=%d\\n", ${table}.len());`,
+        `    loop (local r: int = 0; r < ${table}.len(); r = r + 1) {`,
+        `        local row: *Array<String> = ${table}.getRef(r);`,
+        `        printf("%d:", row.len());`,
+        `        loop (local f: int = 0; f < row.len(); f = f + 1) { printf("["); ${printVisible("row.getRef(f).data")} printf("]"); }`,
+        `        printf("\\n");`,
+        `    }`,
+        `    Csv.destroyRows(&${table});`,
+        `} catch (e: string) { printf("${label}=%s\\n", e); }`,
+      );
+      if (typeof expected === "string") {
+        output.push(`${label}=${expected}`);
+        return;
+      }
+      output.push(`${label}=${expected.length}`);
+      for (const row of expected) {
+        output.push(
+          `${row.length}:${row.map((f) => `[${visible(f)}]`).join("")}`,
+        );
+      }
+    };
+    const fieldText = () =>
+      Array.from({ length: int(0, 5) }, () =>
+        pick(["a", "b", " ", '"', ",", ";", "\t", "|", "\n", "\r", "x y"]),
+      ).join("");
+
+    // A table formats to RFC 4180 text that parses back to the same table.
+    const rows = Array.from({ length: int(1, 4) }, () =>
+      Array.from({ length: int(1, 4) }, fieldText),
+    );
+    const table = fresh("tbl");
+    code.push(
+      `local ${table}: Array<Array<String>> = Array<Array<String>>.new(4);`,
+    );
+    for (const row of rows) {
+      const name = fresh("row");
+      code.push(`local ${name}: Array<String> = Array<String>.new(4);`);
+      for (const field of row) {
+        code.push(`${name}.push(String.new("${escape(field)}"));`);
+      }
+      code.push(`${table}.push(${name});`);
+    }
+    const text = rows
+      .map((row) => `${row.map(formatField).join(delimiter)}\r\n`)
+      .join("");
+    const formatted = fresh("out");
+    code.push(
+      `local ${formatted}: String = Csv.format(&${table}, ${charLiteral});`,
+      `printf("format=");`,
+      printVisible(`${formatted}.data`),
+      `printf("\\n");`,
+      `local first${formatted}: String = Csv.formatRow(${table}.getRef(0), ${charLiteral});`,
+      `printf("row=");`,
+      printVisible(`first${formatted}.data`),
+      `printf("\\n");`,
+      `first${formatted}.destroy();`,
+    );
+    output.push(
+      `format=${visible(text)}`,
+      `row=${visible(rows[0]!.map(formatField).join(delimiter))}`,
+    );
+    reportParse("back", text);
+    code.push(`${formatted}.destroy();`, `Csv.destroyRows(&${table});`);
+
+    // Arbitrary text, including malformed quoting.
+    for (let index = int(1, 3); index > 0; index--) {
+      const input = Array.from({ length: int(0, 12) }, () =>
+        pick([
+          '"',
+          '""',
+          "a",
+          "b",
+          " ",
+          delimiter,
+          delimiter,
+          "\n",
+          "\r",
+          "\r\n",
+        ]),
+      ).join("");
+      reportParse("parse", input);
+    }
+    return {
+      imports: [
+        'import [Csv] from "std/csv.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [String] from "std/string.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/base85` Ascii85 and Z85 against JavaScript models. */
+  const base85Block = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const Z85 =
+      "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#";
+    const escape = (value: string) =>
+      value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n")
+        .replace(/\r/g, "\\r")
+        .replace(/\t/g, "\\t");
+    const word = (bytes: readonly number[], at: number) =>
+      ((bytes[at]! << 24) >>> 0) +
+      (bytes[at + 1]! << 16) +
+      (bytes[at + 2]! << 8) +
+      bytes[at + 3]!;
+    const digits = (value: number, alphabet: (d: number) => string) => {
+      const out: string[] = [];
+      for (let k = 0; k < 5; k++) {
+        out.unshift(alphabet(value % 85));
+        value = Math.floor(value / 85);
+      }
+      return out.join("");
+    };
+    const ascii85 = (bytes: readonly number[]) => {
+      let out = "";
+      for (let i = 0; i < bytes.length; i += 4) {
+        const count = Math.min(4, bytes.length - i);
+        const group = [...bytes.slice(i, i + count), 0, 0, 0].slice(0, 4);
+        const value = word(group, 0);
+        out +=
+          count === 4 && value === 0
+            ? "z"
+            : digits(value, (d) => String.fromCharCode(d + 33)).slice(
+                0,
+                count + 1,
+              );
+      }
+      return out;
+    };
+    const space = (c: string) => " \t\n\r\f".includes(c);
+    // The documented decoder: optional <~ ~> delimiters, whitespace ignored,
+    // 'z' only between groups, a final group of k > 1 characters padded
+    // with 'u'; returns null for invalid input.
+    const decodeAscii85 = (input: string): number[] | null => {
+      let start = 0;
+      let end = input.length;
+      while (start < end && space(input[start]!)) start++;
+      if (input.startsWith("<~", start) && start + 1 < end) start += 2;
+      while (end > start && space(input[end - 1]!)) end--;
+      if (end - start >= 2 && input.slice(end - 2, end) === "~>") end -= 2;
+      const out: number[] = [];
+      let group = 0;
+      let filled = 0;
+      const emit = (value: number, count: number) => {
+        for (let k = 0; k < count; k++) {
+          out.push(Math.floor(value / 2 ** (24 - 8 * k)) % 256);
+        }
+      };
+      for (let i = start; i < end; i++) {
+        const c = input[i]!;
+        if (space(c)) continue;
+        if (c === "z") {
+          if (filled !== 0) return null;
+          out.push(0, 0, 0, 0);
+          continue;
+        }
+        const code = c.charCodeAt(0);
+        if (code < 33 || code > 117) return null;
+        group = group * 85 + (code - 33);
+        if (++filled === 5) {
+          if (group > 0xffffffff) return null;
+          emit(group, 4);
+          group = 0;
+          filled = 0;
+        }
+      }
+      if (filled === 1) return null;
+      if (filled > 1) {
+        for (let k = filled; k < 5; k++) group = group * 85 + 84;
+        if (group > 0xffffffff) return null;
+        emit(group, filled - 1);
+      }
+      return out;
+    };
+    const hex = (bytes: readonly number[]) =>
+      bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+    const printDecoded = (label: string, call: string, buffer: string) => {
+      code.push(
+        `local n${buffer}: int = ${call};`,
+        `printf("${label}=%d ", n${buffer});`,
+        `loop (local i: int = 0; i < n${buffer}; i = i + 1) { printf("%02x", cast<int>(${buffer}[i])); }`,
+        `printf("\\n");`,
+      );
+    };
+    const randomBytes = (length: number) =>
+      Array.from({ length }, () =>
+        pick([0, 0, 0, 255, int(0, 255), int(0, 255), int(1, 127)]),
+      );
+
+    for (let index = int(1, 3); index > 0; index--) {
+      // Encode bytes (zero groups become 'z'), then decode them back.
+      const bytes = randomBytes(int(0, 13));
+      const data = fresh("b85");
+      const encoded = ascii85(bytes);
+      code.push(
+        `local ${data}: u8[${Math.max(1, bytes.length)}];`,
+        ...bytes.map((b, i) => `${data}[${i}] = cast<u8>(${b});`),
+        `local e${data}: string = Base85.encode(&${data}[0], ${bytes.length});`,
+        `printf("a85=%s\\n", e${data});`,
+        `local d${data}: u8[${bytes.length + 4}];`,
+      );
+      output.push(`a85=${encoded}`);
+      const wrapped = pick([
+        encoded,
+        `<~${encoded}~>`,
+        ` ${encoded.replace(/(.{3})/g, "$1\n")}\t`,
+      ]);
+      printDecoded(
+        "back",
+        `Base85.decode("${escape(wrapped)}", &d${data}[0])`,
+        `d${data}`,
+      );
+      output.push(`back=${bytes.length} ${hex(bytes)}`);
+      code.push(`free(cast<*void>(e${data}));`);
+
+      // Z85 needs a multiple of four bytes.
+      const z85Bytes = randomBytes(4 * int(0, 3));
+      const z = fresh("z85");
+      const z85 = Array.from({ length: z85Bytes.length / 4 }, (_, g) =>
+        digits(word(z85Bytes, 4 * g), (d) => Z85[d]!),
+      ).join("");
+      code.push(
+        `local ${z}: u8[${Math.max(1, z85Bytes.length)}];`,
+        ...z85Bytes.map((b, i) => `${z}[${i}] = cast<u8>(${b});`),
+        `local e${z}: string = Base85.encodeZ85(&${z}[0], ${z85Bytes.length});`,
+        `printf("z85=%s %d\\n", e${z}, Base85.decodedLengthZ85(e${z}));`,
+        `local d${z}: u8[${z85Bytes.length + 4}];`,
+      );
+      output.push(`z85=${z85} ${z85Bytes.length}`);
+      printDecoded("zback", `Base85.decodeZ85(e${z}, &d${z}[0])`, `d${z}`);
+      output.push(`zback=${z85Bytes.length} ${hex(z85Bytes)}`);
+      code.push(`free(cast<*void>(e${z}));`);
+    }
+    code.push(
+      `local odd: u8[3];`,
+      `odd[0] = cast<u8>(1); odd[1] = cast<u8>(2); odd[2] = cast<u8>(3);`,
+      `printf("z85odd=%d\\n", cast<int>(Base85.encodeZ85(&odd[0], 3) == cast<string>(nullptr)));`,
+    );
+    output.push("z85odd=1");
+
+    // Arbitrary text, valid or not.
+    for (let index = int(1, 4); index > 0; index--) {
+      const input = Array.from({ length: int(0, 12) }, () =>
+        pick([
+          "!",
+          "u",
+          "s8W-",
+          "z",
+          "v",
+          " ",
+          "\n",
+          "<~",
+          "~>",
+          "A",
+          "~",
+          '"',
+        ]),
+      ).join("");
+      const expected = decodeAscii85(input);
+      const buffer = fresh("in");
+      code.push(`local ${buffer}: u8[64];`);
+      printDecoded(
+        "a85in",
+        `Base85.decode("${escape(input)}", &${buffer}[0])`,
+        buffer,
+      );
+      code.push(
+        `printf("len=%d\\n", Base85.decodedLength("${escape(input)}"));`,
+      );
+      output.push(
+        expected === null
+          ? "a85in=-1 "
+          : `a85in=${expected.length} ${hex(expected)}`,
+        `len=${expected === null ? -1 : expected.length}`,
+      );
+      const zInput = Array.from({ length: pick([0, 5, 5, 10, 7]) }, () =>
+        pick([...Z85.slice(0, 20), "#", "%", "~", "\\"]),
+      ).join("");
+      let zExpected: number[] | null = zInput.length % 5 === 0 ? [] : null;
+      for (let g = 0; zExpected !== null && g < zInput.length; g += 5) {
+        let value = 0;
+        for (const c of zInput.slice(g, g + 5)) {
+          const digit = Z85.indexOf(c);
+          if (digit < 0) {
+            zExpected = null;
+            break;
+          }
+          value = value * 85 + digit;
+        }
+        if (zExpected === null) break;
+        if (value > 0xffffffff) {
+          zExpected = null;
+          break;
+        }
+        for (let k = 0; k < 4; k++) {
+          zExpected.push(Math.floor(value / 2 ** (24 - 8 * k)) % 256);
+        }
+      }
+      const zBuffer = fresh("zin");
+      code.push(`local ${zBuffer}: u8[64];`);
+      printDecoded(
+        "z85in",
+        `Base85.decodeZ85("${escape(zInput)}", &${zBuffer}[0])`,
+        zBuffer,
+      );
+      output.push(
+        zExpected === null
+          ? "z85in=-1 "
+          : `z85in=${zExpected.length} ${hex(zExpected)}`,
+      );
+    }
+    return {
+      imports: [
+        'import [Base85] from "std/base85.bpl";',
+        'import [free] from "std/c.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/uuid` formatting, parsing and ordering against byte models. */
+  const uuidBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const hex = (bytes: readonly number[]) =>
+      bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+    const dashed = (bytes: readonly number[]) =>
+      hex(bytes).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+    const variant = (b: number) =>
+      (b & 0x80) === 0
+        ? 0
+        : (b & 0xc0) === 0x80
+          ? 1
+          : (b & 0xe0) === 0xc0
+            ? 2
+            : 3;
+    const values: { name: string; bytes: number[] }[] = [];
+    for (let index = int(2, 4); index > 0; index--) {
+      const bytes = Array.from({ length: 16 }, () =>
+        pick([0, 0, 255, int(0, 255), int(0, 255)]),
+      );
+      if (int(0, 2) === 0) bytes.fill(0);
+      if (int(0, 2) === 0 && values.length > 0) {
+        bytes.splice(0, 16, ...pick(values).bytes);
+        bytes[int(0, 15)] = int(0, 255);
+      }
+      const name = fresh("u");
+      const raw = fresh("raw");
+      code.push(
+        `local ${raw}: u8[16];`,
+        ...bytes.map((b, i) => `${raw}[${i}] = cast<u8>(${b});`),
+        `local ${name}: UUID = UUID.fromBytes(&${raw}[0]);`,
+        `local s${name}: string = ${name}.toString();`,
+        `printf("uuid=%s %d %d %d %ld\\n", s${name}, ${name}.version(), ${name}.variant(), cast<int>(${name}.isNil()), ${name}.timestampMs());`,
+      );
+      const version = bytes[6]! >> 4;
+      const stamp =
+        version === 7
+          ? String(bytes.slice(0, 6).reduce((ms, b) => ms * 256 + b, 0))
+          : "-1";
+      output.push(
+        `uuid=${dashed(bytes)} ${version} ${variant(bytes[8]!)} ${Number(bytes.every((b) => b === 0))} ${stamp}`,
+      );
+      // The text parses back in dashed, upper-case and compact form.
+      const text = pick([
+        dashed(bytes),
+        dashed(bytes).toUpperCase(),
+        hex(bytes),
+        hex(bytes).toUpperCase(),
+      ]);
+      const parsed = fresh("p");
+      code.push(
+        `local ${parsed}: UUID = UUID.nil();`,
+        `printf("parse=%d %d\\n", cast<int>(UUID.tryFromString("${text}", &${parsed})), cast<int>(${parsed}.equals(&${name})));`,
+        `free(cast<*void>(s${name}));`,
+      );
+      output.push("parse=1 1");
+      values.push({ name, bytes });
+    }
+    for (let index = int(1, 4); index > 0; index--) {
+      const a = pick(values);
+      const b = pick(values);
+      const order = Math.sign(
+        a.bytes.map((x, i) => x - b.bytes[i]!).find((d) => d !== 0) ?? 0,
+      );
+      code.push(
+        `printf("cmp=%d %d\\n", ${a.name}.compare(&${b.name}), cast<int>(${a.name}.equals(&${b.name})));`,
+      );
+      output.push(`cmp=${order} ${Number(order === 0)}`);
+    }
+    // Malformed text is rejected and leaves the destination unchanged.
+    const base = dashed(pick(values).bytes);
+    const bad = pick([
+      base.slice(1),
+      `${base}0`,
+      base.replace("-", ""),
+      base.replace(/-/, "0").replace(/^./, "-"),
+      base.replace(/[0-9a-f]/, "g"),
+      `{${base.slice(1, -1)}}`,
+      base.replace(/-/g, "_"),
+      "",
+      hex(pick(values).bytes).slice(2) + "-0",
+    ]);
+    const kept = pick(values);
+    code.push(
+      `local ${kept.name}copy: UUID = ${kept.name}.clone();`,
+      `printf("bad=%d %d %d\\n", cast<int>(UUID.isValid("${bad}")), cast<int>(UUID.tryFromString("${bad}", &${kept.name}copy)), cast<int>(${kept.name}copy.equals(&${kept.name})));`,
+    );
+    output.push("bad=0 0 1");
+    // Generated UUIDs carry their version and the RFC variant, and v7 ones
+    // sort in creation order.
+    const count = int(2, 6);
+    const v7 = fresh("v7");
+    code.push(
+      `local ${v7}: UUID = UUID.v7();`,
+      `local ordered${v7}: int = 0;`,
+      `loop (local i: int = 0; i < ${count}; i = i + 1) { local next: UUID = UUID.v7(); if (${v7}.compare(&next) < 0 && next.version() == 7 && next.variant() == 1 && next.timestampMs() >= ${v7}.timestampMs()) { ordered${v7} = ordered${v7} + 1; } ${v7} = next; }`,
+      `local r${v7}: UUID = UUID.v4();`,
+      `printf("gen=%d %d %d\\n", ordered${v7}, r${v7}.version(), r${v7}.variant());`,
+    );
+    output.push(`gen=${count} 4 1`);
+    return {
+      imports: [
+        'import [UUID] from "std/uuid.bpl";',
+        'import [free] from "std/c.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/compress` reading Node's zlib output and round-tripping its own. */
+  const compressBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const words = [
+      "the",
+      "cat",
+      "sat",
+      "on",
+      "a",
+      "mat",
+      " ",
+      "\n",
+      "zz",
+      "0123",
+      "BPL",
+    ];
+    // Text with repeats near and far, so matches of many lengths and
+    // distances come up (the window is 32 KiB).
+    const sample = (): string => {
+      const parts: string[] = [];
+      const size = pick([0, 1, 5, 40, 300, int(500, 3000)]);
+      let total = 0;
+      while (total < size) {
+        const part =
+          int(0, 4) === 0 && parts.length > 0
+            ? pick(parts).repeat(int(1, 6))
+            : int(0, 6) === 0
+              ? String.fromCharCode(
+                  ...Array.from({ length: int(1, 30) }, () => int(32, 126)),
+                )
+              : pick(words);
+        parts.push(part);
+        total += part.length;
+      }
+      return parts.join("").slice(0, size);
+    };
+    const escape = (value: string) =>
+      value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+    // Length and a polynomial checksum, so long outputs stay one line.
+    const digest = (bytes: Uint8Array) => {
+      let sum = 0n;
+      for (const b of bytes) sum = (sum * 31n + BigInt(b)) % 1000000007n;
+      return `${bytes.length} ${sum}`;
+    };
+    const printDigest = (label: string, array: string) => {
+      code.push(
+        `local sum${array}: long = 0;`,
+        `loop (local i: int = 0; i < ${array}.len(); i = i + 1) { sum${array} = (sum${array} * 31 + cast<long>(${array}.get(i))) % 1000000007; }`,
+        `printf("${label}=%d %ld\\n", ${array}.len(), sum${array});`,
+        `${array}.destroy();`,
+      );
+    };
+    const bytesLiteral = (bytes: Uint8Array) =>
+      `[${Array.from(bytes, (b) => String(b)).join(", ")}]`;
+
+    for (let index = int(1, 3); index > 0; index--) {
+      const text = sample();
+      const input = Buffer.from(text, "latin1");
+      // Node's zlib writes dynamic Huffman blocks the BPL inflater must read.
+      const options = {
+        level: int(0, 9),
+        memLevel: int(1, 9),
+        windowBits: int(9, 15),
+        strategy: pick([
+          zlibConstants.Z_DEFAULT_STRATEGY,
+          zlibConstants.Z_FILTERED,
+          zlibConstants.Z_HUFFMAN_ONLY,
+          zlibConstants.Z_RLE,
+          zlibConstants.Z_FIXED,
+        ]),
+      };
+      const container = pick(["raw", "zlib", "gzip"] as const);
+      const packed =
+        container === "raw"
+          ? deflateRawSync(input, options)
+          : container === "zlib"
+            ? deflateSync(input, options)
+            : gzipSync(input, options);
+      const call = {
+        raw: "Deflate.inflate",
+        zlib: "Deflate.zlibDecompress",
+        gzip: "Deflate.gzipDecompress",
+      }[container];
+      const data = fresh("zin");
+      code.push(
+        `local ${data}: u8[${Math.max(1, packed.length)}] = ${bytesLiteral(packed.length > 0 ? packed : Buffer.from([0]))};`,
+        `local out${data}: Array<u8> = ${call}(&${data}[0], ${packed.length});`,
+      );
+      printDigest(container, `out${data}`);
+      output.push(`${container}=${digest(input)}`);
+
+      // A damaged zlib stream is rejected exactly when Node rejects it.
+      if (container === "zlib" && packed.length > 2) {
+        const damaged = Buffer.from(packed);
+        const at = int(2, damaged.length - 1);
+        damaged[at] = damaged[at]! ^ (1 << int(0, 7));
+        let expected: string;
+        try {
+          expected = `ok ${digest(inflateSync(damaged))}`;
+        } catch {
+          expected = "throw";
+        }
+        const bad = fresh("bad");
+        code.push(
+          `local ${bad}: u8[${damaged.length}] = ${bytesLiteral(damaged)};`,
+          `try { local got: Array<u8> = Deflate.zlibDecompress(&${bad}[0], ${damaged.length}); local s: long = 0; loop (local i: int = 0; i < got.len(); i = i + 1) { s = (s * 31 + cast<long>(got.get(i))) % 1000000007; } printf("damaged=ok %d %ld\\n", got.len(), s); got.destroy(); } catch (e: string) { printf("damaged=throw\\n"); }`,
+        );
+        output.push(`damaged=${expected}`);
+      }
+
+      // Its own compression at every level decompresses to the input.
+      const level = int(0, 9);
+      const own = fresh("own");
+      const source = `cast<*u8>("${escape(text)}")`;
+      const kind = pick(["raw", "zlib", "gzip"] as const);
+      const [compress, decompress] = {
+        raw: ["Deflate.deflate", "Deflate.inflate"],
+        zlib: ["Deflate.zlibCompress", "Deflate.zlibDecompress"],
+        gzip: ["Deflate.gzipCompress", "Deflate.gzipDecompress"],
+      }[kind];
+      code.push(
+        `local ${own}: Array<u8> = ${compress}(${source}, ${input.length}, ${level});`,
+        `local back${own}: Array<u8> = ${decompress}(${own}.data, cast<long>(${own}.len()));`,
+        `${own}.destroy();`,
+      );
+      printDigest(`own${kind}`, `back${own}`);
+      output.push(`own${kind}=${digest(input)}`);
+    }
+    return {
+      imports: [
+        'import [Deflate] from "std/compress.bpl";',
+        'import [Array] from "std/array.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  /** `std/ini` lookups, serialization and its round trip against a model. */
+  const iniBlock = (): Block => {
+    const code: string[] = [];
+    const output: string[] = [];
+    const escape = (value: string) =>
+      value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, "\\n")
+        .replace(/\t/g, "\\t");
+    const visible = (value: string) =>
+      value.replace(/\n/g, "|").replace(/\t/g, "<TAB>");
+    const printVisible = (expr: string) =>
+      `loop (local i: int = 0; ${expr}[i] != cast<char>(0); i = i + 1) { if (${expr}[i] == '\\n') { printf("|"); } else if (${expr}[i] == '\\t') { printf("<TAB>"); } else { printf("%c", ${expr}[i]); } }`;
+    type Entry = { section: string; key: string; value: string };
+    const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const entries: Entry[] = [];
+    const order: string[] = [];
+    const note = (section: string) => {
+      if (!order.some((name) => same(name, section))) order.push(section);
+    };
+    const find = (section: string, key: string) =>
+      entries.findIndex((e) => same(e.section, section) && same(e.key, key));
+    const set = (section: string, key: string, value: string) => {
+      const at = find(section, key);
+      if (at >= 0) {
+        entries[at]!.value = value;
+        return;
+      }
+      if (section !== "") note(section);
+      entries.push({ section, key, value });
+    };
+    const space = (c: string | undefined) => c === " " || c === "\t";
+    const edge = (text: string) =>
+      space(text[0]) || space(text[text.length - 1]);
+    const keyWritable = (key: string) =>
+      key !== "" &&
+      !edge(key) &&
+      !"[;#".includes(key[0]!) &&
+      !/[=:\n\r]/.test(key);
+    const quoted = (value: string) =>
+      edge(value) ||
+      (value.length >= 2 &&
+        (value[0] === '"' || value[0] === "'") &&
+        value[value.length - 1] === value[0]);
+    // toText's output, or the message it throws.
+    const toText = (): string | { error: string } => {
+      let out = "";
+      const section = (name: string): string | undefined => {
+        for (const e of entries) {
+          if (!same(e.section, name)) continue;
+          if (!keyWritable(e.key)) return "INI: key cannot be written";
+          if (/[\n\r]/.test(e.value)) return "INI: value cannot be written";
+          out += `${e.key} = ${quoted(e.value) ? `"${e.value}"` : e.value}\n`;
+        }
+        return undefined;
+      };
+      const global = section("");
+      if (global) return { error: global };
+      for (const name of order) {
+        if (edge(name) || /[\n\r]/.test(name)) {
+          return { error: "INI: section name cannot be written" };
+        }
+        if (out.length > 0) out += "\n";
+        out += `[${name}]\n`;
+        const failed = section(name);
+        if (failed) return { error: failed };
+      }
+      return out;
+    };
+    const getInt = (value: string, fallback: number) => {
+      if (!/^[+-]?[0-9]+$/.test(value)) return String(fallback);
+      const parsed = BigInt(value);
+      return parsed >= -(1n << 63n) && parsed < 1n << 63n
+        ? String(parsed)
+        : String(fallback);
+    };
+    const getBool = (value: string, fallback: boolean) => {
+      const lower = value.toLowerCase();
+      if (["true", "yes", "on", "1"].includes(lower)) return 1;
+      if (["false", "no", "off", "0"].includes(lower)) return 0;
+      return Number(fallback);
+    };
+    const sections = ["", "", "Main", "main", "db", "Db", "x.y"];
+    const keys = ["host", "HOST", "port", "n", "a b", "flag"];
+    const values = () =>
+      pick([
+        () => String(int(-999, 999)),
+        () => pick(["+5", "-0", "9223372036854775807", "-9223372036854775808"]),
+        () =>
+          pick(["9223372036854775808", "99999999999999999999", "1a", "", "-"]),
+        () => pick(["true", "No", "ON", "off", "maybe", "1", "0"]),
+        () => text("ab =:#;'\" ", 6),
+        () => `"${text("ab ", 3)}"`,
+        () => `'${text("ab ", 3)}'`,
+      ])();
+    const name = fresh("ini");
+    code.push(`local ${name}: Ini = Ini.new();`);
+    const keyText = (section: string, key: string) =>
+      `"${escape(section)}", "${escape(key)}"`;
+    for (let index = int(5, 25); index > 0; index--) {
+      const section = pick(sections);
+      const key = pick(keys);
+      switch (int(0, 6)) {
+        case 0:
+        case 1:
+        case 2: {
+          const value = values();
+          set(section, key, value);
+          code.push(
+            `${name}.set(${keyText(section, key)}, "${escape(value)}");`,
+          );
+          break;
+        }
+        case 3: {
+          const at = find(section, key);
+          const value = at >= 0 ? entries[at]!.value : "?";
+          code.push(
+            `printf("get=[");`,
+            printVisible(`${name}.getOr(${keyText(section, key)}, "?")`),
+            `printf("] %d\\n", cast<int>(${name}.has(${keyText(section, key)})));`,
+          );
+          output.push(`get=[${visible(value)}] ${Number(at >= 0)}`);
+          break;
+        }
+        case 4: {
+          const at = find(section, key);
+          const value = at >= 0 ? entries[at]!.value : undefined;
+          const fallback = int(-3, 3);
+          const flag = int(0, 1) === 1;
+          code.push(
+            `printf("int=%ld %d\\n", ${name}.getInt(${keyText(section, key)}, ${fallback}), cast<int>(${name}.getBool(${keyText(section, key)}, ${flag})));`,
+          );
+          output.push(
+            `int=${value === undefined ? fallback : getInt(value, fallback)} ${value === undefined ? Number(flag) : getBool(value, flag)}`,
+          );
+          break;
+        }
+        case 5: {
+          const at = find(section, key);
+          if (at >= 0) entries.splice(at, 1);
+          code.push(
+            `printf("rm=%d %d\\n", cast<int>(${name}.remove(${keyText(section, key)})), ${name}.len());`,
+          );
+          output.push(`rm=${Number(at >= 0)} ${entries.length}`);
+          break;
+        }
+        default: {
+          const list = fresh("ks");
+          code.push(
+            `local ${list}: Array<string> = ${name}.keys("${escape(section)}");`,
+            `printf("keys=");`,
+            `loop (local i: int = 0; i < ${list}.len(); i = i + 1) { printf("[%s]", ${list}.get(i)); }`,
+            `printf("\\n");`,
+            `${list}.destroy();`,
+          );
+          output.push(
+            `keys=${entries
+              .filter((e) => same(e.section, section))
+              .map((e) => `[${e.key}]`)
+              .join("")}`,
+          );
+          break;
+        }
+      }
+    }
+    // Rarely, a name or value that INI text cannot hold.
+    if (int(0, 5) === 0) {
+      const [section, key, value] = pick([
+        ["", "k=v", "1"],
+        ["", "#k", "1"],
+        ["Main", "k", "a\nb"],
+        ["side ", "k", "1"],
+      ] as const);
+      set(section, key, value);
+      code.push(`${name}.set(${keyText(section, key)}, "${escape(value)}");`);
+    }
+    const list = fresh("secs");
+    code.push(
+      `local ${list}: Array<string> = ${name}.sections();`,
+      `printf("sections=");`,
+      `loop (local i: int = 0; i < ${list}.len(); i = i + 1) { printf("[%s]", ${list}.get(i)); }`,
+      `printf("\\n");`,
+      `${list}.destroy();`,
+    );
+    output.push(`sections=${order.map((s) => `[${visible(s)}]`).join("")}`);
+
+    // The serialized text, and what parsing it gives back.
+    const serialized = toText();
+    const back = fresh("back");
+    const probes = [...new Set(["", ...order])].flatMap((section) =>
+      keys.map((key) => [section, key] as const),
+    );
+    code.push(
+      `try {`,
+      `    local t${back}: String = ${name}.toText();`,
+      `    printf("text=");`,
+      `    ${printVisible(`t${back}.data`)}`,
+      `    printf("\\n");`,
+      `    local ${back}: Ini = Ini.parse(t${back}.data);`,
+      `    printf("len=%d\\n", ${back}.len());`,
+      ...probes.map(
+        ([section, key]) =>
+          `    printf("["); ${printVisible(`${back}.getOr(${keyText(section, key)}, "-")`)} printf("]");`,
+      ),
+      `    printf("\\n");`,
+      `    ${back}.destroy();`,
+      `    t${back}.destroy();`,
+      `} catch (e: string) { printf("text=%s\\n", e); }`,
+      `${name}.destroy();`,
+    );
+    if (typeof serialized === "string") {
+      output.push(
+        `text=${visible(serialized)}`,
+        `len=${entries.length}`,
+        probes
+          .map(([section, key]) => {
+            const at = find(section, key);
+            return `[${visible(at >= 0 ? entries[at]!.value : "-")}]`;
+          })
+          .join(""),
+      );
+    } else {
+      output.push(`text=${serialized.error}`);
+    }
+    return {
+      imports: [
+        'import [Ini] from "std/ini.bpl";',
+        'import [Array] from "std/array.bpl";',
+        'import [String] from "std/string.bpl";',
+      ],
+      code,
+      output,
+    };
+  };
+
+  // Keyed by name so that `only` can select blocks.
+  const blocks: Record<string, () => Block> = {
     stringBlock,
     arrayBlock,
     mapBlock,
@@ -2805,8 +3731,19 @@ export function generateStdlibProgram(rng: () => number): GeneratedProgram {
     unionFindBlock,
     trieBlock,
     decimalBlock,
-  ];
-  const chosen = Array.from({ length: int(2, 5) }, () => pick(blocks)());
+    csvBlock,
+    base85Block,
+    uuidBlock,
+    compressBlock,
+    iniBlock,
+  };
+  const allowed = Object.entries(blocks)
+    .filter(([name]) => only === undefined || only.includes(name))
+    .map(([, block]) => block);
+  if (allowed.length === 0) {
+    throw new Error(`no standard library blocks named ${only?.join(", ")}`);
+  }
+  const chosen = Array.from({ length: int(2, 5) }, () => pick(allowed)());
   const lines = [
     "extern printf(fmt: string, ...);",
     ...new Set(chosen.flatMap((block) => block.imports)),

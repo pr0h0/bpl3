@@ -597,6 +597,11 @@ describe("generated standard library programs", () => {
       "UnionFind",
       "Trie",
       "Decimal",
+      "Csv",
+      "Base85",
+      "UUID",
+      "Deflate",
+      "Ini",
     ]) {
       expect(sources).toContain(`import [${library}] from "std/`);
     }
@@ -604,6 +609,12 @@ describe("generated standard library programs", () => {
     expect(sources).toContain(
       'import [RingBuffer], [RingBufferIterator] from "std/',
     );
+    const csvOnly = generateStdlibProgram(createSeededRandom(1), ["csvBlock"]);
+    expect(csvOnly.source).toContain('import [Csv] from "std/csv.bpl";');
+    expect(csvOnly.source).not.toContain("import [Decimal]");
+    expect(() =>
+      generateStdlibProgram(createSeededRandom(1), ["noSuchBlock"]),
+    ).toThrow("no standard library blocks named noSuchBlock");
     for (let seed = 0; seed < 4; seed++) {
       const { source } = generateStdlibProgram(createSeededRandom(seed));
       const outcome = runBplOraclePipeline(source, `stdlib-${seed}.bpl`);
